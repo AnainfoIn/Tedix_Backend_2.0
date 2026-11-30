@@ -35,6 +35,8 @@ function menuEntries(): Map<string, Entry[]> {
 const ENTRIES = menuEntries();
 /** Only Curriculum and Micro lessons are shown for now; the other pages still open by their links. */
 const SHOW_OTHER_MENUS = false;
+/** Groups already shown while the rest stay hidden. */
+const VISIBLE_GROUPS = new Set(['Leadership']);
 const OPEN_KEY = 'tedix_admin_menu_open';
 
 function readOpen(): Record<string, boolean> {
@@ -95,9 +97,9 @@ export function AppMenu() {
         <RouteItem entry={{ route: '/micro-lessons', label: 'Micro lessons', icon: <ArticleOutlinedIcon />, permission: 'micro_lessons', priority: 1 }} />
         <CurriculumNote />
       </PinnedSection>
-      {SHOW_OTHER_MENUS && (
+      {(SHOW_OTHER_MENUS || VISIBLE_GROUPS.size > 0) && (
         <PinnedSection title="More">
-          {[...ENTRIES].filter(([, entries]) => entries.length).map(([name, entries]) => (
+          {[...ENTRIES].filter(([name, entries]) => entries.length && (SHOW_OTHER_MENUS || VISIBLE_GROUPS.has(name))).map(([name, entries]) => (
             <Group key={name} name={name} entries={entries} open={open[name] ?? name === activeGroup} onToggle={() => toggle(name)} />
           ))}
         </PinnedSection>

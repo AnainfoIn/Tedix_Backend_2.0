@@ -338,7 +338,8 @@ export class RecordsService {
       for (const r of out) if (r[f.name] != null) r[`${f.name}Label`] = map.get(Number(r[f.name])) ?? null;
     }
     for (const f of fields.filter((x) => x.type === 'references')) {
-      for (const r of out) if (Array.isArray(r[f.name])) r[f.name] = r[f.name].map(Number);
+      // Some Rails rows hold text in these id arrays (campaign 6 has a lesson name in lesson_ids); skip those.
+      for (const r of out) if (Array.isArray(r[f.name])) r[f.name] = r[f.name].map(Number).filter(Number.isInteger);
     }
     for (const f of fields.filter((x) => x.type === 'references' && x.ref)) {
       const ids = [...new Set(out.flatMap((r) => (Array.isArray(r[f.name]) ? r[f.name] : [])))];
