@@ -25,6 +25,29 @@ import { ReviewPage } from './workspace/ReviewPage';
 import { MicroLessonSearch } from './curriculum/MicroLessonSearch';
 import { AdminUserCreate, AdminUserEdit, AdminUserList, AdminUserShow } from './resources/adminUsers';
 import { RoleEdit, RoleList, RoleShow } from './resources/roles';
+import { CampaignCreate, CampaignEdit, CampaignList, CampaignShow } from './resources/leadership/campaigns';
+import { SponsorCreate, SponsorEdit, SponsorList, SponsorShow } from './resources/leadership/sponsors';
+import { WeeklyChallengeCreate, WeeklyChallengeEdit, WeeklyChallengeList, WeeklyChallengeShow } from './resources/leadership/weeklyChallenges';
+import { TipCompetitionCreate, TipCompetitionEdit, TipCompetitionList, TipCompetitionShow } from './resources/leadership/tipCompetitions';
+import { MonthlyRewardCreate, MonthlyRewardEdit, MonthlyRewardList, MonthlyRewardShow } from './resources/leadership/monthlyRewards';
+import {
+  ShadowCategoryCreate, ShadowCategoryEdit, ShadowCategoryList, ShadowCategoryShow, ShadowCreate, ShadowEdit, ShadowList, ShadowShow,
+  ShieldCreate, ShieldEdit, ShieldList, ShieldShow,
+} from './resources/leadership/shields';
+import { RewardGiftCreate, RewardGiftEdit, RewardGiftList, RewardGiftShow } from './resources/leadership/rewardGifts';
+
+/** Hand-built pages that replace the generic ones for these resources. */
+const CUSTOM_PAGES: Record<string, object> = {
+  campaigns: { list: CampaignList, show: CampaignShow, create: CampaignCreate, edit: CampaignEdit },
+  sponsors: { list: SponsorList, show: SponsorShow, create: SponsorCreate, edit: SponsorEdit },
+  weekly_challenges: { list: WeeklyChallengeList, show: WeeklyChallengeShow, create: WeeklyChallengeCreate, edit: WeeklyChallengeEdit },
+  tip_competitions: { list: TipCompetitionList, show: TipCompetitionShow, create: TipCompetitionCreate, edit: TipCompetitionEdit },
+  monthly_reward_configs: { list: MonthlyRewardList, show: MonthlyRewardShow, create: MonthlyRewardCreate, edit: MonthlyRewardEdit },
+  shields: { list: ShieldList, show: ShieldShow, create: ShieldCreate, edit: ShieldEdit },
+  shadow_categories: { list: ShadowCategoryList, show: ShadowCategoryShow, create: ShadowCategoryCreate, edit: ShadowCategoryEdit },
+  shadows: { list: ShadowList, show: ShadowShow, create: ShadowCreate, edit: ShadowEdit },
+  reward_gifts: { list: RewardGiftList, show: RewardGiftShow, create: RewardGiftCreate, edit: RewardGiftEdit },
+};
 
 const AppLayout = (props: LayoutProps) => <Layout {...props} menu={AppMenu} appBar={TopBar} />;
 
@@ -97,6 +120,7 @@ export function App() {
           icon={ListAltIcon}
           {...pagesFor(def)}
           {...(def.key === 'micro_lessons' ? { show: MicroLessonShow } : {})}
+          {...(CUSTOM_PAGES[def.key] ?? {})}
           recordRepresentation={def.representation ?? 'id'}
         />
       ))}
