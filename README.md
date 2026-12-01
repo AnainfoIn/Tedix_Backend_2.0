@@ -73,6 +73,18 @@ into generated (`questionbank_type = 'template'`) and regular; counts of every c
 video/text micro lessons, Aha exercises, exercises to check and templates linked to quizzes; per grade (chart) and per
 grade and subject (table). Follows the country in the top bar. API: `GET /admin/api/dashboard/content?countryId=`.
 
+## API docs (Swagger)
+
+The API serves Swagger UI with every route at **`/docs`** (for example `http://localhost:4000/docs`).
+The OpenAPI spec is at `/docs-json` and `/docs-yaml`, for Postman or code generators.
+
+- Admin routes need a token: run `POST /admin/api/auth/login` (and `verify-otp` when 2FA is on), press
+  **Authorize** and paste the returned token.
+- Routes are found automatically, so new controllers show up without extra work. Route summaries come from the
+  `/** ... */` comment above each handler (needs `nest build` / `nest start`); record and contents routes describe
+  their fields from the same definitions the admin panel uses.
+- Set `SWAGGER_ENABLED=false` to turn the docs off (for example in production).
+
 ## generateQuestion (exercises from examples) and its MCP server
 
 Give example exercises like `2+3=5`; they become templates (`{{a}} + {{b}} = {{c}}`) saved as exercises

@@ -36,8 +36,33 @@ function menuEntries(): Map<string, Entry[]> {
 const ENTRIES = menuEntries();
 /** Only Curriculum and Micro lessons are shown for now; the other pages still open by their links. */
 const SHOW_OTHER_MENUS = false;
-/** Groups already shown while the rest stay hidden. */
-const VISIBLE_GROUPS = new Set(['Leadership']);
+
+/**
+ * The sections under "More", by what the admin is doing. They replace the old "Leadership" group;
+ * pages and their addresses are unchanged.
+ */
+const SECTIONS: Array<{ name: string; resources: string[] }> = [
+  { name: 'Competitions', resources: ['campaigns', 'weekly_challenges', 'tip_competitions', 'sponsors'] },
+  { name: 'Rewards', resources: ['monthly_reward_configs', 'reward_gifts'] },
+  { name: 'Shields & Shadows', resources: ['shields', 'shadow_categories', 'shadows'] },
+];
+/** Old groups whose pages now sit in SECTIONS. */
+const REPLACED_GROUPS = new Set(['Leadership']);
+/** Menu and page names that differ from the resource definitions. */
+export const RESOURCE_LABELS: Record<string, string> = {
+  monthly_reward_configs: 'Monthly Rewards',
+  reward_gifts: 'Gift Catalog',
+};
+
+const SECTION_ENTRIES: Array<[string, Entry[]]> = SECTIONS.map(({ name, resources }) => [
+  name,
+  resources.map((resource, i) => ({ resource, priority: i + 1 })),
+]);
+/** What "More" lists: the sections, then (when switched on) the other old groups. */
+const MORE_ENTRIES: Array<[string, Entry[]]> = [
+  ...SECTION_ENTRIES,
+  ...(SHOW_OTHER_MENUS ? [...ENTRIES].filter(([name, entries]) => entries.length && !REPLACED_GROUPS.has(name)) : []),
+];
 const OPEN_KEY = 'tedix_admin_menu_open';
 
 function readOpen(): Record<string, boolean> {
@@ -79,7 +104,7 @@ function Group({ name, entries, open, onToggle }: { name: string; entries: Entry
 export function AppMenu() {
   const location = useLocation();
   const [open, setOpen] = useState<Record<string, boolean>>(readOpen);
-  const activeGroup = [...ENTRIES].find(([, entries]) =>
+  const activeGroup = MORE_ENTRIES.find(([, entries]) =>
     entries.some((e) => location.pathname.startsWith(`/${'resource' in e ? e.resource : e.route.slice(1)}`)),
   )?.[0];
   const toggle = (name: string) => {
@@ -101,9 +126,9 @@ export function AppMenu() {
         <RouteItem entry={{ route: '/micro-lessons', label: 'Micro lessons', icon: <ArticleOutlinedIcon />, permission: 'micro_lessons', priority: 1 }} />
         <CurriculumNote />
       </PinnedSection>
-      {(SHOW_OTHER_MENUS || VISIBLE_GROUPS.size > 0) && (
+      {MORE_ENTRIES.length > 0 && (
         <PinnedSection title="More">
-          {[...ENTRIES].filter(([name, entries]) => entries.length && (SHOW_OTHER_MENUS || VISIBLE_GROUPS.has(name))).map(([name, entries]) => (
+          {MORE_ENTRIES.map(([name, entries]) => (
             <Group key={name} name={name} entries={entries} open={open[name] ?? name === activeGroup} onToggle={() => toggle(name)} />
           ))}
         </PinnedSection>
