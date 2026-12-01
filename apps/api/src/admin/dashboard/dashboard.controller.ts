@@ -1,5 +1,4 @@
 import { Get, Query } from '@nestjs/common';
-import { ApiQuery } from '@nestjs/swagger';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AdminController } from '../admin-controller.decorator';
 import { RequirePermission } from '../ability/require-permission.decorator';
@@ -30,7 +29,6 @@ export class DashboardController {
    */
   @Get('content')
   @RequirePermission('read', 'lessons')
-  @ApiQuery({ name: 'countryId', required: false, type: Number, description: 'Only this country (all countries when left out)' })
   async content(@Query('countryId') countryId?: string) {
     const id = Number(countryId);
     return { data: await this.contentStats.stats(Number.isSafeInteger(id) && id > 0 ? id : undefined) };
