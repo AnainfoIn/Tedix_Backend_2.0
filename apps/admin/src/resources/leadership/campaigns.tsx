@@ -11,6 +11,7 @@ import {
   useGetMany, useListContext, useNotify, useRecordContext, useRedirect,
 } from 'react-admin';
 import { Link } from 'react-router-dom';
+import { CampaignRewardsPanel } from './campaignRewards';
 import {
   CAMPAIGN_STATUS, ChipList, Facts, Muted, Option, Rec, Section, StateBadge, TIME_ZONE, campaignLocks, campaignState, fetchAll,
   fetchForEach, fmtDate, fmtDateTime, sponsorState, startOfToday, toOptions, todayIso, uniq,
@@ -1074,7 +1075,7 @@ function CampaignDetails() {
             )}
           </Section>
 
-          <Section title="Rewards" subtitle="Winners are calculated from the campaign leaderboard when it closes.">
+          <Section title="Reward setup" subtitle="What each reward type gives. Winners and claims are below.">
             {missing.length > 0 && Number(r.status) === 0 && (
               <Alert severity="warning" sx={{ mb: 1 }}>Missing before it can be published: {missing.map((t) => t.name).join(', ')}.</Alert>
             )}
@@ -1115,6 +1116,10 @@ function CampaignDetails() {
             ]} />
           </Section>
         </Box>
+      </Box>
+
+      <Box id="rewards" sx={{ mt: 1 }}>
+        <CampaignRewardsPanel key={String(r.status)} campaignId={r.id} />
       </Box>
     </Box>
   );

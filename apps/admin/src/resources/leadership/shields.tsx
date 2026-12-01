@@ -11,8 +11,8 @@ import {
 } from 'react-admin';
 import { Link } from 'react-router-dom';
 import {
-  DependentSelect, DetailHeader, EmptyState, Facts, FormButtons, FormColumn, HtmlInput, HtmlView, IMAGE_RULE, ImagePicker, ImageView,
-  ListToolbar, Muted, QuickViews, Rec, SafeDelete, Section, State, StateBadge, Thumb, fetchAll, fmtDateTime, plainText, toOptions, useAll,
+  DependentSelect, DetailHeader, EmptyState, Facts, FormButtons, FormColumn, HtmlView, IMAGE_RULE, ImagePicker, ImageView,
+  ListToolbar, Muted, QuickViews, Rec, RichTextInput, SafeDelete, Section, State, StateBadge, Thumb, fetchAll, fmtDateTime, plainText, toOptions, useAll,
   useCounts,
 } from './shared';
 
@@ -101,7 +101,7 @@ function ShieldForm() {
         <EffectSummary />
       </Section>
       <Section title="Shown in the app">
-        <HtmlInput source="content" label="Content" max={2000} helperText="Explains the shield to students." />
+        <RichTextInput source="content" label="Content" max={2000} helperText="Explains the shield to students." />
         <ImagePicker source="image" label="Display image" rule={IMAGE_RULE} validate={required('Choose an image')} />
       </Section>
     </FormColumn>
@@ -431,7 +431,7 @@ function ShadowForm() {
         <TextInput source="tagline" label="Tagline" validate={nameRules} helperText="2–100 characters" fullWidth />
       </Section>
       <Section title="Shown in the app">
-        <HtmlInput source="content" label="Content" max={2000} />
+        <RichTextInput source="content" label="Content" max={2000} />
         <ImagePicker source="image" label="Display image" rule={IMAGE_RULE} validate={required('Choose an image')} />
       </Section>
     </FormColumn>
@@ -475,33 +475,6 @@ export function ShadowEdit() {
   );
 }
 
-/** A simple phone-style preview of how the shadow appears in the app. */
-function ShadowAppPreview({ r }: { r: Rec }) {
-  const [failed, setFailed] = useState(false);
-  return (
-    <Box sx={{ width: 280, maxWidth: '100%', mx: 'auto', border: '10px solid #1F2329', borderRadius: '28px', bgcolor: '#FFFFFF', overflow: 'hidden', boxShadow: '0 4px 16px rgba(0,0,0,0.12)' }}>
-      <Box sx={{ height: 18, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
-        <Box sx={{ width: 60, height: 5, borderRadius: 3, bgcolor: '#D6DAE1' }} />
-      </Box>
-      <Box sx={{ px: 2, pb: 2.5, textAlign: 'center', minHeight: 380 }}>
-        <Typography variant="caption" color="text.secondary">{r.shadowCategoryIdLabel ?? ''}</Typography>
-        <Box sx={{ my: 1.5, height: 150, display: 'flex', alignItems: 'center', justifyContent: 'center', bgcolor: '#F1F3F6', borderRadius: 2 }}>
-          {r.image?.url && !failed ? (
-            <img src={r.image.url} alt="" onError={() => setFailed(true)} style={{ maxWidth: '100%', maxHeight: 150, objectFit: 'contain' }} />
-          ) : (
-            <Typography variant="caption" color="text.secondary">Image</Typography>
-          )}
-        </Box>
-        <Typography sx={{ fontWeight: 700, fontSize: 18, lineHeight: 1.2 }}>{r.name}</Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 1.5 }}>{r.tagline}</Typography>
-        <Box sx={{ textAlign: 'left', fontSize: 13, maxHeight: 180, overflow: 'auto' }}>
-          <HtmlView html={r.content} />
-        </Box>
-      </Box>
-    </Box>
-  );
-}
-
 function ShadowDetails() {
   const r = useRecordContext<Rec>();
   const { categories } = useCategoryLabels();
@@ -522,10 +495,10 @@ function ShadowDetails() {
         }
       />
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 2, alignItems: 'start' }}>
+        <Section title="Shown in the app">
+          <Facts columns={1} items={[['Display image', <ImageView key="i" value={r.image} />], ['Content', <HtmlView key="c" html={r.content} />]]} />
+        </Section>
         <Box>
-          <Section title="Shown in the app">
-            <Facts columns={1} items={[['Display image', <ImageView key="i" value={r.image} />], ['Content', <HtmlView key="c" html={r.content} />]]} />
-          </Section>
           <Section title="Where it belongs">
             <Facts columns={1} items={[
               ['Shield', cat ? <MuiLink key="s" component={Link} to={`/shields/${cat.shieldId}/show`}>{cat.shieldIdLabel}</MuiLink> : '…'],
@@ -536,9 +509,6 @@ function ShadowDetails() {
             <Facts items={[['Created', fmtDateTime(r.createdAt)], ['Last updated', fmtDateTime(r.updatedAt)], ['ID', `#${r.id}`]]} />
           </Section>
         </Box>
-        <Section title="App preview" subtitle="Roughly how students see this shadow in the app.">
-          <ShadowAppPreview r={r} />
-        </Section>
       </Box>
     </Box>
   );

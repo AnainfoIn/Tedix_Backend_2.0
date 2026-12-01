@@ -36,7 +36,7 @@ export function RewardGiftList() {
       filters={[<SearchInput key="q" source="q" alwaysOn placeholder="Search by name" />]}
       actions={<ListToolbar createLabel="New reward gift" />}
       sort={{ field: 'name', order: 'ASC' }}
-      title="Reward Gifts"
+      title="Gift Catalog"
       empty={<EmptyState title="No reward gifts yet" text="Reward gifts are the physical prizes used by campaign rewards and monthly rewards." createLabel="Create the first gift" />}
     >
       <Datagrid rowClick="show" bulkActionButtons={false} sx={{ '& .RaDatagrid-rowCell': { verticalAlign: 'middle', py: 1 } }}>
@@ -114,7 +114,7 @@ function Details() {
   return (
     <Box sx={{ maxWidth: 1100 }}>
       <DetailHeader
-        crumb={{ label: 'Reward Gifts', to: '/reward_gifts' }}
+        crumb={{ label: 'Gift Catalog', to: '/reward_gifts' }}
         id={r.id}
         title={r.name}
         actions={

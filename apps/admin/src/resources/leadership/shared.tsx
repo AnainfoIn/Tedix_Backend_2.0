@@ -1,4 +1,16 @@
-import { Box, Button as MuiButton, Card, CardContent, Chip, Link as MuiLink, Stack, Tooltip, Typography } from '@mui/material';
+import { Box, Button as MuiButton, Card, CardContent, Chip, IconButton, Link as MuiLink, Stack, Tooltip, Typography } from '@mui/material';
+import FormatAlignCenterIcon from '@mui/icons-material/FormatAlignCenter';
+import FormatAlignJustifyIcon from '@mui/icons-material/FormatAlignJustify';
+import FormatAlignLeftIcon from '@mui/icons-material/FormatAlignLeft';
+import FormatAlignRightIcon from '@mui/icons-material/FormatAlignRight';
+import FormatBoldIcon from '@mui/icons-material/FormatBold';
+import FormatClearIcon from '@mui/icons-material/FormatClear';
+import FormatItalicIcon from '@mui/icons-material/FormatItalic';
+import FormatListBulletedIcon from '@mui/icons-material/FormatListBulleted';
+import FormatListNumberedIcon from '@mui/icons-material/FormatListNumbered';
+import FormatUnderlinedIcon from '@mui/icons-material/FormatUnderlined';
+import InsertLinkIcon from '@mui/icons-material/InsertLink';
+import StrikethroughSIcon from '@mui/icons-material/StrikethroughS';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import {
@@ -612,29 +624,289 @@ export const plainText = (html: unknown) => String(html ?? '').replace(/<[^>]+>/
 
 export function HtmlView({ html }: { html?: unknown }) {
   if (!html) return <Muted>None</Muted>;
-  return <Box sx={{ '& p': { my: 0.5 }, '& ul,& ol': { my: 0.5, pl: 3 }, wordBreak: 'break-word' }} dangerouslySetInnerHTML={{ __html: safeHtml(html) }} />;
+  return <Box sx={{ ...QUILL_CSS, wordBreak: 'break-word' }} dangerouslySetInnerHTML={{ __html: safeHtml(html) }} />;
 }
 
 /** HTML text area (as in the rest of the admin) with a live preview of how it renders. */
-export function HtmlInput({ source, label, max, disabled, helperText }: { source: string; label: string; max: number; disabled?: boolean; helperText?: string }) {
-  const value = useWatch({ name: source });
-  const length = String(value ?? '').length;
+// ------------------------------------------------------------------ rich text editor
+
+/** Quill's classes, which the stored content and the app use for alignment. */
+export const QUILL_CSS = {
+  '& .ql-align-center': { textAlign: 'center' },
+  '& .ql-align-right': { textAlign: 'right' },
+  '& .ql-align-justify': { textAlign: 'justify' },
+  '& p': { my: 0 },
+  '& ul, & ol': { my: 0.5, pl: 3 },
+  '& a': { color: 'primary.main' },
+};
+
+const ALIGNS = ['left', 'center', 'right', 'justify'] as const;
+type Align = (typeof ALIGNS)[number];
+const BLOCKS = 'p,li,h1,h2,h3,div';
+
+/**
+ * Turns what the browser's editing produces into the HTML the old Quill editor wrote (and the app reads):
+ * <p> paragraphs, <strong>/<em>/<u>/<s>, alignment as ql-align-* classes, <p><br></p> for empty lines.
+ */
+function normalizeHtml(root: HTMLElement): string {
+  const doc = root.ownerDocument;
+  const rename = (el: Element, tag: string) => {
+    const next = doc.createElement(tag);
+    for (const a of Array.from(el.attributes)) next.setAttribute(a.name, a.value);
+    while (el.firstChild) next.appendChild(el.firstChild);
+    el.replaceWith(next);
+    return next;
+  };
+  const copy = root.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll('b').forEach((el) => rename(el, 'strong'));
+  copy.querySelectorAll('i').forEach((el) => rename(el, 'em'));
+  copy.querySelectorAll('strike, del').forEach((el) => rename(el, 's'));
+  // Wrappers that hold blocks are unwrapped (deepest first); the others become paragraphs.
+  const unwrap = (el: Element) => {
+    while (el.firstChild) el.parentNode!.insertBefore(el.firstChild, el);
+    el.remove();
+  };
+  for (const el of Array.from(copy.querySelectorAll('div, p')).reverse()) {
+    if (el.querySelector('p, div, ul, ol, h1, h2, h3, blockquote, pre')) {
+      const align = Array.from(el.classList).find((c) => c.startsWith('ql-align-'));
+      if (align) el.querySelectorAll('p, li').forEach((b) => { if (!Array.from(b.classList).some((c) => c.startsWith('ql-align-'))) b.classList.add(align); });
+      unwrap(el);
+    } else if (el.tagName === 'DIV') {
+      rename(el, 'p');
+    }
+  }
+  copy.querySelectorAll<HTMLElement>('*').forEach((el) => {
+    // Browser alignment (style or align="") becomes Quill's class.
+    const align = (el.style?.textAlign || el.getAttribute('align') || '').toLowerCase();
+    el.removeAttribute('align');
+    if (el.style?.textAlign) el.style.removeProperty('text-align');
+    if (align && align !== 'left' && align !== 'start') el.classList.add(`ql-align-${align}`);
+    if (el.getAttribute('style') === '') el.removeAttribute('style');
+    if (el.getAttribute('class') === '') el.removeAttribute('class');
+    for (const a of Array.from(el.attributes)) if (/^on/i.test(a.name)) el.removeAttribute(a.name);
+  });
+  copy.querySelectorAll('script, style').forEach((el) => el.remove());
+  // A list the browser put inside a paragraph is moved out of it (Quill keeps lists at the top level);
+  // the paragraph's alignment goes onto the list items.
+  copy.querySelectorAll('p').forEach((p) => {
+    const lists = Array.from(p.children).filter((c) => c.tagName === 'UL' || c.tagName === 'OL');
+    if (!lists.length) return;
+    const align = Array.from(p.classList).find((c) => c.startsWith('ql-align-'));
+    if (align) lists.forEach((l) => l.querySelectorAll('li').forEach((li) => li.classList.add(align)));
+    const parent = p.parentNode!;
+    let run: HTMLElement | null = null;
+    for (const child of Array.from(p.childNodes)) {
+      if (child.nodeType === Node.ELEMENT_NODE && /^(UL|OL)$/.test((child as Element).tagName)) {
+        parent.insertBefore(child, p);
+        run = null;
+      } else if (child.nodeType === Node.ELEMENT_NODE && (child as Element).tagName === 'BR' && !run) {
+        child.remove();
+      } else {
+        if (!run) {
+          run = doc.createElement('p');
+          if (align) run.classList.add(align);
+          parent.insertBefore(run, p);
+        }
+        run.appendChild(child);
+      }
+    }
+    p.remove();
+  });
+  // Loose text at the top level goes into a paragraph.
+  for (const node of Array.from(copy.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE ? node.textContent?.trim() : node.nodeType === Node.ELEMENT_NODE && !/^(P|UL|OL|H1|H2|H3|BLOCKQUOTE|PRE)$/.test((node as Element).tagName)) {
+      const p = doc.createElement('p');
+      node.replaceWith(p);
+      p.appendChild(node);
+    } else if (node.nodeType === Node.TEXT_NODE) {
+      node.remove();
+    }
+  }
+  copy.querySelectorAll('p').forEach((p) => {
+    if (!p.textContent && !p.querySelector('br,img')) p.innerHTML = '<br>';
+  });
+  const html = copy.innerHTML;
+  return plainText(html) ? html : '';
+}
+
+/** Rich text input with a small toolbar (the old admin's set): bold, italic, underline, strike, lists, alignment, link, clear. */
+export function RichTextInput({ source, label, max, disabled, helperText }: { source: string; label: string; max: number; disabled?: boolean; helperText?: string }) {
+  const { field, fieldState, formState } = useInput({
+    source,
+    validate: [
+      (v: unknown) => (plainText(v) ? undefined : 'Required'),
+      (v: unknown) => (String(v ?? '').length > max ? `At most ${max} characters (formatting included)` : undefined),
+    ],
+  });
+  const ref = useRef<HTMLDivElement>(null);
+  const last = useRef<string | null>(null);
+  /** Set by real edits only, so opening and leaving the editor never rewrites stored content. */
+  const edited = useRef(false);
+  const [active, setActive] = useState<Record<string, boolean>>({});
+  const [align, setAlign] = useState<Align>('left');
+
+  // Load the value into the editor when it changes from outside (opening a record), not while typing.
+  useEffect(() => {
+    const el = ref.current;
+    const value = String(field.value ?? '');
+    if (el && value !== last.current) {
+      el.innerHTML = safeHtml(value) || '<p><br></p>';
+      last.current = value;
+      edited.current = false;
+    }
+  }, [field.value]);
+
+  const emit = () => {
+    const el = ref.current;
+    if (!el) return;
+    edited.current = true;
+    const html = normalizeHtml(el);
+    last.current = html;
+    field.onChange(html);
+  };
+
+  const refreshState = () => {
+    const state: Record<string, boolean> = {};
+    for (const c of ['bold', 'italic', 'underline', 'strikeThrough', 'insertOrderedList', 'insertUnorderedList']) {
+      try {
+        state[c] = document.queryCommandState(c);
+      } catch {
+        state[c] = false;
+      }
+    }
+    setActive(state);
+    const block = currentBlocks()[0];
+    setAlign((ALIGNS.find((a) => block?.classList.contains(`ql-align-${a}`)) as Align) ?? 'left');
+  };
+
+  useEffect(() => {
+    const onSel = () => {
+      const sel = document.getSelection();
+      if (sel && ref.current && sel.anchorNode && ref.current.contains(sel.anchorNode)) refreshState();
+    };
+    document.addEventListener('selectionchange', onSel);
+    return () => document.removeEventListener('selectionchange', onSel);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** The paragraphs / list items the selection touches. */
+  const currentBlocks = (): HTMLElement[] => {
+    const el = ref.current;
+    const sel = document.getSelection();
+    if (!el || !sel || !sel.rangeCount) return [];
+    const range = sel.getRangeAt(0);
+    const blockOf = (n: Node | null): HTMLElement | null => {
+      let cur: Node | null = n;
+      while (cur && cur !== el) {
+        if (cur.nodeType === Node.ELEMENT_NODE && (cur as Element).matches(BLOCKS)) return cur as HTMLElement;
+        cur = cur.parentNode;
+      }
+      return null;
+    };
+    const all = Array.from(el.querySelectorAll<HTMLElement>(BLOCKS)).filter((b) => !b.querySelector(BLOCKS));
+    const picked = all.filter((b) => range.intersectsNode(b));
+    const start = blockOf(range.startContainer);
+    return picked.length ? picked : start ? [start] : [];
+  };
+
+  const run = (command: string, value?: string) => {
+    if (disabled) return;
+    ref.current?.focus();
+    document.execCommand('styleWithCSS', false, 'false');
+    document.execCommand('defaultParagraphSeparator', false, 'p');
+    document.execCommand(command, false, value);
+    emit();
+    refreshState();
+  };
+
+  const setBlockAlign = (a: Align) => {
+    if (disabled) return;
+    ref.current?.focus();
+    let blocks = currentBlocks();
+    if (!blocks.length) {
+      // Plain text without a paragraph yet: wrap it first.
+      document.execCommand('formatBlock', false, 'p');
+      blocks = currentBlocks();
+    }
+    for (const b of blocks) {
+      ALIGNS.forEach((x) => b.classList.remove(`ql-align-${x}`));
+      b.style.removeProperty('text-align');
+      if (a !== 'left') b.classList.add(`ql-align-${a}`);
+    }
+    emit();
+    refreshState();
+  };
+
+  const link = () => {
+    const url = window.prompt('Link address (https://…)', 'https://');
+    if (!url) return;
+    if (!/^(https?:|mailto:)/i.test(url)) return;
+    run('createLink', url);
+  };
+
+  const error = (fieldState.isTouched || formState.isSubmitted) && fieldState.error?.message ? String(fieldState.error.message) : null;
+  const btn = (key: string, title: string, icon: ReactNode, onClick: () => void, on?: boolean) => (
+    <Tooltip key={key} title={title}>
+      <span>
+        <IconButton
+          size="small"
+          aria-label={title}
+          aria-pressed={!!on}
+          disabled={disabled}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onClick}
+          sx={{ borderRadius: 1, ...(on ? { bgcolor: 'action.selected' } : {}) }}
+        >
+          {icon}
+        </IconButton>
+      </span>
+    </Tooltip>
+  );
+  const length = String(field.value ?? '').length;
+  const sep = <Box sx={{ width: '1px', alignSelf: 'stretch', bgcolor: 'divider', mx: 0.5 }} />;
   return (
-    <Box>
-      <TextInput
-        source={source}
-        label={label}
-        multiline
-        minRows={5}
-        disabled={disabled}
-        validate={[required(), maxLength(max, `At most ${max} characters (HTML included)`)]}
-        helperText={`${helperText ? `${helperText} ` : ''}${length}/${max} characters, HTML tags included.`}
-        fullWidth
-      />
-      <Typography variant="caption" color="text.secondary">Preview</Typography>
-      <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 2, p: 1.5, mb: 2, minHeight: 48, bgcolor: '#FAFBFC' }}>
-        {plainText(value) ? <HtmlView html={value} /> : <Muted>Nothing to preview yet</Muted>}
+    <Box sx={{ mb: 2 }}>
+      <Typography variant="subtitle2" sx={{ mb: 0.5 }}>{label} *</Typography>
+      <Box sx={{ border: 1, borderColor: error ? 'error.main' : 'divider', borderRadius: 2, overflow: 'hidden', bgcolor: disabled ? 'action.hover' : '#fff', '&:focus-within': { borderColor: error ? 'error.main' : 'primary.main' } }}>
+        <Stack direction="row" flexWrap="wrap" alignItems="center" sx={{ px: 0.5, py: 0.25, borderBottom: 1, borderColor: 'divider', bgcolor: '#FAFBFC' }}>
+          {btn('b', 'Bold', <FormatBoldIcon fontSize="small" />, () => run('bold'), active.bold)}
+          {btn('i', 'Italic', <FormatItalicIcon fontSize="small" />, () => run('italic'), active.italic)}
+          {btn('u', 'Underline', <FormatUnderlinedIcon fontSize="small" />, () => run('underline'), active.underline)}
+          {btn('s', 'Strikethrough', <StrikethroughSIcon fontSize="small" />, () => run('strikeThrough'), active.strikeThrough)}
+          {sep}
+          {btn('ol', 'Numbered list', <FormatListNumberedIcon fontSize="small" />, () => run('insertOrderedList'), active.insertOrderedList)}
+          {btn('ul', 'Bulleted list', <FormatListBulletedIcon fontSize="small" />, () => run('insertUnorderedList'), active.insertUnorderedList)}
+          {sep}
+          {btn('al', 'Align left', <FormatAlignLeftIcon fontSize="small" />, () => setBlockAlign('left'), align === 'left')}
+          {btn('ac', 'Align centre', <FormatAlignCenterIcon fontSize="small" />, () => setBlockAlign('center'), align === 'center')}
+          {btn('ar', 'Align right', <FormatAlignRightIcon fontSize="small" />, () => setBlockAlign('right'), align === 'right')}
+          {btn('aj', 'Justify', <FormatAlignJustifyIcon fontSize="small" />, () => setBlockAlign('justify'), align === 'justify')}
+          {sep}
+          {btn('ln', 'Add link (select text first)', <InsertLinkIcon fontSize="small" />, link)}
+          {btn('cl', 'Clear formatting', <FormatClearIcon fontSize="small" />, () => { run('removeFormat'); run('unlink'); })}
+        </Stack>
+        <Box
+          ref={ref}
+          role="textbox"
+          aria-label={label}
+          aria-multiline
+          contentEditable={!disabled}
+          suppressContentEditableWarning
+          onInput={emit}
+          onBlur={() => { if (edited.current) emit(); field.onBlur(); }}
+          onKeyUp={refreshState}
+          onMouseUp={refreshState}
+          onPaste={(e: React.ClipboardEvent) => {
+            // Paste as plain text so outside styles do not come in; format it with the toolbar.
+            e.preventDefault();
+            document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+          }}
+          sx={{ minHeight: 160, maxHeight: 420, overflowY: 'auto', p: 1.5, outline: 'none', fontSize: 14, lineHeight: 1.6, wordBreak: 'break-word', ...QUILL_CSS }}
+        />
       </Box>
+      <Typography variant="caption" color={error ? 'error' : 'text.secondary'} sx={{ display: 'block', mt: 0.5 }}>
+        {error ? <ValidationError error={error} /> : `${helperText ? `${helperText} ` : ''}${length}/${max} characters, formatting included.`}
+      </Typography>
     </Box>
   );
 }

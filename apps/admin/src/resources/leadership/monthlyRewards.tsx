@@ -1,28 +1,18 @@
-import { Alert, AlertTitle, Box, Stack, Tooltip, Typography } from '@mui/material';
+import { Alert, AlertTitle, Box, Stack, Tab, Tabs, Tooltip, Typography } from '@mui/material';
+import { useSearchParams } from 'react-router-dom';
 import { useWatch } from 'react-hook-form';
 import {
   BooleanInput, Create, Datagrid, Edit, EditButton, FunctionField, List, NumberInput, RadioButtonGroupInput, SelectInput, Show, SimpleForm,
-  minValue, required, useRecordContext,
+  Title as PageTitle, minValue, required, useRecordContext,
 } from 'react-admin';
+import { METRICS, MONTHS, MonthlyWinnersPanel } from './monthlyWinners';
 import { DetailHeader, EmptyState, Facts, FormButtons, FormColumn, ImageView, ListToolbar, Muted, QuickViews, Rec, Section, State, StateBadge, Thumb, fmtDateTime, useAll } from './shared';
 
-/** Metrics and what the Rails calculator ranks students by (MonthlyMetricWinnerCalculator). */
-export const METRICS = [
-  { id: 0, name: 'Best Focused Student', hint: 'Highest share of clean correct answers in the Training Arena (minimum number of attempts)' },
-  { id: 1, name: 'Improver of the Month', hint: 'Biggest XP growth compared with the previous month' },
-  { id: 2, name: 'Finest Weekly Challenger', hint: 'Most XP from weekly challenges (less time wins a tie)' },
-  { id: 3, name: 'Best Puzzle Mixer', hint: 'Most XP from Puzzle Mix (less time wins a tie)' },
-  { id: 4, name: 'Training Champion', hint: 'Most XP in the Training Arena (less time wins a tie)' },
-  { id: 5, name: 'Challenger of the Month', hint: 'Most sessions across training, Puzzle Mix, weekly challenges and lessons' },
-  { id: 6, name: 'Performer of the Month', hint: 'Most XP from lessons (accuracy breaks a tie)' },
-  { id: 7, name: 'Best Achiever', hint: 'Most XP overall in the month' },
-  { id: 8, name: 'Best Shadow Finder', hint: 'Most shadows unlocked in the month' },
-];
+export { METRICS };
 const PRIZES = [
   { id: 0, name: 'Physical prize (a reward gift)' },
   { id: 1, name: 'XP points' },
 ];
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const metricOf = (id: unknown) => METRICS.find((m) => m.id === Number(id));
 
 function stateOf(r?: Rec): State {
@@ -41,13 +31,43 @@ const filters = [
   <SelectInput key="prizeType" source="prizeType" label="Prize" choices={PRIZES} />,
 ];
 
+/**
+ * Two tabs: the configuration of each metric, and the winners and gift claims of each month.
+ * Kept apart because a config describes what future months give, while each month keeps the
+ * prize it was actually given.
+ */
 export function MonthlyRewardList() {
+  const [params, setParams] = useSearchParams();
+  const winners = params.get('view') === 'winners';
+  return (
+    <Box>
+      <Tabs
+        value={winners ? 'winners' : 'config'}
+        onChange={(_, v) => setParams(v === 'winners' ? { view: 'winners' } : {})}
+        sx={{ mb: 1, borderBottom: 1, borderColor: 'divider' }}
+      >
+        <Tab value="config" label="Configuration" />
+        <Tab value="winners" label="Winners & claims" />
+      </Tabs>
+      {winners ? (
+        <Box sx={{ maxWidth: 1100 }}>
+          <PageTitle title="Monthly Rewards · Winners & claims" />
+          <MonthlyWinnersPanel />
+        </Box>
+      ) : (
+        <ConfigList />
+      )}
+    </Box>
+  );
+}
+
+function ConfigList() {
   return (
     <List
       filters={filters}
       actions={<ListToolbar createLabel="New monthly reward" />}
       sort={{ field: 'metricType', order: 'ASC' }}
-      title="Monthly Reward Configs"
+      title="Monthly Rewards"
       empty={<EmptyState title="No monthly rewards configured" text="Each metric (for example Best Achiever) can have one monthly reward for its top students." createLabel="Configure the first metric" />}
     >
       <QuickViews views={[
@@ -91,7 +111,7 @@ function PrizeSection({ locked }: { locked: boolean }) {
             choices={(gifts ?? []).map((g) => ({ id: Number(g.id), name: g.name }))}
             validate={required()}
             disabled={locked}
-            helperText={gifts === null ? 'Loading…' : gifts.length ? 'Manage gifts under Reward Gifts' : 'No reward gifts yet: create one under Reward Gifts first'}
+            helperText={gifts === null ? 'Loading…' : gifts.length ? 'Manage gifts in the Gift Catalog' : 'No gifts yet: add one to the Gift Catalog first'}
             sx={{ minWidth: 260 }}
           />
           {gift && <Thumb value={gift.image} />}
@@ -187,7 +207,7 @@ function Details() {
   return (
     <Box sx={{ maxWidth: 1100 }}>
       <DetailHeader
-        crumb={{ label: 'Monthly Reward Configs', to: '/monthly_reward_configs' }}
+        crumb={{ label: 'Monthly Rewards', to: '/monthly_reward_configs' }}
         id={r.id}
         title={metricOf(r.metricType)?.name ?? r.metricType}
         badges={<StateBadge state={state} size="medium" />}
@@ -206,6 +226,7 @@ function Details() {
             ...(gift ? ([['Gift image', <ImageView key="g" value={gift.image} maxWidth={160} />]] as Array<[string, JSX.Element]>) : []),
             ['Winners', `Top ${r.winnerCount}`],
           ]} />
+          <Typography variant="caption" color="text.secondary">Changes apply to the months processed after them; past months keep the prize they were given.</Typography>
         </Section>
         <Section title="Processing">
           <Facts items={[
@@ -218,7 +239,10 @@ function Details() {
           <Facts items={[['Created', fmtDateTime(r.createdAt)], ['Last updated', fmtDateTime(r.updatedAt)], ['ID', `#${r.id}`]]} />
         </Section>
       </Box>
-      <Typography variant="caption" color="text.secondary">Monthly reward configs cannot be deleted; make one inactive to stop it.</Typography>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 2 }}>Monthly reward configs cannot be deleted; make one inactive to stop it.</Typography>
+      <Box id="winners">
+        <MonthlyWinnersPanel configId={r.id} />
+      </Box>
     </Box>
   );
 }

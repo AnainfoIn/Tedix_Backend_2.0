@@ -1,14 +1,14 @@
-import { Alert, AlertTitle, Box, Button as MuiButton, Link as MuiLink, Stack, Step, StepLabel, Stepper, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
+import { Alert, AlertTitle, Box, Button as MuiButton, Stack, Step, StepLabel, Stepper, Typography } from '@mui/material';
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { useWatch } from 'react-hook-form';
 import {
   Create, Datagrid, DateInput, DateTimeInput, Edit, EditButton, FunctionField, List, NullableBooleanInput, RadioButtonGroupInput,
   SearchInput, SelectInput, Show, SimpleForm, TextInput, ValidationError, maxLength, minLength, required, useInput, useRecordContext,
 } from 'react-admin';
-import { Link } from 'react-router-dom';
+import { TipRewardsPanel } from './tipRewards';
 import {
-  CAMPAIGN_STATUS, DetailHeader, EmptyState, Facts, FormButtons, FormColumn, HtmlInput, HtmlView, IMAGE_RULE, ImagePicker, ImageView, ListToolbar, Muted,
-  QuickViews, Rec, SafeDelete, Section, State, StateBadge, TIME_ZONE, fmtDate, fmtDateTime, lifecycleLocks, lifecycleState, lifecycleViews,
+  CAMPAIGN_STATUS, DetailHeader, EmptyState, Facts, FormButtons, FormColumn, HtmlView, IMAGE_RULE, ImagePicker, ImageView, ListToolbar, Muted,
+  QuickViews, Rec, RichTextInput, SafeDelete, Section, State, StateBadge, TIME_ZONE, fmtDate, fmtDateTime, lifecycleLocks, lifecycleState, lifecycleViews,
   useAll, useCounts,
 } from './shared';
 
@@ -19,8 +19,6 @@ const CONTENT_TYPES = [
   { id: 1, name: 'Video' },
   { id: 2, name: 'Image' },
 ];
-const PRIZE = ['Physical prize', 'XP points'];
-const CLAIM_STATUS = ['Pending', 'Approved', 'Shipped', 'Delivered', 'Credited'];
 const VIDEO_TYPES = ['video/3gpp', 'video/mp4', 'video/x-flv'];
 
 const NOTES = {
@@ -129,7 +127,7 @@ function ContentSection({ locked }: { locked: boolean }) {
   return (
     <Section title="Content" subtitle="What students see in the competition.">
       <RadioButtonGroupInput source="contentType" label="Content type" choices={CONTENT_TYPES} validate={required()} disabled={locked} helperText={locked ? 'Fixed once students can see it' : undefined} />
-      {type === 0 && <HtmlInput source="contentText" label="Text" max={5000} disabled={locked} />}
+      {type === 0 && <RichTextInput source="contentText" label="Text" max={5000} disabled={locked} />}
       {type === 2 && <ImagePicker source="contentFile" label="Image" rule={IMAGE_RULE} validate={fileRequired} disabled={locked} />}
       {type === 1 && <VideoPicker source="contentFile" label="Video" validate={fileRequired} disabled={locked} />}
     </Section>
@@ -281,56 +279,13 @@ function stepOf(r: Rec): number {
   return 0;
 }
 
-function RewardsWorkflow({ r, submissions, claims }: { r: Rec; submissions: Rec[] | null; claims: Rec[] | null }) {
-  const closed = Number(r.status) === 2;
-  const finalized = !!r.rewardsFinalized;
-  const count = submissions?.length ?? 0;
-  const visible = (claims ?? []).length;
-  let status: ReactNode;
-  if (finalized) {
-    status = <Alert severity="success">Rewards are finalized. No further assignment or changes are possible. XP rewards were credited; physical prizes continue through the students' claims.</Alert>;
-  } else if (!closed) {
-    status = (
-      <Alert severity="info">
-        Rewards can be assigned only after the competition is closed.
-        {locksOf(r).ended ? ' Its end date has passed, so it is closed automatically.' : ' It closes automatically after the end date, or you can close it early from Edit.'}
-      </Alert>
-    );
-  } else if (submissions && count === 0) {
-    status = <Alert severity="warning">No student submitted an entry, so there is nothing to reward. Finalizing would only lock the competition.</Alert>;
-  } else {
-    status = <Alert severity="info">The competition is closed: rewards can now be assigned to submissions, ranked, and then finalized. Finalizing cannot be undone.</Alert>;
-  }
-  return (
-    <Section title="Rewards" subtitle="Assign a reward (a gift or XP) to the best submissions, order them by rank, then finalize.">
-      <Stack spacing={1.5}>
-        {status}
-        {closed && !finalized && (
-          <Alert severity="warning" variant="outlined">
-            <AlertTitle>Not available in the new admin yet</AlertTitle>
-            Assigning, revoking and re-ranking rewards and finalizing them are not part of the new admin's API yet, so there are no buttons for
-            them here. Use the old admin for these steps until they are moved over.
-          </Alert>
-        )}
-        <Facts items={[
-          ['Submissions', submissions === null ? '…' : String(count)],
-          ['Rewards finalized', finalized ? 'Yes' : 'No'],
-          ['Rewards visible here', claims === null ? '…' : `${visible} (claimed or credited)`],
-        ]} />
-      </Stack>
-    </Section>
-  );
-}
-
 function Details() {
   const r = useRecordContext<Rec>();
   const submissions = useAll('tip_submissions', { tipCompetitionId: r?.id }, !!r?.id);
-  const claims = useAll('tip_reward_claims', { tipCompetitionId: r?.id }, !!r?.id);
   if (!r) return null;
   const state = stateOf(r);
   const { live, ended } = locksOf(r);
   const count = submissions?.length ?? 0;
-  const claimBySubmission = new Map((claims ?? []).map((c) => [String(c.tipSubmissionId), c]));
   const type = Number(r.contentType);
   return (
     <Box sx={{ maxWidth: 1100 }}>
@@ -371,6 +326,8 @@ function Details() {
                     : <Muted key="m">{r.contentFile?.filename ?? 'None'}</Muted>],
             ]} />
           </Section>
+        </Box>
+        <Box>
           <Section title="Schedule" subtitle={`Shown in your time zone (${TIME_ZONE}).`}>
             <Facts items={[
               ['Start', fmtDateTime(r[FROM])],
@@ -379,57 +336,14 @@ function Details() {
               ['Rewards finalized', r.rewardsFinalized ? 'Yes' : 'No'],
             ]} />
           </Section>
-        </Box>
-        <Box>
-          <RewardsWorkflow r={r} submissions={submissions} claims={claims} />
-          <Section title={`Submissions (${submissions === null ? '…' : count})`} subtitle="Rewards appear here once the student has claimed them or the XP was credited.">
-            {submissions === null ? (
-              <Muted>Loading…</Muted>
-            ) : !count ? (
-              <Muted>No submissions.</Muted>
-            ) : (
-              <Box sx={{ overflowX: 'auto' }}>
-                <Table size="small">
-                  <TableHead>
-                    <TableRow>
-                      <TableCell sx={{ pl: 0 }}>Student and entry</TableCell>
-                      <TableCell>Submitted</TableCell>
-                      <TableCell>Reward</TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {submissions.map((s) => {
-                      const c = claimBySubmission.get(String(s.id));
-                      return (
-                        <TableRow key={s.id}>
-                          <TableCell sx={{ pl: 0, minWidth: 200 }}>
-                            <Typography variant="body2" sx={{ fontWeight: 600 }}>{s.accountIdLabel ?? `#${s.accountId}`}</Typography>
-                            <Typography variant="caption" color="text.secondary">{s.description}</Typography>
-                          </TableCell>
-                          <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDateTime(s.submittedAt)}</TableCell>
-                          <TableCell sx={{ whiteSpace: 'nowrap' }}>
-                            {c ? (
-                              <MuiLink component={Link} to={`/tip_reward_claims/${c.id}/show`}>
-                                #{c.rank} · {Number(c.prizeType) === 0 ? c.rewardGiftName ?? PRIZE[0] : PRIZE[1]} · {CLAIM_STATUS[Number(c.status)] ?? c.status}
-                              </MuiLink>
-                            ) : <Muted>—</Muted>}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </Box>
-            )}
-            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-              Rewards assigned but not yet claimed (pending) are not available through the new admin's API, so a submission showing “—” may already have one.
-              Entry images and videos are not available through the API either.
-            </Typography>
-          </Section>
           <Section title="Record">
             <Facts items={[['Created', fmtDateTime(r.createdAt)], ['Last updated', fmtDateTime(r.updatedAt)], ['ID', `#${r.id}`]]} />
           </Section>
         </Box>
+      </Box>
+
+      <Box id="rewards" sx={{ mt: 1 }}>
+        <TipRewardsPanel key={`${r.status}-${r.rewardsFinalized}`} competitionId={r.id} />
       </Box>
     </Box>
   );

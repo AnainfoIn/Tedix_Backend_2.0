@@ -17,7 +17,7 @@ import { CONTENT_PAGES } from './contents/pages';
 const HomeRedirect = () => <Navigate to="/curriculum" replace />;
 import { dataProvider } from './dataProvider';
 import { LoginPage } from './LoginPage';
-import { AppMenu } from './Menu';
+import { AppMenu, RESOURCE_LABELS } from './Menu';
 import { RESOURCES } from '../../api/src/admin/records/defs';
 import { pagesFor } from './records/pages';
 import { MicroLessonShow } from './workspace/MicroLessonWorkspace';
@@ -116,7 +116,7 @@ export function App() {
         <Resource
           key={def.key}
           name={def.key}
-          options={{ label: def.label }}
+          options={{ label: RESOURCE_LABELS[def.key] ?? def.label }}
           icon={ListAltIcon}
           {...pagesFor(def)}
           {...(def.key === 'micro_lessons' ? { show: MicroLessonShow } : {})}
