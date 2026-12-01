@@ -5,6 +5,7 @@ import ListAltIcon from '@mui/icons-material/ListAlt';
 import PublicIcon from '@mui/icons-material/Public';
 import { Navigate, Route } from 'react-router-dom';
 import { AnalyticsPage } from './analytics/AnalyticsPage';
+import { ContentDashboard } from './dashboard/ContentDashboard';
 import NotificationsIcon from '@mui/icons-material/Notifications';
 import { NotificationCreate, NotificationEdit, NotificationList, NotificationShow } from './resources/notifications';
 import { Admin, CustomRoutes, Layout, LayoutProps, Resource } from 'react-admin';
@@ -14,7 +15,7 @@ import { TopBar } from './curriculum/TopBar';
 import { lightTheme } from './theme';
 import { LEVEL_ORDER, LEVELS } from './contents/levels';
 import { CONTENT_PAGES } from './contents/pages';
-const HomeRedirect = () => <Navigate to="/curriculum" replace />;
+const HomeRedirect = () => <Navigate to="/dashboard" replace />;
 import { dataProvider } from './dataProvider';
 import { LoginPage } from './LoginPage';
 import { AppMenu, RESOURCE_LABELS } from './Menu';
@@ -70,6 +71,7 @@ export function App() {
       disableTelemetry
     >
       <CustomRoutes>
+        <Route path="/dashboard" element={<ContentDashboard />} />
         <Route path="/curriculum" element={<CurriculumPage />} />
         <Route path="/contents" element={<Navigate to="/curriculum" replace />} />
         <Route path="/micro_lessons/:id/review" element={<ReviewPage />} />

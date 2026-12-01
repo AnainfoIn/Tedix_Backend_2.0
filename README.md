@@ -66,6 +66,13 @@ The admin's Contents section uses the Rails tables (`account_block_countries`, `
   `STORAGE_ENDPOINT` and `STORAGE_REGION` (the Rails app's values). Without them, pages work but files can't be
   shown or uploaded.
 
+## Dashboard (content counts)
+
+Admin menu **Dashboard** (`#/dashboard`, also the home page): lessons, micro lessons, exercises, and exercises split
+into generated (`questionbank_type = 'template'`) and regular; counts of every curriculum level; exercises by type;
+video/text micro lessons, Aha exercises, exercises to check and templates linked to quizzes; per grade (chart) and per
+grade and subject (table). Follows the country in the top bar. API: `GET /admin/api/dashboard/content?countryId=`.
+
 ## API docs (Swagger)
 
 The API serves Swagger UI with every route at **`/docs`** (for example `http://localhost:4000/docs`).
