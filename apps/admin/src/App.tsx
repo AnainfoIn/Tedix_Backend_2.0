@@ -15,7 +15,7 @@ import { TopBar } from './curriculum/TopBar';
 import { lightTheme } from './theme';
 import { LEVEL_ORDER, LEVELS } from './contents/levels';
 import { CONTENT_PAGES } from './contents/pages';
-const HomeRedirect = () => <Navigate to="/curriculum" replace />;
+const HomeRedirect = () => <Navigate to="/dashboard" replace />;
 import { dataProvider } from './dataProvider';
 import { LoginPage } from './LoginPage';
 import { AppMenu } from './Menu';

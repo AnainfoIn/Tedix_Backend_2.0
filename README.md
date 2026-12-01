@@ -68,9 +68,10 @@ The admin's Contents section uses the Rails tables (`account_block_countries`, `
 
 ## Dashboard (content counts)
 
-Admin menu **Overview → Dashboard** (`#/dashboard`): lessons, micro lessons, exercises, and exercises split
-into generated (`questionbank_type = 'template'`) and regular, in total, per grade (chart) and per grade and
-subject (table). Follows the country in the top bar. API: `GET /admin/api/dashboard/content?countryId=`.
+Admin menu **Dashboard** (`#/dashboard`, also the home page): lessons, micro lessons, exercises, and exercises split
+into generated (`questionbank_type = 'template'`) and regular; counts of every curriculum level; exercises by type;
+video/text micro lessons, Aha exercises, exercises to check and templates linked to quizzes; per grade (chart) and per
+grade and subject (table). Follows the country in the top bar. API: `GET /admin/api/dashboard/content?countryId=`.
 
 ## generateQuestion (exercises from examples) and its MCP server
 

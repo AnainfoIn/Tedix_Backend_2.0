@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { ContentCounts, ContentStats, ContentStatsRow } from './content-stats.types';
+import { ContentCounts, ContentOverview, ContentStats, ContentStatsRow } from './content-stats.types';
 
-export type { ContentCounts, ContentStats, ContentStatsRow };
+export type { ContentCounts, ContentOverview, ContentStats, ContentStatsRow };
 
 type Row = Record<string, unknown>;
 const n = (v: unknown) => (v == null ? 0 : Number(v));
@@ -86,6 +86,68 @@ export class ContentStatsService {
       Object.assign(unplaced, { exercises: n(o.exercises), generated: n(o.generated), regular: n(o.regular), noQuestion: n(o.no_question) });
       for (const key of Object.keys(unplaced) as Array<keyof typeof unplaced>) totals[key] += unplaced[key];
     }
-    return { totals, rows: out, unplaced };
+    return { totals, overview: await this.overview(c), rows: out, unplaced };
+  }
+
+  /** Counts of the other curriculum levels and of exercise kinds, for the same country filter. */
+  private async overview(c: number | null): Promise<ContentOverview> {
+    const where = '($1::bigint IS NULL OR country_id = $1::bigint)';
+    const [[s], types, [cols]] = await Promise.all([
+      this.prisma.$queryRawUnsafe<Row[]>(
+        `SELECT
+           (SELECT COUNT(*) FROM account_block_countries WHERE ($1::bigint IS NULL OR id = $1::bigint)) AS countries,
+           (SELECT COUNT(*) FROM categories WHERE ${where}) AS grades,
+           (SELECT COUNT(*) FROM sub_categories WHERE ${where}) AS subjects,
+           (SELECT COUNT(*) FROM bx_block_profile_courses WHERE ${where}) AS masters,
+           (SELECT COUNT(*) FROM bx_block_profile_mains WHERE ${where}) AS mains,
+           (SELECT COUNT(*) FROM bx_block_profile_units WHERE ${where}) AS units,
+           (SELECT COUNT(*) FROM bx_block_profile_micro_lessons WHERE ${where} AND micro_lesson_type = 0) AS video,
+           (SELECT COUNT(*) FROM bx_block_profile_micro_lessons WHERE ${where} AND micro_lesson_type = 1) AS text,
+           (SELECT COUNT(*) FROM bx_block_profile_micro_lessons WHERE ${where} AND micro_lesson_type NOT IN (0, 1)) AS other,
+           (SELECT COUNT(*) FROM exercises e JOIN bx_block_profile_micro_lessons m ON m.id = e.micro_lesson_id
+             WHERE ($1::bigint IS NULL OR m.country_id = $1::bigint) AND e.is_aha) AS aha`,
+        c,
+      ),
+      this.prisma.$queryRawUnsafe<Row[]>(
+        `SELECT e.question_type AS type, COUNT(*) AS count, COUNT(*) FILTER (WHERE e.questionbank_type = 'template') AS generated
+         FROM exercises e JOIN bx_block_profile_micro_lessons m ON m.id = e.micro_lesson_id
+         WHERE ($1::bigint IS NULL OR m.country_id = $1::bigint) AND e.question_type IS NOT NULL
+         GROUP BY 1 ORDER BY 2 DESC, 1`,
+        c,
+      ),
+      this.prisma.$queryRawUnsafe<Row[]>(
+        `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'exercises' AND column_name = 'needs_review') AS review,
+           to_regclass('public.question_template_links') IS NOT NULL AS links`,
+      ),
+    ]);
+
+    let needsReview: number | null = null;
+    if (cols.review) {
+      const [r] = await this.prisma.$queryRawUnsafe<Row[]>(
+        `SELECT COUNT(*) AS n FROM exercises e JOIN bx_block_profile_micro_lessons m ON m.id = e.micro_lesson_id
+         WHERE ($1::bigint IS NULL OR m.country_id = $1::bigint) AND e.needs_review`,
+        c,
+      );
+      needsReview = n(r.n);
+    }
+    let templateLinks: ContentOverview['templateLinks'] = null;
+    if (cols.links) {
+      const [r] = await this.prisma.$queryRawUnsafe<Row[]>(
+        `SELECT COUNT(*) AS links, COUNT(DISTINCT t.micro_lesson_id) AS quizzes
+         FROM question_template_links t JOIN bx_block_profile_micro_lessons m ON m.id = t.micro_lesson_id
+         WHERE ($1::bigint IS NULL OR m.country_id = $1::bigint)`,
+        c,
+      );
+      templateLinks = { links: n(r.links), quizzes: n(r.quizzes) };
+    }
+
+    return {
+      structure: { countries: n(s.countries), grades: n(s.grades), subjects: n(s.subjects), masters: n(s.masters), mains: n(s.mains), units: n(s.units) },
+      microLessonTypes: { video: n(s.video), text: n(s.text), other: n(s.other) },
+      exerciseTypes: types.map((t) => ({ type: n(t.type), count: n(t.count), generated: n(t.generated) })),
+      needsReview,
+      aha: n(s.aha),
+      templateLinks,
+    };
   }
 }

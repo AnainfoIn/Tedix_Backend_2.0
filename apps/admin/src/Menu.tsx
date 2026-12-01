@@ -93,7 +93,7 @@ export function AppMenu() {
   };
   return (
     <Menu>
-      <PinnedSection title="Overview">
+      <PinnedSection title="Dashboard">
         <RouteItem entry={{ route: '/dashboard', label: 'Dashboard', icon: <DashboardOutlinedIcon />, permission: 'lessons', priority: 0 }} />
       </PinnedSection>
       <PinnedSection title="Contents">

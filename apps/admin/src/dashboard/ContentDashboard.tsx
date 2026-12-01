@@ -5,9 +5,10 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { Title } from 'react-admin';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import type { ContentCounts, ContentStats, ContentStatsRow } from '../../../api/src/admin/dashboard/content-stats.types';
+import type { ContentCounts, ContentOverview, ContentStats, ContentStatsRow } from '../../../api/src/admin/dashboard/content-stats.types';
 import { apiFetch } from '../api';
 import { useCountry } from '../curriculum/api';
+import { QUESTION_TYPE_LABELS } from '../workspace/types';
 
 /** Same categorical slots as the Analytics pages; "no question yet" is a neutral gray, not a series hue. */
 const GENERATED = '#2a78d6';
@@ -58,6 +59,7 @@ export function ContentDashboard() {
       {!data && !error && <CircularProgress size={28} />}
       {data && (
         <>
+          <SectionTitle>Content</SectionTitle>
           <Tiles totals={data.totals} />
           {data.unplaced.exercises > 0 && (
             <Alert severity="warning" sx={{ mt: 2 }}>
@@ -66,7 +68,12 @@ export function ContentDashboard() {
             </Alert>
           )}
 
-          <Paper variant="outlined" sx={{ mt: 3, p: 2 }}>
+          <SectionTitle>Curriculum structure</SectionTitle>
+          <Structure overview={data.overview} lessons={data.totals.lessons} microLessons={data.totals.microLessons} />
+
+          <Grid container spacing={2} sx={{ mt: 1 }}>
+            <Grid size={{ xs: 12, lg: 7 }}>
+          <Paper variant="outlined" sx={{ p: 2, height: '100%' }}>
             <Typography fontWeight={600}>Exercises per grade</Typography>
             <Typography color="text.secondary" fontSize={13} sx={{ mb: 1 }}>
               Generated questions get new values every time from their variables. Regular questions have fixed values.
@@ -88,9 +95,17 @@ export function ContentDashboard() {
               </ResponsiveContainer>
             )}
           </Paper>
+            </Grid>
+            <Grid size={{ xs: 12, lg: 5 }}>
+              <ExerciseTypes overview={data.overview} total={data.totals.exercises - data.totals.noQuestion} />
+            </Grid>
+          </Grid>
 
-          <Paper variant="outlined" sx={{ mt: 3 }}>
-            <Typography fontWeight={600} sx={{ p: 2, pb: 1 }}>By grade and subject</Typography>
+          <SectionTitle>Good to know</SectionTitle>
+          <Facts overview={data.overview} totals={data.totals} />
+
+          <SectionTitle>By grade and subject</SectionTitle>
+          <Paper variant="outlined">
             <TableContainer>
               <Table size="small">
                 <TableHead>
@@ -137,6 +152,97 @@ export function ContentDashboard() {
         </>
       )}
     </Box>
+  );
+}
+
+function SectionTitle({ children }: { children: string }) {
+  return (
+    <Typography color="text.secondary" sx={{ mt: 3, mb: 1, fontSize: 12, fontWeight: 600, letterSpacing: '.06em', textTransform: 'uppercase' }}>
+      {children}
+    </Typography>
+  );
+}
+
+/** The levels of the curriculum tree, top to bottom, with their counts. */
+function Structure({ overview, lessons, microLessons }: { overview: ContentOverview; lessons: number; microLessons: number }) {
+  const s = overview.structure;
+  const levels: Array<[string, number]> = [
+    ['Countries', s.countries], ['Grades', s.grades], ['Subjects', s.subjects], ['Masters', s.masters], ['Mains', s.mains],
+    ['Units', s.units], ['Lessons', lessons], ['Micro lessons', microLessons],
+  ];
+  return (
+    <Paper variant="outlined" sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, 1fr)', sm: 'repeat(4, 1fr)', md: 'repeat(8, 1fr)' } }}>
+      {levels.map(([label, value], i) => (
+        <Box key={label} sx={{ p: 1.75, borderLeft: { md: i ? `1px solid ${GRID}` : 'none' } }}>
+          <Typography color="text.secondary" fontSize={13}>{label}</Typography>
+          <Typography fontSize={22} fontWeight={600}>{fmt(value)}</Typography>
+        </Box>
+      ))}
+    </Paper>
+  );
+}
+
+/** Exercises per question type: one bar per type, the generated part shown inside it. */
+function ExerciseTypes({ overview, total }: { overview: ContentOverview; total: number }) {
+  const max = Math.max(1, ...overview.exerciseTypes.map((t) => t.count));
+  return (
+    <Paper variant="outlined" sx={{ p: 2, height: '100%' }}>
+      <Typography fontWeight={600}>Exercises by type</Typography>
+      <Typography color="text.secondary" fontSize={13} sx={{ mb: 1.5 }}>
+        {fmt(total)} exercises with a question. <Box component="span" sx={{ color: GENERATED }}>■</Box> generated{' '}
+        <Box component="span" sx={{ color: REGULAR }}>■</Box> regular
+      </Typography>
+      {overview.exerciseTypes.length === 0 && <Typography color="text.secondary">No exercises yet.</Typography>}
+      <Stack spacing={1}>
+        {overview.exerciseTypes.map((t) => (
+          <Box key={t.type} title={`${QUESTION_TYPE_LABELS[t.type] ?? `Type ${t.type}`}: ${fmt(t.count)} (${fmt(t.generated)} generated)`}>
+            <Stack direction="row" justifyContent="space-between">
+              <Typography fontSize={13}>{QUESTION_TYPE_LABELS[t.type] ?? `Type ${t.type}`}</Typography>
+              <Typography fontSize={13} color="text.secondary">
+                {fmt(t.count)}{t.generated ? ` · ${fmt(t.generated)} generated` : ''}
+              </Typography>
+            </Stack>
+            <Box sx={{ height: 8, borderRadius: 4, bgcolor: GRID, overflow: 'hidden', display: 'flex' }}>
+              <Box sx={{ width: `${(t.generated / max) * 100}%`, bgcolor: GENERATED }} />
+              <Box sx={{ width: `${((t.count - t.generated) / max) * 100}%`, bgcolor: REGULAR, ml: t.generated ? '2px' : 0 }} />
+            </Box>
+          </Box>
+        ))}
+      </Stack>
+    </Paper>
+  );
+}
+
+function Facts({ overview, totals }: { overview: ContentOverview; totals: ContentCounts }) {
+  const facts: Array<{ label: string; value: string; note: string }> = [
+    { label: 'Video micro lessons', value: fmt(overview.microLessonTypes.video), note: `${pct(overview.microLessonTypes.video, totals.microLessons)} of micro lessons` },
+    { label: 'Text micro lessons', value: fmt(overview.microLessonTypes.text), note: `${pct(overview.microLessonTypes.text, totals.microLessons)} of micro lessons` },
+    { label: 'Aha exercises', value: fmt(overview.aha), note: `${pct(overview.aha, totals.exercises)} of exercises` },
+    {
+      label: 'Exercises to check',
+      value: overview.needsReview == null ? '–' : fmt(overview.needsReview),
+      note: overview.needsReview == null ? 'Not available on this database' : 'Tagged "Check type" after the merge',
+    },
+    {
+      label: 'Templates used in quizzes',
+      value: overview.templateLinks == null ? '–' : fmt(overview.templateLinks.links),
+      note: overview.templateLinks == null ? 'Not available on this database' : `in ${fmt(overview.templateLinks.quizzes)} quiz${overview.templateLinks.quizzes === 1 ? '' : 'zes'}`,
+    },
+  ];
+  return (
+    <Grid container spacing={2}>
+      {facts.map((f) => (
+        <Grid key={f.label} size={{ xs: 12, sm: 6, md: 'grow' }}>
+          <Card variant="outlined" sx={{ height: '100%' }}>
+            <CardContent>
+              <Typography color="text.secondary" fontSize={14}>{f.label}</Typography>
+              <Typography fontSize={26} fontWeight={600}>{f.value}</Typography>
+              <Typography color="text.secondary" fontSize={12}>{f.note}</Typography>
+            </CardContent>
+          </Card>
+        </Grid>
+      ))}
+    </Grid>
   );
 }
 
