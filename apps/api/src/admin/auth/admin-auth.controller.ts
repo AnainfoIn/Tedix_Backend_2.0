@@ -1,4 +1,5 @@
 import { Body, Get, HttpCode, Ip, Post } from '@nestjs/common';
+import { ApiBody } from '@nestjs/swagger';
 import { Public } from '../../common/public.decorator';
 import { AdminController } from '../admin-controller.decorator';
 import { AdminAuthService } from './admin-auth.service';
@@ -13,6 +14,13 @@ export class AdminAuthController {
   @Public()
   @Post('login')
   @HttpCode(200)
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['email', 'password'],
+      properties: { email: { type: 'string', example: 'you@example.com' }, password: { type: 'string', format: 'password' } },
+    },
+  })
   async login(@Body() body: { email?: unknown; password?: unknown }, @Ip() ip: string) {
     return { data: await this.auth.login(body?.email, body?.password, ip) };
   }
@@ -21,6 +29,13 @@ export class AdminAuthController {
   @Public()
   @Post('verify-otp')
   @HttpCode(200)
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['challengeToken', 'otp'],
+      properties: { challengeToken: { type: 'string' }, otp: { type: 'string', example: '123456' } },
+    },
+  })
   async verifyOtp(@Body() body: { challengeToken?: unknown; otp?: unknown }) {
     return { data: await this.auth.verifyOtp(body?.challengeToken, body?.otp) };
   }

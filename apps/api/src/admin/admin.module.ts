@@ -10,6 +10,7 @@ import { CONTENT_CONTROLLERS } from './contents/contents.controller';
 import { ContentsService } from './contents/contents.service';
 import { AnalyticsController } from './analytics/analytics.controller';
 import { DashboardController } from './dashboard/dashboard.controller';
+import { ContentStatsService } from './dashboard/content-stats.service';
 import { NotificationsController } from './notifications/notifications.controller';
 import { NotificationsService } from './notifications/notifications.service';
 import { LatexController } from './latex/latex.controller';
@@ -31,6 +32,6 @@ import { RecordsService } from './records/records.service';
 /** Admin panel API (replaces ActiveAdmin). Each migrated module adds its admin controllers here. */
 @Module({
   controllers: [AdminAuthController, DashboardController, AnalyticsController, RolesController, AdminUsersController, NotificationsController, LatexController, TranslationsController, ExerciseEditorController, GenerateQuestionController, CurriculumController, ...CONTENT_CONTROLLERS, ...RECORD_CONTROLLERS],
-  providers: [AdminTokenService, AdminAuthGuard, AdminAuthService, LoginRateLimiter, RolesService, AdminUsersService, ContentsService, RecordsService, NotificationsService, LatexService, TranslationsService, ExerciseEditorService, GenerateQuestionService, ExerciseWriter, CurriculumService],
+  providers: [AdminTokenService, AdminAuthGuard, AdminAuthService, LoginRateLimiter, RolesService, AdminUsersService, ContentsService, RecordsService, NotificationsService, LatexService, TranslationsService, ExerciseEditorService, GenerateQuestionService, ExerciseWriter, CurriculumService, ContentStatsService],
 })
 export class AdminModule {}

@@ -1,6 +1,7 @@
 import InsightsIcon from '@mui/icons-material/Insights';
 import { ANALYTICS_PAGES } from './analytics/AnalyticsPage';
 import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined';
+import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
 import { Typography } from '@mui/material';
 import ExpandLess from '@mui/icons-material/ExpandLess';
@@ -92,6 +93,9 @@ export function AppMenu() {
   };
   return (
     <Menu>
+      <PinnedSection title="Overview">
+        <RouteItem entry={{ route: '/dashboard', label: 'Dashboard', icon: <DashboardOutlinedIcon />, permission: 'lessons', priority: 0 }} />
+      </PinnedSection>
       <PinnedSection title="Contents">
         <RouteItem entry={{ route: '/curriculum', label: 'Curriculum', icon: <MenuBookOutlinedIcon />, permission: 'lessons', priority: 0 }} />
         <RouteItem entry={{ route: '/micro-lessons', label: 'Micro lessons', icon: <ArticleOutlinedIcon />, permission: 'micro_lessons', priority: 1 }} />
