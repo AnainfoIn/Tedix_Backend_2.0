@@ -5,6 +5,7 @@ import { RequirePermission } from '../ability/require-permission.decorator';
 import { AdminController } from '../admin-controller.decorator';
 import { parseIdList } from '../contents/contents.service';
 import { RESOURCES } from './defs';
+import { PositionBodyDocs, recordBodyDocs, recordListDocs, recordOperationDocs } from './records-swagger';
 import { ResourceDef } from './defs/types';
 import { Files, RecordsService } from './records.service';
 
@@ -25,6 +26,7 @@ function recordController(def: ResourceDef): Type<unknown> {
 
     @Get()
     @RequirePermission('read', def.permission)
+    @recordListDocs(def)
     list(@Query() query: Record<string, unknown>) {
       if (query.ids !== undefined) return this.records.many(def, parseIdList(query.ids));
       const page = Math.max(1, Number(query.page ?? 1) || 1);
@@ -42,12 +44,15 @@ function recordController(def: ResourceDef): Type<unknown> {
 
     @Get(':id')
     @RequirePermission('read', def.permission)
+    @recordOperationDocs(def, `Get one ${def.singular}`)
     async get(@Param('id') id: string) {
       return { data: await this.records.get(def, parseId(id)) };
     }
 
     @Post()
     @RequirePermission('manage', def.permission)
+    @recordOperationDocs(def, `Create a ${def.singular}`, 'create')
+    @recordBodyDocs(def)
     @UseInterceptors(files())
     async create(@Body() body: Record<string, unknown>, @UploadedFiles() uploaded: Files) {
       allow('create');
@@ -56,6 +61,8 @@ function recordController(def: ResourceDef): Type<unknown> {
 
     @Put(':id')
     @RequirePermission('manage', def.permission)
+    @recordOperationDocs(def, `Update a ${def.singular}`, 'edit')
+    @recordBodyDocs(def)
     @UseInterceptors(files())
     async update(@Param('id') id: string, @Body() body: Record<string, unknown>, @UploadedFiles() uploaded: Files) {
       allow('edit');
@@ -64,6 +71,7 @@ function recordController(def: ResourceDef): Type<unknown> {
 
     @Delete(':id')
     @RequirePermission('manage', def.permission)
+    @recordOperationDocs(def, `Delete a ${def.singular}`, 'delete')
     async remove(@Param('id') id: string) {
       allow('delete');
       return this.records.remove(def, parseId(id));
@@ -71,6 +79,8 @@ function recordController(def: ResourceDef): Type<unknown> {
 
     @Put(':id/position')
     @RequirePermission('manage', def.permission)
+    @recordOperationDocs(def, `Move a ${def.singular} in the list order`, 'edit')
+    @PositionBodyDocs()
     async move(@Param('id') id: string, @Body() body: { position?: unknown }) {
       allow('edit');
       return { data: await this.records.move(def, parseId(id), Number(body?.position)) };
