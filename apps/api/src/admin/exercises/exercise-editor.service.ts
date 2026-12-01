@@ -26,6 +26,8 @@ export interface GroupInput {
 export interface ExerciseInput {
   name: string;
   isAha: boolean;
+  /** Exercise / Challenge ticks (Rails enum: 0 exercise, 1 challenge, 2 both). Null keeps the current one. */
+  categoryType: number | null;
   question: {
     id?: number | null;
     questionType: number;
@@ -36,6 +38,12 @@ export interface ExerciseInput {
     groups: GroupInput[];
   };
 }
+
+/** category_type values (Rails enum `exercise challenge both`). */
+export const CATEGORY_TYPES = [0, 1, 2];
+
+/** category_type from the body: null when it is not sent, NaN when it is not one of 0, 1, 2. */
+export const categoryTypeOf = (v: unknown) => (v == null || v === '' ? null : CATEGORY_TYPES.includes(Number(v)) ? Number(v) : NaN);
 
 const text = (v: unknown) => (typeof v === 'string' ? sanitizeHtml(v.trim()) : '');
 const idOf = (v: unknown) => (v == null || v === '' ? null : Number.isInteger(Number(v)) ? Number(v) : NaN);
@@ -64,6 +72,8 @@ export class ExerciseEditorService {
     if (!hint) problems.push('Hint is required');
     if (!solution) problems.push('Solution is required');
     if (idOf(q.id) !== null && Number.isNaN(idOf(q.id))) problems.push('Invalid question');
+    const categoryType = categoryTypeOf(body?.categoryType);
+    if (Number.isNaN(categoryType)) problems.push('Tick Exercise, Challenge or both');
     const groups: GroupInput[] = (Array.isArray(q.groups) ? q.groups : []).map((g: Row) => ({
       id: idOf(g?.id),
       shapeType: g?.shapeType ? String(g.shapeType) : null,
@@ -85,7 +95,7 @@ export class ExerciseEditorService {
       });
     });
     if (problems.length) throw new BadRequestException({ message: problems.join('. '), problems });
-    return { name, isAha: !!body?.isAha, question: { id: idOf(q.id), questionType, question, questionBody: text(q.questionBody) || null, hint, solution, groups } };
+    return { name, isAha: !!body?.isAha, categoryType, question: { id: idOf(q.id), questionType, question, questionBody: text(q.questionBody) || null, hint, solution, groups } };
   }
 
   async save(exerciseId: number, body: Record<string, any>) {
@@ -105,7 +115,10 @@ export class ExerciseEditorService {
     await this.prisma.$transaction(async (tx) => {
       // Saving in the editor is the check the "Check type" tag asks for.
       if (ordered) await tx.$executeRawUnsafe('UPDATE exercises SET needs_review = false, review_note = NULL WHERE id = $1', exerciseId);
-      await tx.$executeRawUnsafe('UPDATE bx_block_assessmenttest_assessments SET name = $1, is_aha = $2, updated_at = now() WHERE id = $3', input.name, input.isAha, exerciseId);
+      await tx.$executeRawUnsafe(
+        'UPDATE bx_block_assessmenttest_assessments SET name = $1, is_aha = $2, category_type = COALESCE($3::int, category_type), updated_at = now() WHERE id = $4',
+        input.name, input.isAha, input.categoryType, exerciseId,
+      );
 
       let questionId = q.id;
       if (questionId != null) {
@@ -179,8 +192,8 @@ export class ExerciseEditorService {
   }
 
   /**
-   * "Add exercise" on the micro lesson page (design board 2): creates the exercise with its name and
-   * AHA flag, at the end of the micro lesson. Its question is added by the first save in the editor,
+   * "Add exercise" on the micro lesson page (design board 2): creates the exercise with its name,
+   * AHA flag and Exercise / Challenge category (exercise when not sent), at the end of the micro lesson. Its question is added by the first save in the editor,
    * which opens with the type picked in the dialog.
    */
   async create(body: Record<string, any>) {
@@ -190,6 +203,8 @@ export class ExerciseEditorService {
     const problems: string[] = [];
     if (name.length < 2) problems.push('Name needs at least 2 characters');
     if (name.length > 100) problems.push('Name can have at most 100 characters');
+    const categoryType = categoryTypeOf(body?.categoryType);
+    if (Number.isNaN(categoryType)) problems.push('Tick Exercise, Challenge or both');
     if (problems.length) throw new BadRequestException({ message: problems.join('. '), problems });
     const [ml] = await this.prisma.$queryRawUnsafe<Row[]>(
       `SELECT ${HIERARCHY.join(', ')} FROM bx_block_profile_micro_lessons WHERE id = $1`,
@@ -204,9 +219,10 @@ export class ExerciseEditorService {
     if (taken.length) throw new BadRequestException({ message: 'Name has already been taken for this micro lesson', problems: ['Name has already been taken for this micro lesson'] });
     const [row] = await this.prisma.$queryRawUnsafe<Row[]>(
       `INSERT INTO bx_block_assessmenttest_assessments (micro_lesson_id, name, category_type, is_aha, ${HIERARCHY.join(', ')}, created_at, updated_at)
-       VALUES ($1, $2, 0, $3, ${HIERARCHY.map((_, i) => `$${i + 4}`).join(', ')}, now(), now()) RETURNING id`,
+       VALUES ($1, $2, $3, $4, ${HIERARCHY.map((_, i) => `$${i + 5}`).join(', ')}, now(), now()) RETURNING id`,
       microLessonId,
       name,
+      categoryType ?? 0,
       !!body?.isAha,
       ...HIERARCHY.map((c) => ml[c] ?? null),
     );

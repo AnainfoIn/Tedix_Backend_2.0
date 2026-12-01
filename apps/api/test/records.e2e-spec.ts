@@ -463,6 +463,22 @@ describeDb('generic admin resources (e2e)', () => {
       expect(order.status).toBe(400);
       expect((await api().get(`/workspace/micro_lessons/${mlId}`)).body.data.canReorder).toBe(false);
     }
+    // Exercise / Challenge ticks are category_type (0 exercise, 1 challenge, 2 both); not sent keeps it.
+    const category = async () =>
+      (await prisma.$queryRawUnsafe<Record<string, any>[]>(`SELECT category_type FROM bx_block_assessmenttest_assessments WHERE id = ${sid}`))[0].category_type;
+    expect(await category()).toBe(0);
+    const withCategory = (categoryType: unknown) => ({ ...editorBody(Number(saved.qid), []), categoryType });
+    expect((await api().put(`/workspace/exercises/${sid}`, withCategory(2))).status).toBe(200);
+    expect(await category()).toBe(2);
+    expect((await api().put(`/workspace/exercises/${sid}`, withCategory(null))).status).toBe(200);
+    expect(await category()).toBe(2);
+    expect((await api().put(`/workspace/exercises/${sid}`, withCategory(1))).status).toBe(200);
+    expect(await category()).toBe(1);
+    const badCategory = await api().put(`/workspace/exercises/${sid}`, withCategory(3));
+    expect(badCategory.status).toBe(400);
+    expect(badCategory.body.problems).toContain('Tick Exercise, Challenge or both');
+    expect((await api().put(`/workspace/exercises/${sid}`, withCategory(0))).status).toBe(200);
+    expect(await category()).toBe(0);
     // "Add exercise" dialog: creates the exercise (hierarchy from the micro lesson, last in the list), no question yet.
     expect((await api().post('/workspace/exercises', { microLessonId: mlId, name: 'x' })).status).toBe(400);
     expect((await api().post('/workspace/exercises', { microLessonId: mlId, name: 'second EDITED' })).body.message).toBe('Name has already been taken for this micro lesson');
@@ -475,6 +491,11 @@ describeDb('generic admin resources (e2e)', () => {
        FROM bx_block_assessmenttest_assessments a JOIN bx_block_profile_micro_lessons m ON m.id = a.micro_lesson_id WHERE a.id = ${aid}`,
     );
     expect(addedRow).toEqual({ name: 'Third one', is_aha: true, category_type: 0, same_place: true });
+    const challenge = await api().post('/workspace/exercises', { microLessonId: mlId, name: 'Challenge one', categoryType: 1 });
+    expect(challenge.status).toBe(201);
+    expect((await prisma.$queryRawUnsafe<Record<string, any>[]>(`SELECT category_type FROM bx_block_assessmenttest_assessments WHERE id = ${challenge.body.data.id}`))[0].category_type).toBe(1);
+    expect((await api().post('/workspace/exercises', { microLessonId: mlId, name: 'Bad category', categoryType: 'x' })).status).toBe(400);
+    expect((await api().del(`/workspace/exercises/${challenge.body.data.id}`)).status).toBe(200);
     const wsAdded = (await api().get(`/workspace/micro_lessons/${mlId}`)).body.data;
     expect(wsAdded.exercises.find((x: any) => x.id === aid)).toMatchObject({ name: 'Third one', questions: [] });
     if (process.env.TEST_DB_CHANGES) expect(wsAdded.exercises.map((x: any) => x.id)).toEqual([sid, exercise.body.data.id, aid]);

@@ -56,6 +56,9 @@ export interface DGroup {
 export interface Draft {
   name: string;
   isAha: boolean;
+  /** "Exercise" and "Challenge" ticks: together they are the exercise's category_type. */
+  isExercise: boolean;
+  isChallenge: boolean;
   questionId?: number;
   questionType: number;
   question: string;
@@ -64,6 +67,16 @@ export interface Draft {
   solution: string;
   groups: DGroup[];
 }
+
+/**
+ * category_type of an exercise (Rails enum: 0 exercise, 1 challenge, 2 both) as the two ticks of
+ * the editor, and back. At least one of the two is always ticked.
+ */
+export const flagsOf = (categoryType: number | null | undefined) => ({
+  isExercise: categoryType !== 1,
+  isChallenge: categoryType === 1 || categoryType === 2,
+});
+export const categoryTypeOf = (f: { isExercise: boolean; isChallenge: boolean }) => (f.isChallenge ? (f.isExercise ? 2 : 1) : 0);
 
 let seq = 0;
 export const newKey = () => `n${++seq}`;
@@ -83,6 +96,7 @@ export function draftOf(exercise: Exercise, question: Question | undefined, fall
   return {
     name: exercise.name ?? '',
     isAha: !!exercise.isAha,
+    ...flagsOf(exercise.categoryType),
     questionId: question?.id,
     questionType: question?.questionType ?? fallbackType,
     question: question?.question ?? '',
@@ -96,6 +110,7 @@ export function draftOf(exercise: Exercise, question: Question | undefined, fall
 export const bodyOf = (d: Draft) => ({
   name: d.name,
   isAha: d.isAha,
+  categoryType: categoryTypeOf(d),
   question: {
     id: d.questionId ?? null,
     questionType: d.questionType,

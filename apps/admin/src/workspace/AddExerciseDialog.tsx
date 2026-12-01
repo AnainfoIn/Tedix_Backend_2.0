@@ -1,7 +1,7 @@
 import { Box, CircularProgress, Dialog, Typography } from '@mui/material';
 import { useState } from 'react';
 import { ApiError } from '../api';
-import { TYPES } from './exerciseModel';
+import { categoryTypeOf, TYPES } from './exerciseModel';
 import { Shown, X } from './exerciseUi';
 import { createExercise, ImportItem, ImportPreview, ImportQuestion, previewImport, saveImport } from './types';
 
@@ -60,7 +60,7 @@ export function suggestName(names: string[]): string {
 }
 
 /**
- * "Add exercise" (design board 2): name, AHA and one of the 12 types. Creating it adds the exercise
+ * "Add exercise" (design board 2): name, AHA / Challenge / Exercise ticks and one of the 12 types. Creating it adds the exercise
  * at the end of the micro lesson and opens the editor with that type's answer fields.
  */
 export function AddExerciseDialog(props: {
@@ -69,6 +69,9 @@ export function AddExerciseDialog(props: {
 }) {
   const [name, setName] = useState(() => suggestName(props.names));
   const [isAha, setIsAha] = useState(false);
+  const [isChallenge, setIsChallenge] = useState(false);
+  const [isExercise, setIsExercise] = useState(true);
+  const categoryType = categoryTypeOf({ isExercise, isChallenge });
   const [picked, setPicked] = useState(2);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -111,7 +114,7 @@ export function AddExerciseDialog(props: {
         used.push(n);
         return { ...it, name: n };
       });
-      const r = await saveImport({ microLessonId: props.microLessonId, isAha, items });
+      const r = await saveImport({ microLessonId: props.microLessonId, isAha, categoryType, items });
       const first = firstMade ?? r.created[0]?.exerciseId ?? null;
       if (!r.failed.length && first != null) {
         await props.onCreated(first, type.legacy[0]);
@@ -137,7 +140,7 @@ export function AddExerciseDialog(props: {
     setBusy(true);
     setError(null);
     try {
-      const { data } = await createExercise({ microLessonId: props.microLessonId, name, isAha });
+      const { data } = await createExercise({ microLessonId: props.microLessonId, name, isAha, categoryType });
       await props.onCreated(data.id, type.legacy[0]);
     } catch (e) {
       const body = e instanceof ApiError ? (e.body as { problems?: string[] } | null) : null;
@@ -166,8 +169,18 @@ export function AddExerciseDialog(props: {
           <input type="text" value={name} onChange={(e) => { setName(e.target.value); setError(null); }} maxLength={100} autoFocus
             style={{ height: 38, border: '1px solid #C5CAD3', borderRadius: 8, padding: '0 12px', font: '400 14px Inter, sans-serif', color: X.text }} />
         </Box>
-        <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 1.25, fontSize: 14, pt: { xs: 0, sm: '22px' } }}>
-          <input type="checkbox" checked={isAha} onChange={(e) => setIsAha(e.target.checked)} style={{ width: 18, height: 18, accentColor: X.blue }} />AHA exercise
+        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 2.5, rowGap: 1, fontSize: 14, pt: { xs: 0, sm: '22px' } }}>
+          {([
+            ['AHA', isAha, setIsAha, false],
+            // Exercise and Challenge are the exercise's category: one of the two stays ticked.
+            ['Challenge', isChallenge, setIsChallenge, isChallenge && !isExercise],
+            ['Exercise', isExercise, setIsExercise, isExercise && !isChallenge],
+          ] as const).map(([label, on, setOn, locked]) => (
+            <Box key={label} component="label" title={locked ? 'Tick Exercise or Challenge: at least one is needed' : undefined}
+              sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+              <input type="checkbox" checked={on} disabled={locked} onChange={(e) => setOn(e.target.checked)} style={{ width: 18, height: 18, accentColor: X.blue }} />{label}
+            </Box>
+          ))}
         </Box>
       </Box>
 
