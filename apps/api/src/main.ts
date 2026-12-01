@@ -5,6 +5,7 @@ import { AppModule } from './app.module';
 import { loadEnv } from './config/env';
 import { JsonLogger } from './json-logger';
 import { setupApp } from './setup-app';
+import { setupSwagger } from './swagger';
 
 async function bootstrap(): Promise<void> {
   const env = loadEnv();
@@ -12,6 +13,7 @@ async function bootstrap(): Promise<void> {
     logger: process.env.NODE_ENV === 'production' ? new JsonLogger() : undefined,
   });
   setupApp(app);
+  setupSwagger(app);
   await app.listen(env.port);
   Logger.log(`Tedix API listening on port ${env.port}`, 'Bootstrap');
 }

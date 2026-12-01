@@ -1,4 +1,5 @@
 import { Body, Get, HttpCode, Ip, Post } from '@nestjs/common';
+import { ApiBody } from '@nestjs/swagger';
 import { Public } from '../../common/public.decorator';
 import { AdminController } from '../admin-controller.decorator';
 import { AdminAuthService } from './admin-auth.service';
@@ -12,6 +13,7 @@ export class AdminAuthController {
   /** Step 1: email + password. Returns a session, or a short-lived challenge when 2FA is on. */
   @Public()
   @Post('login')
+  @ApiBody({ schema: { type: 'object', required: ['email', 'password'], properties: { email: { type: 'string', format: 'email' }, password: { type: 'string', format: 'password' } } } })
   @HttpCode(200)
   async login(@Body() body: { email?: unknown; password?: unknown }, @Ip() ip: string) {
     return { data: await this.auth.login(body?.email, body?.password, ip) };
@@ -20,6 +22,7 @@ export class AdminAuthController {
   /** Step 2 (only when 2FA is on): the 6-digit authenticator code. */
   @Public()
   @Post('verify-otp')
+  @ApiBody({ schema: { type: 'object', required: ['challengeToken', 'otp'], properties: { challengeToken: { type: 'string' }, otp: { type: 'string', example: '123456' } } } })
   @HttpCode(200)
   async verifyOtp(@Body() body: { challengeToken?: unknown; otp?: unknown }) {
     return { data: await this.auth.verifyOtp(body?.challengeToken, body?.otp) };
