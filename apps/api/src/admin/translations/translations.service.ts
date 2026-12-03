@@ -12,7 +12,12 @@ import { askClaude, claudeConfigured } from '../latex/claude';
  * is changed, and Rails never reads them.
  */
 export type LevelType = 'grade' | 'subject' | 'master' | 'main' | 'unit' | 'lesson';
-export type ItemType = 'micro_lesson' | 'exercise' | 'question' | 'option' | LevelType;
+/** App pages translated with the same language tabs: Terms & Conditions, Authors & Contributors, About Us. */
+export type PageType = 'terms' | 'authors' | 'about_us';
+export const PAGE_TYPES: PageType[] = ['terms', 'authors', 'about_us'];
+/** The unpublished draft of Terms & Conditions: its Romanian text and translations, published together. */
+export type DraftType = 'terms_draft';
+export type ItemType = 'micro_lesson' | 'exercise' | 'question' | 'option' | LevelType | PageType | DraftType;
 export const LEVEL_TYPES: LevelType[] = ['grade', 'subject', 'master', 'main', 'unit', 'lesson'];
 export type Status = 'auto' | 'edited' | 'reviewed';
 
@@ -27,6 +32,10 @@ export const ITEM_FIELDS: Record<ItemType, string[]> = {
   main: ['name'],
   unit: ['name'],
   lesson: ['name'],
+  terms: ['description'],
+  authors: ['content'],
+  about_us: ['content'],
+  terms_draft: ['description'],
 };
 
 const ITEM_SQL: Record<ItemType, { table: string; columns: Record<string, string> }> = {
@@ -40,6 +49,10 @@ const ITEM_SQL: Record<ItemType, { table: string; columns: Record<string, string
   main: { table: 'bx_block_profile_mains', columns: { name: 'name' } },
   unit: { table: 'bx_block_profile_units', columns: { name: 'name' } },
   lesson: { table: 'bx_block_profile_lessons', columns: { name: 'name' } },
+  terms: { table: 'bx_block_terms_and_conditions_terms_and_conditions', columns: { description: 'description' } },
+  authors: { table: 'authors_and_contributors', columns: { content: 'content' } },
+  about_us: { table: 'about_uses', columns: { content: 'content' } },
+  terms_draft: { table: 'bx_block_terms_and_conditions_terms_and_conditions', columns: { description: 'description' } },
 };
 
 /** Items created from this moment on default to English as their original language. */
@@ -153,7 +166,8 @@ export class TranslationsService implements OnModuleInit {
     return rows.map((r) => ({ id: Number(r.id), name: r.name, code: r.language_code, flag: r.emoji_flag }));
   }
 
-  private async originalLanguageId(itemId: number, languages: Language[], itemType: ItemType = 'micro_lesson'): Promise<number | null> {
+  /** Also used by PageTranslationsService. */
+  async originalLanguageId(itemId: number, languages: Language[], itemType: ItemType = 'micro_lesson'): Promise<number | null> {
     const [row] = await this.prisma.$queryRawUnsafe<Row[]>(
       `SELECT original_language_id FROM admin_content_languages WHERE item_type = $2 AND item_id = $1`,
       itemId,
@@ -177,7 +191,7 @@ export class TranslationsService implements OnModuleInit {
     return this.workspace(microLessonId);
   }
 
-  private async storeOriginalLanguage(itemType: ItemType, itemId: number, languageId: number) {
+  async storeOriginalLanguage(itemType: ItemType, itemId: number, languageId: number) {
     await this.ensureReady();
     const languages = await this.languages();
     if (!languages.some((l) => l.id === languageId)) throw new BadRequestException('Unknown language');
@@ -257,7 +271,7 @@ export class TranslationsService implements OnModuleInit {
     return { data: { results } };
   }
 
-  private async ensureReady() {
+  async ensureReady() {
     if (!(await this.ensureTables())) throw new BadRequestException('The translation tables could not be created. Check the database connection.');
   }
 
@@ -353,7 +367,7 @@ export class TranslationsService implements OnModuleInit {
     };
   }
 
-  private async translationsOf(items: Item[]) {
+  async translationsOf(items: Item[]) {
     if (!items.length) return [];
     const byType = new Map<string, number[]>();
     for (const i of items) byType.set(i.type, [...(byType.get(i.type) ?? []), i.id]);
@@ -399,7 +413,7 @@ export class TranslationsService implements OnModuleInit {
     return row.v;
   }
 
-  private async upsert(itemType: ItemType, itemId: number, field: string, languageId: number, value: string, status: Status, sourceHash: string, by: string | null) {
+  async upsert(itemType: ItemType, itemId: number, field: string, languageId: number, value: string, status: Status, sourceHash: string, by: string | null) {
     if (isExerciseItem(itemType) && (await this.exerciseTables())) {
       if (itemType === 'option') {
         await this.prisma.$executeRawUnsafe(
@@ -460,7 +474,7 @@ export class TranslationsService implements OnModuleInit {
     return Number(row.id);
   }
 
-  private async removeTranslation(itemType: ItemType, itemId: number, field: string, languageId: number) {
+  async removeTranslation(itemType: ItemType, itemId: number, field: string, languageId: number) {
     if (isExerciseItem(itemType) && (await this.exerciseTables())) {
       if (itemType === 'option') {
         await this.prisma.$executeRawUnsafe('DELETE FROM exercise_option_translations WHERE option_id = $1 AND language_id = $2', itemId, languageId);
@@ -593,7 +607,7 @@ export class TranslationsService implements OnModuleInit {
   }
 
   /** Sends the texts in chunks so long lessons stay within one answer. */
-  private async translateBatch(texts: Record<string, string>, from: string, to: string, fetchImpl?: typeof fetch): Promise<Record<string, string>> {
+  async translateBatch(texts: Record<string, string>, from: string, to: string, fetchImpl?: typeof fetch): Promise<Record<string, string>> {
     const out: Record<string, string> = {};
     const entries = Object.entries(texts);
     let chunk: Array<[string, string]> = [];

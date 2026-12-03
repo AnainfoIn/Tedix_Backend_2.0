@@ -9,7 +9,7 @@ import ExpandMore from '@mui/icons-material/ExpandMore';
 import { Collapse, List, ListItemButton, ListItemText } from '@mui/material';
 import { ReactNode, useState } from 'react';
 import { Menu, useCanAccess, useSidebarState } from 'react-admin';
-import { useLocation } from 'react-router-dom';
+import { Link as RouterLink, useLocation } from 'react-router-dom';
 import { MENU_GROUPS, RESOURCES } from '../../api/src/admin/records/defs';
 import { getSession } from './api';
 import { canAccess } from './authProvider';
@@ -45,13 +45,22 @@ const SECTIONS: Array<{ name: string; resources: string[] }> = [
   { name: 'Competitions', resources: ['campaigns', 'weekly_challenges', 'tip_competitions', 'sponsors'] },
   { name: 'Rewards', resources: ['monthly_reward_configs', 'reward_gifts'] },
   { name: 'Shields & Shadows', resources: ['shields', 'shadow_categories', 'shadows'] },
+  // Student Feedback (report_problems, feedback, ratings) is hidden for now; its pages still open by address.
+  { name: 'Cities & Schools', resources: ['cities', 'schools'] },
+  { name: 'Legal & About', resources: ['terms_and_conditions', 'about_us', 'authors_and_contributors'] },
+  // A section with one page is shown as a plain link, without a dropdown.
+  { name: 'Languages', resources: ['languages'] },
 ];
 /** Old groups whose pages now sit in SECTIONS. */
-const REPLACED_GROUPS = new Set(['Leadership']);
+const REPLACED_GROUPS = new Set(['Leadership', 'Cities and Schools', 'Languages', 'Support and Legal']);
 /** Menu and page names that differ from the resource definitions. */
 export const RESOURCE_LABELS: Record<string, string> = {
   monthly_reward_configs: 'Monthly Rewards',
   reward_gifts: 'Gift Catalog',
+  report_problems: 'Problem Reports',
+  ratings: 'Lesson Ratings',
+  terms_and_conditions: 'Terms & Conditions',
+  authors_and_contributors: 'Authors & Contributors',
 };
 
 const SECTION_ENTRIES: Array<[string, Entry[]]> = SECTIONS.map(({ name, resources }) => [
@@ -88,6 +97,7 @@ function Group({ name, entries, open, onToggle }: { name: string; entries: Entry
     'resource' in entry ? <Menu.ResourceItem key={entry.resource} name={entry.resource} /> : <RouteItem key={entry.route} entry={entry} />,
   );
   if (!sidebarOpen) return <>{items}</>;
+  if (entries.length === 1 && 'resource' in entries[0]) return <SingleLink resource={entries[0].resource} label={name} />;
   return (
     <>
       <ListItemButton onClick={onToggle} dense sx={{ mx: 1.25, px: 1.5, borderRadius: 2, color: 'text.primary' }}>
@@ -98,6 +108,17 @@ function Group({ name, entries, open, onToggle }: { name: string; entries: Entry
         <List disablePadding>{items}</List>
       </Collapse>
     </>
+  );
+}
+
+/** A section with one page: a link styled like the section names, so it doesn't read as part of the section above. */
+function SingleLink({ resource, label }: { resource: string; label: string }) {
+  const location = useLocation();
+  const active = location.pathname === `/${resource}` || location.pathname.startsWith(`/${resource}/`);
+  return (
+    <ListItemButton component={RouterLink} to={`/${resource}`} dense selected={active} sx={{ mx: 1.25, px: 1.5, borderRadius: 2, color: 'text.primary' }}>
+      <ListItemText primary={label} primaryTypographyProps={{ fontSize: 14, fontWeight: active ? 600 : 400 }} />
+    </ListItemButton>
   );
 }
 
@@ -117,7 +138,7 @@ export function AppMenu() {
     }
   };
   return (
-    <Menu>
+    <Menu sx={{ '& .RaMenuItemLink-root .MuiTypography-noWrap': { whiteSpace: 'normal', lineHeight: 1.35 } }}>
       <PinnedSection title="Dashboard">
         <RouteItem entry={{ route: '/dashboard', label: 'Dashboard', icon: <DashboardOutlinedIcon />, permission: 'lessons', priority: 0 }} />
       </PinnedSection>
