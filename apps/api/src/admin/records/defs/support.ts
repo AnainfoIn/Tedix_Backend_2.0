@@ -25,7 +25,19 @@ export const SUPPORT: ResourceDef[] = [
       { name: 'emojiFlag', type: 'string', required: true, max: 20, pattern: { regex: '^[\\u{1F1E6}-\\u{1F1FF}]{2}$', message: 'must contain exactly one valid country flag emoji' }, hint: 'Examples: 🇭🇺, 🇷🇴, 🇩🇪, 🇬🇧', filter: true },
       ...timestamps(),
     ],
-    restrictDependents: [{ table: 'accounts', column: 'app_language_id', label: 'accounts' }],
+    // Blocks deleting a language that students, content or translations use (tables missing on a
+    // database are skipped). Its About Us page is deleted with it, as in Rails.
+    restrictDependents: [
+      { table: 'accounts', column: 'app_language_id', label: 'accounts' },
+      { table: 'exercises', column: 'original_language_id', label: 'exercises written in it' },
+      { table: 'exercise_translations', column: 'language_id', label: 'exercise translations' },
+      { table: 'exercise_option_translations', column: 'language_id', label: 'answer option translations' },
+      { table: 'admin_content_translations', column: 'language_id', label: 'content translations' },
+      { table: 'admin_content_languages', column: 'original_language_id', label: 'content written in it' },
+      { table: 'bx_block_language_option_content_languages', column: 'bx_block_language_options_language_id', label: 'content languages' },
+      { table: 'bx_block_language_options_language_translations', column: 'language_id', label: 'language name translations' },
+      { table: 'contents', column: 'language_id', label: 'contents' },
+    ],
     destroyDependents: [{ table: 'about_uses', column: 'language_id', label: 'about us' }],
   },
   {
@@ -95,7 +107,8 @@ export const SUPPORT: ResourceDef[] = [
     representation: 'title',
     fields: [
       ref('languageId', REF.language, { label: 'Language', required: true, unique: { message: 'Language already has an About Us record' } }),
-      { name: 'title', type: 'string', required: true, min: 3, max: 100, normalize: 'strip', filter: true },
+      // Not shown in the admin any more (About Us is one informational page); kept for the existing records.
+      { name: 'title', type: 'string', min: 3, max: 100, normalize: 'strip', filter: true },
       { name: 'content', type: 'html', required: true, min: 10, max: 5000, list: false },
       timestamps()[0],
       { ...timestamps()[1], list: true },
@@ -121,7 +134,9 @@ export const SUPPORT: ResourceDef[] = [
     group: 'Support and Legal',
     priority: 3,
     permission: 'terms_and_conditions',
-    actions: ['create', 'edit'],
+    // Only the first version is created here; later changes go through the draft and Publish
+    // (/workspace/pages/terms), so editing never shows students unpublished text.
+    actions: ['create'],
     singleton: 'You can not create more than one record, please update the existing one!',
     fields: [
       { name: 'description', type: 'html', required: true },

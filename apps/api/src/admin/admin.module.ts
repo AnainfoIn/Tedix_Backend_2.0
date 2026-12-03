@@ -21,6 +21,8 @@ import { ExerciseEditorController } from './exercises/exercise-editor.controller
 import { ExerciseEditorService } from './exercises/exercise-editor.service';
 import { TranslationsController } from './translations/translations.controller';
 import { TranslationsService } from './translations/translations.service';
+import { PageTranslationsController } from './translations/page-translations.controller';
+import { PageTranslationsService } from './translations/page-translations.service';
 import { GenerateQuestionController } from '../generate-question/generate-question.controller';
 import { GenerateQuestionService } from '../generate-question/generate-question.service';
 import { ExerciseWriter } from '../generate-question/exercise-writer';
@@ -32,10 +34,12 @@ import { TipRewardsController } from './tip-rewards/tip-rewards.controller';
 import { TipRewardsService } from './tip-rewards/tip-rewards.service';
 import { CampaignRewardsController, MonthlyRewardWinnersController } from './reward-claims/reward-claims.controller';
 import { RewardClaimsService } from './reward-claims/reward-claims.service';
+import { LanguageUsageController } from './languages/language-usage.controller';
+import { LanguageUsageService } from './languages/language-usage.service';
 
 /** Admin panel API (replaces ActiveAdmin). Each migrated module adds its admin controllers here. */
 @Module({
-  controllers: [AdminAuthController, DashboardController, AnalyticsController, RolesController, AdminUsersController, NotificationsController, LatexController, TranslationsController, ExerciseEditorController, GenerateQuestionController, CurriculumController, TipRewardsController, CampaignRewardsController, MonthlyRewardWinnersController, ...CONTENT_CONTROLLERS, ...RECORD_CONTROLLERS],
-  providers: [AdminTokenService, AdminAuthGuard, AdminAuthService, LoginRateLimiter, RolesService, AdminUsersService, ContentsService, RecordsService, NotificationsService, LatexService, TranslationsService, ExerciseEditorService, GenerateQuestionService, ExerciseWriter, CurriculumService, ContentStatsService, TipRewardsService, RewardClaimsService],
+  controllers: [AdminAuthController, DashboardController, AnalyticsController, RolesController, AdminUsersController, NotificationsController, LatexController, TranslationsController, PageTranslationsController, ExerciseEditorController, GenerateQuestionController, CurriculumController, TipRewardsController, CampaignRewardsController, MonthlyRewardWinnersController, LanguageUsageController, ...CONTENT_CONTROLLERS, ...RECORD_CONTROLLERS],
+  providers: [AdminTokenService, AdminAuthGuard, AdminAuthService, LoginRateLimiter, RolesService, AdminUsersService, ContentsService, RecordsService, NotificationsService, LatexService, TranslationsService, ExerciseEditorService, GenerateQuestionService, ExerciseWriter, CurriculumService, ContentStatsService, TipRewardsService, RewardClaimsService, LanguageUsageService, PageTranslationsService],
 })
 export class AdminModule {}

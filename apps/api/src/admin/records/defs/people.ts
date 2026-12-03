@@ -67,7 +67,14 @@ export const PEOPLE: ResourceDef[] = [
     actions: ['create', 'edit', 'delete'],
     search: ['name'],
     representation: 'name',
-    fields: [ref('countryId', REF.country, { label: 'Country', required: true }), name({ unique: { scope: ['countryId'] } }), ...timestamps()],
+    fields: [
+      ref('countryId', REF.country, { label: 'Country', required: true }),
+      name({ unique: { scope: ['countryId'] } }),
+      { name: 'schoolsCount', label: 'Schools', type: 'integer', expr: '(SELECT COUNT(*)::int FROM account_block_schools s WHERE s.city_id = t.id)', form: false, sortable: false },
+      { name: 'studentsCount', label: 'Students', type: 'integer', expr: '(SELECT COUNT(*)::int FROM bx_block_profile_profiles p WHERE p.city_id = t.id)', form: false, sortable: false },
+      { name: 'sponsorsCount', label: 'Sponsors', type: 'integer', expr: '(SELECT COUNT(*)::int FROM sponsors sp WHERE sp.city_id = t.id)', form: false, sortable: false, list: false },
+      ...timestamps(),
+    ],
     restrictDependents: [
       { table: 'account_block_schools', column: 'city_id', label: 'schools' },
       { table: 'bx_block_profile_profiles', column: 'city_id', label: 'profiles' },
@@ -85,7 +92,14 @@ export const PEOPLE: ResourceDef[] = [
     actions: ['create', 'edit', 'delete'],
     search: ['name'],
     representation: 'name',
-    fields: [ref('cityId', REF.city, { label: 'City', required: true }), name({ unique: { scope: ['cityId'] } }), ...timestamps()],
+    fields: [
+      ref('cityId', REF.city, { label: 'City', required: true }),
+      name({ unique: { scope: ['cityId'] } }),
+      // The school's country, through its city: lets the list be filtered by country.
+      ref('countryId', REF.country, { label: 'Country', expr: '(SELECT c.country_id FROM account_block_cities c WHERE c.id = t.city_id)', form: false }),
+      { name: 'studentsCount', label: 'Students', type: 'integer', expr: '(SELECT COUNT(*)::int FROM bx_block_profile_profiles p WHERE p.school_id = t.id)', form: false, sortable: false },
+      ...timestamps(),
+    ],
     restrictDependents: [{ table: 'bx_block_profile_profiles', column: 'school_id', label: 'profiles' }],
   },
 ];
