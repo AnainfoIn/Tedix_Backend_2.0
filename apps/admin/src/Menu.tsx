@@ -50,9 +50,11 @@ const SECTIONS: Array<{ name: string; resources: string[] }> = [
   { name: 'Legal & About', resources: ['terms_and_conditions', 'about_us', 'authors_and_contributors'] },
   // A section with one page is shown as a plain link, without a dropdown.
   { name: 'Languages', resources: ['languages'] },
+  // Who can sign in to this panel, and the fixed roles. App users (students, teachers) will join this section.
+  { name: 'User Management', resources: ['admin_users', 'roles'] },
 ];
 /** Old groups whose pages now sit in SECTIONS. */
-const REPLACED_GROUPS = new Set(['Leadership', 'Cities and Schools', 'Languages', 'Support and Legal']);
+const REPLACED_GROUPS = new Set(['Leadership', 'Cities and Schools', 'Languages', 'Support and Legal', 'User Management']);
 /** Menu and page names that differ from the resource definitions. */
 export const RESOURCE_LABELS: Record<string, string> = {
   monthly_reward_configs: 'Monthly Rewards',

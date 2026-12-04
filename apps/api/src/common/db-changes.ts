@@ -13,6 +13,8 @@ const CHECKS: Record<string, string> = {
   exerciseOrder: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'exercises' AND column_name = 'position') AS ok`,
   // 005: question_template_links (generateQuestion Part B: templates linked to quizzes)
   templateLinks: `SELECT to_regclass('question_template_links') IS NOT NULL AS ok`,
+  // 006: app_auth_tokens (app API sessions, verification and password reset links)
+  appAuthTokens: `SELECT to_regclass('app_auth_tokens') IS NOT NULL AS ok`,
 };
 
 export type DbChange = keyof typeof CHECKS;
