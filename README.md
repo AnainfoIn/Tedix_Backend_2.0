@@ -62,9 +62,12 @@ The admin's Contents section uses the Rails tables (`account_block_countries`, `
 
 - A database without the Rails data can get empty tables with `psql "$DATABASE_URL" -f db/content-schema.sql`
   (it only creates what is missing). Until then the Contents pages answer "not ready".
-- Files go to the same S3 bucket as Rails. Set `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_ACCESS_KEY`, `STORAGE_BUCKET`,
-  `STORAGE_ENDPOINT` and `STORAGE_REGION` (the Rails app's values). Without them, pages work but files can't be
-  shown or uploaded.
+- Files go to an S3-compatible bucket, as Rails Active Storage blobs with the same keys, so files copied from the
+  Rails bucket (Hetzner `tedix-prod`) keep working. Set `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_ACCESS_KEY`,
+  `STORAGE_BUCKET`, `STORAGE_ENDPOINT`, `STORAGE_REGION` and optionally `STORAGE_FORCE_PATH_STYLE` (default `true`);
+  the `S3_*` names work too. Dev uses Garage: endpoint `https://storage.anainfo.ai`, bucket `tedix-dev`, region
+  `us-east-1`. Without them, pages work but files can't be shown or uploaded. `GET /healthcheck/storage` answers
+  `{"storage":"ok"}` when the bucket answers with the keys (`not_configured` / `unreachable` otherwise).
 
 ## Dashboard (content counts)
 
