@@ -1,0 +1,8 @@
+Hello, {{name}}!
+Your Tedix journey is just a step away!
+
+We don't want you to miss out on your rewards, so first, let's verify your email address.
+
+Verify: {{buttonUrl}}
+
+This link works once and expires in {{validFor}}. If you didn't create a Tedix account, you can ignore this email.

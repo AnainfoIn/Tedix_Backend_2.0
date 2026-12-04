@@ -22,6 +22,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 002 | Exercise translations (multilanguage) | 2026-11-26 (15 name, 51 question, 72 option translations moved) | not applied yet |
 | 003 | Exercise order and "Check type" flag | 2026-11-26 (346 flagged) | not applied yet |
 | 005 | Question template links (generateQuestion) | not applied yet (tested locally only) | not applied yet |
+| 006 | App auth tokens (app sign-in sessions, verification and reset links) | not applied yet (tested locally only) | not applied yet |
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
@@ -266,6 +267,74 @@ Local copy of dev only: up, refused second run, down, up again. The 2.0 e2e test
 `linkTo`, check the quiz gets 4 different generated questions, reorder, unlink, and check that deleting
 the template removes its links; without the change they check the "needs 005" answer. The MCP tools
 were run against a local API on the dev copy (save with linkTo, 15 questions, quiz, list, unlink).
+
+---
+
+## 006 App auth tokens (app sign-in sessions, verification and reset links)
+
+Needed by the 2.0 app API (`/api/v1`): signup verification, login with Remember Me, refresh, logout
+and forgot password. Independent of 001-005.
+
+### What `up.sql` does
+
+Creates `app_auth_tokens`. Only a SHA-256 hash of each token is stored, never the token itself.
+
+| Column | |
+| --- | --- |
+| `account_id` | the app account (`accounts.id`); deleting the account deletes its tokens |
+| `purpose` | `refresh` (a login session), `email_verification` (signup link) or `password_reset` (forgot-password link) |
+| `token_hash` | SHA-256 of the token (unique) |
+| `family_id` | refresh only: the session; every rotation of one login shares it |
+| `remember_me` | refresh only: 30-day sliding session instead of 24 hours |
+| `password_version` | fingerprint of the password hash when issued: a password change (here or in Rails) invalidates the token |
+| `expires_at`, `absolute_expires_at` | when the token expires; refresh sessions can't be extended past the absolute time |
+| `used_at`, `revoked_at`, `revoked_reason`, `replaced_by_id` | single use, revocation (logout, password reset, newer link, reuse detected) and rotation chain |
+| `created_ip`, `user_agent` | where the token was issued |
+
+A new table only: Rails, ActiveAdmin and the current app do not see it and are not affected. Running
+`up.sql` twice is refused. Expired rows are deleted by the API (kept 30 days after expiry).
+
+### Order of steps
+
+1. **Backup.** `pg_dump` must be the same major version as the server (or newer), otherwise it stops
+   with "server version mismatch". Example for a Postgres 16 server:
+   `/usr/lib/postgresql/16/bin/pg_dump --format=custom --file=before-006.dump "$DATABASE_URL"`.
+   Keep the dump outside the repository (it holds real user data).
+2. **`check-before.sql`**, as the API's database user (the `DATABASE_URL` of the 2.0 API). All of
+   `ready_no_app_auth_tokens_yet`, `accounts_table_present`, `can_reference_accounts` and
+   `can_create_in_public` must be `t`.
+3. **Permissions, only if step 2 shows `f`.** `accounts` belongs to the Rails database user (on the
+   local copy its owner is `rails`), and the 2.0 API may connect as another user (`tedix` locally).
+   The new table's `account_id` is a foreign key to `accounts`, and Postgres only allows creating one
+   with the `REFERENCES` privilege on `accounts`. Without it `up.sql` fails with
+   `permission denied for table accounts` (and changes nothing: it runs in one transaction).
+   As the owner of `accounts` or a superuser (`run_as` is the user shown by step 2):
+   ```sql
+   GRANT REFERENCES ON accounts TO <run_as>;       -- if can_reference_accounts = f
+   GRANT CREATE ON SCHEMA public TO <run_as>;      -- if can_create_in_public = f
+   ```
+   `REFERENCES` only allows foreign keys to `accounts`: no reading or changing data, and Rails is not
+   affected. Run `check-before.sql` again: everything `t`.
+4. **`up.sql`, as the same API user**, so the API owns `app_auth_tokens` and needs no further grants.
+   (If an admin user runs it instead, grant the API user `SELECT, INSERT, UPDATE, DELETE` on
+   `app_auth_tokens` and `USAGE, SELECT` on `app_auth_tokens_id_seq`.)
+5. Set `APP_JWT_SECRET` and `APP_WEB_URL` before using the app API (see [APP_API.md](APP_API.md));
+   without the table the auth endpoints answer 503 `NEEDS_DB_CHANGE`.
+
+### Undo
+
+`down.sql` drops the table: everyone signed in through the 2.0 app API must sign in again, and unused
+verification and reset links stop working.
+
+### How it was tested
+
+Local copy of dev only: check-before, up, refused second run, down, up again. On 2026-12-04 it was
+applied to a local copy of prod (`tedix_prod_local`, owner of `accounts`: `rails`, API user: `tedix`):
+`up.sql` first failed with `permission denied for table accounts`, then succeeded after
+`GRANT REFERENCES ON accounts TO tedix`. Expect the same on Dev and Prod when the 2.0 API's database
+user is not the owner of `accounts`. The 2.0 e2e tests
+(`test/app-*.e2e-spec.ts`) create the table and cover signup, verification, login, refresh rotation and
+reuse detection, logout, forgot password and reset.
 
 ---
 

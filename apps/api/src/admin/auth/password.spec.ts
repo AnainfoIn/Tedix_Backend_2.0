@@ -20,11 +20,19 @@ describe('admin passwords', () => {
     expect(await verifyPassword('x', 'plain')).toBe(false);
   });
 
-  it('applies the Rails password rules', () => {
-    expect(passwordErrors('abc', 'abc')).toContain('Password is too short (minimum is 6 characters)');
-    expect(passwordErrors('has space', 'has space')).toContain('Password must not contain spaces');
-    expect(passwordErrors('secret123', 'other')).toContain("Password confirmation doesn't match with password");
-    expect(passwordErrors('secret123', 'secret123')).toEqual([]);
+  it('applies the admin password rules', () => {
+    expect(passwordErrors('', '')).toEqual(["Password can't be blank"]);
+    expect(passwordErrors('abc1', 'abc1')).toContain('Password is too short (minimum is 10 characters)');
+    expect(passwordErrors('has space 123', 'has space 123')).toContain('Password must not contain spaces');
+    expect(passwordErrors('onlyletters', 'onlyletters')).toContain('Password must contain at least one letter and one number');
+    expect(passwordErrors('1234567890', '1234567890')).toContain('Password must contain at least one letter and one number');
+    expect(passwordErrors('a1'.repeat(37), 'a1'.repeat(37))).toContain('Password is too long (maximum is 72 characters)');
+    // 72 bytes is the bcrypt limit: multi-byte characters count by bytes.
+    expect(passwordErrors('ä1'.repeat(25), 'ä1'.repeat(25))).toContain('Password is too long (maximum is 72 characters)');
+    expect(passwordErrors('Maria2024xyz', 'Maria2024xyz', { email: 'maria@tedix.ro' })).toContain('Password must not contain the email address');
+    expect(passwordErrors('Secret12345', 'other')).toContain("Password confirmation doesn't match with password");
+    expect(passwordErrors('Secret12345', '')).toContain("Password confirmation can't be blank");
+    expect(passwordErrors('Secret12345', 'Secret12345', { email: 'maria@tedix.ro' })).toEqual([]);
   });
 });
 

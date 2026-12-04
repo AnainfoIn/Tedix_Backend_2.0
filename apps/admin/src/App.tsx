@@ -25,7 +25,8 @@ import { MicroLessonShow } from './workspace/MicroLessonWorkspace';
 import { ReviewPage } from './workspace/ReviewPage';
 import { MicroLessonSearch } from './curriculum/MicroLessonSearch';
 import { AdminUserCreate, AdminUserEdit, AdminUserList, AdminUserShow } from './resources/adminUsers';
-import { RoleEdit, RoleList, RoleShow } from './resources/roles';
+import { RoleList } from './resources/roles';
+import { AccountPage } from './resources/account';
 import { CampaignCreate, CampaignEdit, CampaignList, CampaignShow } from './resources/leadership/campaigns';
 import { SponsorCreate, SponsorEdit, SponsorList, SponsorShow } from './resources/leadership/sponsors';
 import { WeeklyChallengeCreate, WeeklyChallengeEdit, WeeklyChallengeList, WeeklyChallengeShow } from './resources/leadership/weeklyChallenges';
@@ -95,6 +96,7 @@ export function App() {
         <Route path="/micro_lessons/:id/review" element={<ReviewPage />} />
         <Route path="/micro-lessons" element={<MicroLessonSearch />} />
         <Route path="/analytics/:page" element={<AnalyticsPage />} />
+        <Route path="/account" element={<AccountPage />} />
       </CustomRoutes>
       {LEVEL_ORDER.map((key) => (
         <Resource
@@ -118,10 +120,9 @@ export function App() {
       />
       <Resource
         name="roles"
+        options={{ label: 'Roles' }}
         icon={BadgeIcon}
         list={RoleList}
-        show={RoleShow}
-        edit={RoleEdit}
         recordRepresentation="name"
       />
       <Resource

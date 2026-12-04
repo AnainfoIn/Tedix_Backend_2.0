@@ -1,45 +1,41 @@
-import {
-  Datagrid,
-  DateField,
-  Edit,
-  List,
-  required,
-  SearchInput,
-  Show,
-  SimpleForm,
-  SimpleShowLayout,
-  TextField,
-  TextInput,
-} from 'react-admin';
+import { Alert, Box, Typography } from '@mui/material';
+import { Datagrid, FunctionField, List, Pagination } from 'react-admin';
+import { Link } from 'react-router-dom';
+import { Rec, StateBadge } from './leadership/shared';
 
-const filters = [<SearchInput key="q" source="q" alwaysOn />];
+/**
+ * Roles: the three fixed roles (Admin, Teacher, Student). Read-only: the app and both backends
+ * look roles up by name, so they can't be added, renamed or deleted here.
+ */
 
-/** Same as ActiveAdmin: list, show, edit, delete. Roles are not created from the panel. */
-export const RoleList = () => (
-  <List filters={filters} sort={{ field: 'id', order: 'ASC' }}>
-    <Datagrid rowClick="show">
-      <TextField source="id" />
-      <TextField source="name" />
-      <DateField source="createdAt" showTime />
-    </Datagrid>
-  </List>
-);
+const KIND: Record<string, { label: string; tone: 'info' | 'neutral' | 'draft' }> = {
+  admin: { label: 'Admin panel', tone: 'info' },
+  app: { label: 'App', tone: 'neutral' },
+  other: { label: 'Not used', tone: 'draft' },
+};
 
-export const RoleShow = () => (
-  <Show>
-    <SimpleShowLayout>
-      <TextField source="id" />
-      <TextField source="name" />
-      <DateField source="createdAt" showTime />
-      <DateField source="updatedAt" showTime />
-    </SimpleShowLayout>
-  </Show>
-);
+function Usage({ r }: { r: Rec }) {
+  if (r.kind === 'admin') {
+    return <Link to="/admin_users" onClick={(e) => e.stopPropagation()}>{`${Number(r.adminUsersCount ?? 0).toLocaleString()} admin${r.adminUsersCount === 1 ? '' : 's'}`}</Link>;
+  }
+  const accounts = Number(r.accountsCount ?? 0);
+  return <>{accounts ? `${accounts.toLocaleString()} account${accounts === 1 ? '' : 's'}` : 'None yet'}</>;
+}
 
-export const RoleEdit = () => (
-  <Edit mutationMode="pessimistic">
-    <SimpleForm>
-      <TextInput source="name" validate={required()} helperText="2 to 20 letters and spaces" />
-    </SimpleForm>
-  </Edit>
-);
+export function RoleList() {
+  return (
+    <Box>
+      <Alert severity="info" sx={{ mt: 2, mb: 1, maxWidth: 900 }}>
+        Roles are fixed. <b>Admin</b> is for people who sign in to this panel; <b>Teacher</b> and <b>Student</b> are the app accounts, chosen at sign-up.
+      </Alert>
+      <List title="Roles" actions={false} sort={{ field: 'id', order: 'ASC' }} perPage={25} pagination={<Pagination rowsPerPageOptions={[25]} />} disableSyncWithLocation>
+        <Datagrid bulkActionButtons={false} rowClick={false}>
+          <FunctionField label="Role" render={(r: Rec) => <Typography variant="body2" sx={{ fontWeight: 600 }}>{r.name}</Typography>} sortable={false} />
+          <FunctionField label="Used in" sortable={false} render={(r: Rec) => <StateBadge state={{ key: r.kind, ...(KIND[r.kind] ?? KIND.other) }} />} />
+          <FunctionField label="What it is for" sortable={false} render={(r: Rec) => <Typography variant="body2" color="text.secondary">{r.description}</Typography>} />
+          <FunctionField label="Users" sortable={false} render={(r: Rec) => <Usage r={r} />} />
+        </Datagrid>
+      </List>
+    </Box>
+  );
+}

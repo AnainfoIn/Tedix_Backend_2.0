@@ -1,0 +1,65 @@
+import { HttpException } from '@nestjs/common';
+
+/**
+ * Machine-readable error codes of the app API. The app decides what to show from `code`;
+ * `message` is a readable English sentence and `errors` lists field problems (validation).
+ */
+export const ERROR_CODES = {
+  VALIDATION_FAILED: 'Some fields are missing or invalid (see errors)',
+  INVALID_REQUEST: 'The request is malformed',
+  NOT_FOUND: 'Not found',
+  RATE_LIMITED: 'Too many attempts: wait and try again',
+  UNAUTHORIZED: 'Sign in first',
+  ACCESS_TOKEN_INVALID: 'The access token is missing, invalid or expired: refresh it or sign in again',
+  SESSION_REVOKED: 'This session has ended: sign in again',
+  INVALID_CREDENTIALS: 'Email or password is incorrect',
+  EMAIL_NOT_VERIFIED: 'The email address is not verified yet',
+  PASSWORD_LOGIN_NOT_AVAILABLE: 'This account signs in with Google',
+  ACCOUNT_DISABLED: 'This account is suspended or disabled',
+  EMAIL_ALREADY_REGISTERED: 'This email is already registered',
+  EMAIL_ALREADY_VERIFIED: 'This email is already verified',
+  USER_NAME_TAKEN: 'This user name is taken',
+  ROLE_NOT_AVAILABLE: 'This role is not available for sign-up',
+  SIGNUP_TOKEN_INVALID: 'The sign-up session is invalid or expired',
+  TOKEN_INVALID: 'The link or token is invalid',
+  TOKEN_EXPIRED: 'The link or token has expired',
+  TOKEN_ALREADY_USED: 'The link or token was already used',
+  REFRESH_TOKEN_INVALID: 'The refresh token is invalid or expired: sign in again',
+  REFRESH_TOKEN_ROTATED: 'The refresh token was just replaced: use the newest one',
+  REFRESH_TOKEN_REUSED: 'An old refresh token was reused: the session was ended for safety',
+  SAME_PASSWORD: 'The new password must differ from the current one',
+  SERVICE_NOT_CONFIGURED: 'This feature is not configured on the server yet',
+  NEEDS_DB_CHANGE: 'The database is missing a required change',
+  INTERNAL_ERROR: 'Something went wrong on our side',
+} as const;
+
+export type ErrorCode = keyof typeof ERROR_CODES;
+export type FieldErrors = Record<string, string[]>;
+
+export interface AppErrorBody {
+  statusCode: number;
+  code: ErrorCode;
+  message: string;
+  errors?: FieldErrors;
+  retryAfterSeconds?: number;
+}
+
+/** Every error of the app API: `{ statusCode, code, message, errors? }`. */
+export class AppError extends HttpException {
+  constructor(
+    status: number,
+    readonly code: ErrorCode,
+    message: string = ERROR_CODES[code],
+    readonly errors?: FieldErrors,
+    readonly retryAfterSeconds?: number,
+  ) {
+    super({ statusCode: status, code, message, ...(errors ? { errors } : {}), ...(retryAfterSeconds ? { retryAfterSeconds } : {}) }, status);
+  }
+
+  body(): AppErrorBody {
+    return this.getResponse() as AppErrorBody;
+  }
+}
+
+export const fieldError = (field: string, message: string, code: ErrorCode = 'VALIDATION_FAILED', status = 422) =>
+  new AppError(status, code, message, { [field]: [message] });

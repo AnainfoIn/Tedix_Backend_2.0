@@ -1,10 +1,12 @@
 import { INestApplication, Logger } from '@nestjs/common';
 import { DocumentBuilder, OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 import { ADMIN_API_PREFIX } from './admin/admin-controller.decorator';
+import { APP_API_PREFIX } from './app-api/common/app-api.decorators';
 
 /** Swagger UI path. The raw spec is at `/docs-json` (and `/docs-yaml`). */
 export const SWAGGER_PATH = 'docs';
 export const PUBLIC_ROUTE_EXTENSION = 'x-public';
+export const APP_AUTH_EXTENSION = 'x-app-auth';
 
 const HTTP_METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'] as const;
 
@@ -18,10 +20,15 @@ export function setupSwagger(app: INestApplication): void {
   const config = new DocumentBuilder()
     .setTitle('Tedix API')
     .setDescription(
-      'Tedix Backend 2.0 API. Admin routes need a token: call `POST /admin/api/auth/login` ' +
-        '(and `verify-otp` when 2FA is on), then press **Authorize** and paste the returned token.',
+      'Tedix Backend 2.0 API.\n\n' +
+        '**App API** (`/api/v1`, groups "App - ..."): what the Tedix app calls. Routes with a lock need the access token ' +
+        'from `POST /api/v1/auth/login`: press **Authorize** and paste it under **app**. Errors are always ' +
+        '`{ statusCode, code, message, errors? }`; `code` says what happened and `errors` lists field problems.\n\n' +
+        '**Admin API** (`/admin/api`): the admin panel. Call `POST /admin/api/auth/login` (and `verify-otp` when 2FA is on), ' +
+        'then paste the token under **admin**.',
     )
     .setVersion('2.0')
+    .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT', description: 'App access token (15 minutes)' }, 'app')
     .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }, 'admin')
     .build();
 
@@ -30,7 +37,7 @@ export function setupSwagger(app: INestApplication): void {
     jsonDocumentUrl: `${SWAGGER_PATH}-json`,
     yamlDocumentUrl: `${SWAGGER_PATH}-yaml`,
     customSiteTitle: 'Tedix API docs',
-    swaggerOptions: { persistAuthorization: true, docExpansion: 'none', tagsSorter: 'alpha', filter: true },
+    swaggerOptions: { persistAuthorization: true, docExpansion: 'none', filter: true },
   });
   Logger.log(`API docs at /${SWAGGER_PATH}`, 'Swagger');
 }
@@ -46,24 +53,33 @@ export function tidyDocument(document: OpenAPIObject): OpenAPIObject {
     for (const method of HTTP_METHODS) {
       const operation = item[method];
       if (!operation) continue;
-      const tag = tagFor(path);
+      const isApp = path.startsWith(`/${APP_API_PREFIX}/`);
+      // App routes keep the group of their controller (@ApiTags); admin routes are grouped by path.
+      const tag = isApp && operation.tags?.length ? operation.tags[0] : tagFor(path);
       tags.add(tag);
       operation.tags = [tag];
       operation.operationId = `${method}${path.replace(/\{([^}]+)\}/g, 'By_$1').replace(/[^A-Za-z0-9]+/g, '_')}`.replace(/_+$/, '');
       const extensions = operation as unknown as Record<string, unknown>;
       const isPublic = Boolean(extensions[PUBLIC_ROUTE_EXTENSION]);
+      const needsAppToken = Boolean(extensions[APP_AUTH_EXTENSION]);
       delete extensions[PUBLIC_ROUTE_EXTENSION];
-      if (['post', 'put', 'patch'].includes(method) && !operation.requestBody) {
+      delete extensions[APP_AUTH_EXTENSION];
+      if (['post', 'put', 'patch'].includes(method) && !operation.requestBody && !isApp) {
         // Routes that read a free-form JSON body (validated in the service) still get a body box in the UI.
         operation.requestBody = {
           required: false,
           content: { 'application/json': { schema: { type: 'object', additionalProperties: true } } },
         };
       }
-      operation.security = isPublic || !path.startsWith(`/${ADMIN_API_PREFIX}/`) ? [] : [{ admin: [] }];
+      operation.security = isApp
+        ? needsAppToken ? [{ app: [] }] : []
+        : isPublic || !path.startsWith(`/${ADMIN_API_PREFIX}/`) ? [] : [{ admin: [] }];
     }
   }
-  document.tags = [...tags].sort().map((name) => ({ name }));
+  // App groups first, then the admin groups.
+  document.tags = [...tags]
+    .sort((a, b) => Number(!a.startsWith('App - ')) - Number(!b.startsWith('App - ')) || a.localeCompare(b))
+    .map((name) => ({ name }));
   return document;
 }
 
