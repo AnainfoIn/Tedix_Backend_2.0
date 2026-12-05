@@ -4,12 +4,19 @@ import { serveAdminPanel } from './admin-static';
 import { enableBigIntJson } from './common/bigint-json';
 import { loadEnv } from './config/env';
 import { MissingTableFilter } from './common/missing-table.filter';
+import { AppPathAwareFilter } from './app-api/common/app-exception.filter';
 
 /** Shared by main.ts and the e2e tests so both run the same middleware. */
 export function setupApp(app: INestApplication, options: { serveAdmin?: boolean } = {}): void {
   enableBigIntJson();
   const env = loadEnv();
-  app.useGlobalFilters(new MissingTableFilter());
+  // Behind a proxy (nginx), TRUST_PROXY lets rate limits see the real client IP (e.g. "1" for one proxy, or "loopback").
+  const trustProxy = process.env.TRUST_PROXY?.trim();
+  if (trustProxy) {
+    (app.getHttpAdapter().getInstance() as { set(key: string, value: unknown): void }).set('trust proxy', /^\d+$/.test(trustProxy) ? Number(trustProxy) : trustProxy);
+  }
+  // Admin paths: database errors as before. App paths (/api/v1): the app error format, also for errors before routing.
+  app.useGlobalFilters(new AppPathAwareFilter(app.getHttpAdapter(), new MissingTableFilter()));
   app.use(
     helmet({
       contentSecurityPolicy: {

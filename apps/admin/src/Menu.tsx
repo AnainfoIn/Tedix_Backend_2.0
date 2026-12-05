@@ -1,6 +1,7 @@
 import InsightsIcon from '@mui/icons-material/Insights';
 import { ANALYTICS_PAGES } from './analytics/AnalyticsPage';
 import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined';
+import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
 import { Typography } from '@mui/material';
 import ExpandLess from '@mui/icons-material/ExpandLess';
@@ -8,7 +9,7 @@ import ExpandMore from '@mui/icons-material/ExpandMore';
 import { Collapse, List, ListItemButton, ListItemText } from '@mui/material';
 import { ReactNode, useState } from 'react';
 import { Menu, useCanAccess, useSidebarState } from 'react-admin';
-import { useLocation } from 'react-router-dom';
+import { Link as RouterLink, useLocation } from 'react-router-dom';
 import { MENU_GROUPS, RESOURCES } from '../../api/src/admin/records/defs';
 import { getSession } from './api';
 import { canAccess } from './authProvider';
@@ -35,8 +36,44 @@ function menuEntries(): Map<string, Entry[]> {
 const ENTRIES = menuEntries();
 /** Only Curriculum and Micro lessons are shown for now; the other pages still open by their links. */
 const SHOW_OTHER_MENUS = false;
-/** Groups already shown while the rest stay hidden. */
-const VISIBLE_GROUPS = new Set(['Leadership']);
+
+/**
+ * The sections under "More", by what the admin is doing. They replace the old "Leadership" group;
+ * pages and their addresses are unchanged.
+ */
+const SECTIONS: Array<{ name: string; resources: string[] }> = [
+  { name: 'Competitions', resources: ['campaigns', 'weekly_challenges', 'tip_competitions', 'sponsors'] },
+  { name: 'Rewards', resources: ['monthly_reward_configs', 'reward_gifts'] },
+  { name: 'Shields & Shadows', resources: ['shields', 'shadow_categories', 'shadows'] },
+  // Student Feedback (report_problems, feedback, ratings) is hidden for now; its pages still open by address.
+  { name: 'Cities & Schools', resources: ['cities', 'schools'] },
+  { name: 'Legal & About', resources: ['terms_and_conditions', 'about_us', 'authors_and_contributors'] },
+  // A section with one page is shown as a plain link, without a dropdown.
+  { name: 'Languages', resources: ['languages'] },
+  // Who can sign in to this panel, and the fixed roles. App users (students, teachers) will join this section.
+  { name: 'User Management', resources: ['admin_users', 'roles'] },
+];
+/** Old groups whose pages now sit in SECTIONS. */
+const REPLACED_GROUPS = new Set(['Leadership', 'Cities and Schools', 'Languages', 'Support and Legal', 'User Management']);
+/** Menu and page names that differ from the resource definitions. */
+export const RESOURCE_LABELS: Record<string, string> = {
+  monthly_reward_configs: 'Monthly Rewards',
+  reward_gifts: 'Gift Catalog',
+  report_problems: 'Problem Reports',
+  ratings: 'Lesson Ratings',
+  terms_and_conditions: 'Terms & Conditions',
+  authors_and_contributors: 'Authors & Contributors',
+};
+
+const SECTION_ENTRIES: Array<[string, Entry[]]> = SECTIONS.map(({ name, resources }) => [
+  name,
+  resources.map((resource, i) => ({ resource, priority: i + 1 })),
+]);
+/** What "More" lists: the sections, then (when switched on) the other old groups. */
+const MORE_ENTRIES: Array<[string, Entry[]]> = [
+  ...SECTION_ENTRIES,
+  ...(SHOW_OTHER_MENUS ? [...ENTRIES].filter(([name, entries]) => entries.length && !REPLACED_GROUPS.has(name)) : []),
+];
 const OPEN_KEY = 'tedix_admin_menu_open';
 
 function readOpen(): Record<string, boolean> {
@@ -62,6 +99,7 @@ function Group({ name, entries, open, onToggle }: { name: string; entries: Entry
     'resource' in entry ? <Menu.ResourceItem key={entry.resource} name={entry.resource} /> : <RouteItem key={entry.route} entry={entry} />,
   );
   if (!sidebarOpen) return <>{items}</>;
+  if (entries.length === 1 && 'resource' in entries[0]) return <SingleLink resource={entries[0].resource} label={name} />;
   return (
     <>
       <ListItemButton onClick={onToggle} dense sx={{ mx: 1.25, px: 1.5, borderRadius: 2, color: 'text.primary' }}>
@@ -75,10 +113,21 @@ function Group({ name, entries, open, onToggle }: { name: string; entries: Entry
   );
 }
 
+/** A section with one page: a link styled like the section names, so it doesn't read as part of the section above. */
+function SingleLink({ resource, label }: { resource: string; label: string }) {
+  const location = useLocation();
+  const active = location.pathname === `/${resource}` || location.pathname.startsWith(`/${resource}/`);
+  return (
+    <ListItemButton component={RouterLink} to={`/${resource}`} dense selected={active} sx={{ mx: 1.25, px: 1.5, borderRadius: 2, color: 'text.primary' }}>
+      <ListItemText primary={label} primaryTypographyProps={{ fontSize: 14, fontWeight: active ? 600 : 400 }} />
+    </ListItemButton>
+  );
+}
+
 export function AppMenu() {
   const location = useLocation();
   const [open, setOpen] = useState<Record<string, boolean>>(readOpen);
-  const activeGroup = [...ENTRIES].find(([, entries]) =>
+  const activeGroup = MORE_ENTRIES.find(([, entries]) =>
     entries.some((e) => location.pathname.startsWith(`/${'resource' in e ? e.resource : e.route.slice(1)}`)),
   )?.[0];
   const toggle = (name: string) => {
@@ -91,15 +140,18 @@ export function AppMenu() {
     }
   };
   return (
-    <Menu>
+    <Menu sx={{ '& .RaMenuItemLink-root .MuiTypography-noWrap': { whiteSpace: 'normal', lineHeight: 1.35 } }}>
+      <PinnedSection title="Dashboard">
+        <RouteItem entry={{ route: '/dashboard', label: 'Dashboard', icon: <DashboardOutlinedIcon />, permission: 'lessons', priority: 0 }} />
+      </PinnedSection>
       <PinnedSection title="Contents">
         <RouteItem entry={{ route: '/curriculum', label: 'Curriculum', icon: <MenuBookOutlinedIcon />, permission: 'lessons', priority: 0 }} />
         <RouteItem entry={{ route: '/micro-lessons', label: 'Micro lessons', icon: <ArticleOutlinedIcon />, permission: 'micro_lessons', priority: 1 }} />
         <CurriculumNote />
       </PinnedSection>
-      {(SHOW_OTHER_MENUS || VISIBLE_GROUPS.size > 0) && (
+      {MORE_ENTRIES.length > 0 && (
         <PinnedSection title="More">
-          {[...ENTRIES].filter(([name, entries]) => entries.length && (SHOW_OTHER_MENUS || VISIBLE_GROUPS.has(name))).map(([name, entries]) => (
+          {MORE_ENTRIES.map(([name, entries]) => (
             <Group key={name} name={name} entries={entries} open={open[name] ?? name === activeGroup} onToggle={() => toggle(name)} />
           ))}
         </PinnedSection>

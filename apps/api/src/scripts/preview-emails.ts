@@ -1,0 +1,29 @@
+import { mkdtempSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { DEFAULT_APP_WEB_URL } from '../config/env';
+import { EMAILS, EmailName, renderEmail } from '../mail/email-templates';
+
+/**
+ * Writes every app email as an HTML file (images inlined) and its plain-text copy to a temp folder,
+ * to check the design in a browser. Sends nothing and needs no database or .env.
+ * Usage: npm run mail:preview -w apps/api
+ */
+const dir = mkdtempSync(join(tmpdir(), 'tedix-emails-'));
+const brand = {
+  footerAddress: process.env.MAIL_FOOTER_ADDRESS || 'Tedix',
+  websiteUrl: (process.env.APP_WEB_URL || DEFAULT_APP_WEB_URL).replace(/\/+$/, ''),
+  social: { tiktok: 'https://www.tiktok.com/', x: 'https://x.com/', instagram: 'https://www.instagram.com/' },
+};
+const samples: Record<EmailName, { path: string; validFor: string }> = {
+  'verify-email': { path: '/EmailLogin?token=ev_preview', validFor: '24 hours' },
+  'reset-password': { path: '/CreateNewPassword?token=pr_preview', validFor: '30 minutes' },
+};
+for (const name of Object.keys(EMAILS) as EmailName[]) {
+  const email = renderEmail(name, { name: 'Maria', url: brand.websiteUrl + samples[name].path, validFor: samples[name].validFor }, brand);
+  let html = email.html;
+  for (const a of email.attachments ?? []) html = html.split(`cid:${a.cid}`).join(`data:${a.contentType};base64,${a.content.toString('base64')}`);
+  writeFileSync(join(dir, `${name}.html`), html);
+  writeFileSync(join(dir, `${name}.txt`), `Subject: ${email.subject}\n\n${email.text}`);
+}
+console.log(`Emails written to ${dir}`);

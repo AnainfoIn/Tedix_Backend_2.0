@@ -1,7 +1,8 @@
 import SearchIcon from '@mui/icons-material/Search';
-import { Autocomplete, Box, Button, InputBase, ListItemText, Menu, MenuItem, Typography } from '@mui/material';
+import { Autocomplete, Box, Button, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Typography } from '@mui/material';
 import { useEffect, useMemo, useState } from 'react';
-import { AppBar, useDataProvider } from 'react-admin';
+import ManageAccountsOutlinedIcon from '@mui/icons-material/ManageAccountsOutlined';
+import { AppBar, Logout, UserMenu, useDataProvider, useUserMenu } from 'react-admin';
 import { useNavigate } from 'react-router-dom';
 import { C } from '../theme';
 import { loadCurriculum, Named, setCountry, useCountry } from './api';
@@ -108,9 +109,30 @@ function CountryButton() {
   );
 }
 
+/** Top-right menu: My Account (own email, password, 2FA) and sign out. */
+function AccountMenu() {
+  return (
+    <UserMenu>
+      <MyAccountItem />
+      <Logout />
+    </UserMenu>
+  );
+}
+
+function MyAccountItem() {
+  const userMenu = useUserMenu();
+  const navigate = useNavigate();
+  return (
+    <MenuItem onClick={() => { userMenu?.onClose(); navigate('/account'); }}>
+      <ListItemIcon><ManageAccountsOutlinedIcon fontSize="small" /></ListItemIcon>
+      <ListItemText>My Account</ListItemText>
+    </MenuItem>
+  );
+}
+
 export function TopBar() {
   return (
-    <AppBar color="inherit" toolbar={<CountryButton />} sx={{ '& .RaAppBar-toolbar': { gap: 1.5, minHeight: 56 } }}>
+    <AppBar color="inherit" toolbar={<CountryButton />} userMenu={<AccountMenu />} sx={{ '& .RaAppBar-toolbar': { gap: 1.5, minHeight: 56 } }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, fontWeight: 700, fontSize: 17, whiteSpace: 'nowrap' }}>
         <Box component="span" sx={{ width: 28, height: 28, borderRadius: 2, bgcolor: C.blue, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14 }}>T</Box>
         <Typography component="span" sx={{ fontWeight: 700, fontSize: 17, display: { xs: 'none', sm: 'inline' } }}>Tedix Admin</Typography>
