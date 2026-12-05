@@ -5,7 +5,7 @@ import { ApiError } from '../api';
 import { AnswersEditor } from './AnswersEditor';
 import { ExercisePhone, PhoneContent } from './ExercisePhone';
 import {
-  blankCount, bodyOf, DGroup, Draft, draftOf, group, opt, problemsOf, sameDraft, TYPES, typeOf,
+  blankCount, bodyOf, DGroup, Draft, draftOf, FLAG_LABELS, flagLock, Flags, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
 } from './exerciseModel';
 import { ChipTone, ContentField, FormRow, LangCode, Segmented, Shown, StatusChip, X } from './exerciseUi';
 import { shortCode } from './MicroLessonWorkspace';
@@ -23,7 +23,7 @@ type Props = {
 
 /**
  * The screen that opens when an exercise is clicked on the micro lesson page (design board 3):
- * name, type and AHA in the header, language tabs, the content fields of its type with a mobile
+ * name, type and the AHA / Challenge / Exercise ticks in the header, language tabs, the content fields of its type with a mobile
  * preview, and the checks it must pass before saving (board 4).
  */
 export function ExerciseEditor(props: Props) {
@@ -67,7 +67,7 @@ type Inner = Props & {
 
 /* ------------------------------------------------------------------ header + tabs */
 
-function Header(props: { index: number; nameLabel: string; name: string; onName?: (v: string) => void; questionType: number | null; isAha: boolean; onAha?: (v: boolean) => void; badge?: ReactNode; onDelete?: () => void; onClose: () => void }) {
+function Header(props: { index: number; nameLabel: string; name: string; onName?: (v: string) => void; questionType: number | null; flags: Flags; onFlags?: (v: Flags) => void; badge?: ReactNode; onDelete?: () => void; onClose: () => void }) {
   const t = props.questionType == null ? null : typeOf(props.questionType);
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, px: '20px', py: 1.5, bgcolor: X.blueSoft, borderBottom: `1px solid ${X.blueLine}`, flexWrap: 'wrap' }}>
@@ -83,9 +83,16 @@ function Header(props: { index: number; nameLabel: string; name: string; onName?
           {t.name}
         </Box>
       )}
-      <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 13 }}>
-        <input type="checkbox" checked={props.isAha} disabled={!props.onAha} onChange={(e) => props.onAha?.(e.target.checked)} style={{ width: 16, height: 16, accentColor: X.blue }} />AHA
-      </Box>
+      {FLAG_LABELS.map(([key, label]) => {
+        const lock = flagLock(props.flags, key);
+        return (
+          <Box key={key} component="label" title={lock ?? undefined}
+            sx={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 13, whiteSpace: 'nowrap', color: lock && !props.flags[key] ? X.muted : undefined }}>
+            <input type="checkbox" checked={props.flags[key]} disabled={!props.onFlags || !!lock}
+              onChange={(e) => props.onFlags?.(withFlag(props.flags, key, e.target.checked))} style={{ width: 16, height: 16, accentColor: X.blue }} />{label}
+          </Box>
+        );
+      })}
       {props.badge}
       <Box sx={{ flex: 1 }} />
       {props.onDelete && (
@@ -276,7 +283,7 @@ function OriginalEditor(props: Inner) {
 
   const header = (
     <Header index={props.index} nameLabel="Name" name={d.name} onName={readOnly ? undefined : (v) => set({ ...d, name: v })} questionType={picked == null ? null : d.questionType}
-      isAha={d.isAha} onAha={readOnly ? undefined : (v) => set({ ...d, isAha: v })}
+      flags={{ isAha: d.isAha, isExercise: d.isExercise, isChallenge: d.isChallenge }} onFlags={readOnly ? undefined : (v) => set({ ...d, ...v })}
       badge={dirty ? <StatusChip tone="New">Not saved</StatusChip> : undefined}
       onDelete={canEdit ? () => setConfirm('delete') : undefined} onClose={close} />
   );
@@ -528,7 +535,7 @@ function TranslationEditor(props: Inner) {
   const nameKey = `exercise:${exercise.id}:name`;
   const header = (
     <Header index={props.index} nameLabel={`Name · ${lang.name}`} name={draft[nameKey] ?? ''} onName={canEdit ? (v) => setDraft((x) => ({ ...x, [nameKey]: v })) : undefined}
-      questionType={question?.questionType ?? null} isAha={!!exercise.isAha}
+      questionType={question?.questionType ?? null} flags={flagsOf(exercise.categoryType, exercise.isAha)}
       badge={<Box component="span" sx={{ fontSize: 12, color: X.muted }}><LangCode small>{origCode}</LangCode> {exercise.name}</Box>}
       onClose={props.onClose} />
   );

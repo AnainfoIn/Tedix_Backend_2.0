@@ -56,6 +56,9 @@ export interface DGroup {
 export interface Draft {
   name: string;
   isAha: boolean;
+  /** "Exercise" and "Challenge" ticks: together they are the exercise's category_type (see flagsOf). */
+  isExercise: boolean;
+  isChallenge: boolean;
   questionId?: number;
   questionType: number;
   question: string;
@@ -63,6 +66,36 @@ export interface Draft {
   hint: string;
   solution: string;
   groups: DGroup[];
+}
+
+/**
+ * The AHA, Challenge and Exercise ticks of the editor header and the Add exercise dialog.
+ * Challenge and Exercise are the exercise's category_type (Rails enum: 0 exercise, 1 challenge,
+ * 2 both). An AHA exercise is neither: ticking AHA clears both and locks them, unticking it ticks
+ * both again (the default). Without AHA at least one of the two stays ticked.
+ * An AHA exercise is saved with category_type 0, so the app never picks it as a challenge.
+ */
+export type Flags = { isAha: boolean; isChallenge: boolean; isExercise: boolean };
+export const FLAG_LABELS: Array<[keyof Flags, string]> = [['isAha', 'AHA'], ['isChallenge', 'Challenge'], ['isExercise', 'Exercise']];
+export const DEFAULT_FLAGS: Flags = { isAha: false, isChallenge: true, isExercise: true };
+
+export const flagsOf = (categoryType: number | null | undefined, isAha: boolean | null | undefined): Flags =>
+  isAha
+    ? { isAha: true, isChallenge: false, isExercise: false }
+    : { isAha: false, isChallenge: categoryType === 1 || categoryType === 2, isExercise: categoryType !== 1 };
+export const categoryTypeOf = (f: Flags) => (f.isAha ? 0 : f.isChallenge ? (f.isExercise ? 2 : 1) : 0);
+
+/** The flags after ticking or unticking one of them. */
+export function withFlag(f: Flags, key: keyof Flags, on: boolean): Flags {
+  if (key === 'isAha') return on ? { isAha: true, isChallenge: false, isExercise: false } : DEFAULT_FLAGS;
+  return { ...f, [key]: on };
+}
+/** Why a tick can't be changed now, or null when it can. */
+export function flagLock(f: Flags, key: keyof Flags): string | null {
+  if (key === 'isAha') return null;
+  if (f.isAha) return 'An AHA exercise is neither a challenge nor an exercise. Untick AHA first.';
+  const other = key === 'isExercise' ? 'isChallenge' : 'isExercise';
+  return f[key] && !f[other] ? 'Tick Exercise or Challenge: at least one is needed' : null;
 }
 
 let seq = 0;
@@ -82,7 +115,7 @@ export function draftOf(exercise: Exercise, question: Question | undefined, fall
   }
   return {
     name: exercise.name ?? '',
-    isAha: !!exercise.isAha,
+    ...flagsOf(exercise.categoryType, exercise.isAha),
     questionId: question?.id,
     questionType: question?.questionType ?? fallbackType,
     question: question?.question ?? '',
@@ -96,6 +129,7 @@ export function draftOf(exercise: Exercise, question: Question | undefined, fall
 export const bodyOf = (d: Draft) => ({
   name: d.name,
   isAha: d.isAha,
+  categoryType: categoryTypeOf(d),
   question: {
     id: d.questionId ?? null,
     questionType: d.questionType,
