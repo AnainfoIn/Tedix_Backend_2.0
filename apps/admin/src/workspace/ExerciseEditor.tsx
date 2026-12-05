@@ -5,7 +5,7 @@ import { ApiError } from '../api';
 import { AnswersEditor } from './AnswersEditor';
 import { ExercisePhone, PhoneContent } from './ExercisePhone';
 import {
-  blankCount, bodyOf, DGroup, Draft, draftOf, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf,
+  blankCount, bodyOf, DGroup, Draft, draftOf, FLAG_LABELS, flagLock, Flags, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
 } from './exerciseModel';
 import { ChipTone, ContentField, FormRow, LangCode, Segmented, Shown, StatusChip, X } from './exerciseUi';
 import { shortCode } from './MicroLessonWorkspace';
@@ -67,9 +67,6 @@ type Inner = Props & {
 
 /* ------------------------------------------------------------------ header + tabs */
 
-type Flags = { isAha: boolean; isExercise: boolean; isChallenge: boolean };
-const FLAGS: Array<[keyof Flags, string]> = [['isAha', 'AHA'], ['isChallenge', 'Challenge'], ['isExercise', 'Exercise']];
-
 function Header(props: { index: number; nameLabel: string; name: string; onName?: (v: string) => void; questionType: number | null; flags: Flags; onFlags?: (v: Flags) => void; badge?: ReactNode; onDelete?: () => void; onClose: () => void }) {
   const t = props.questionType == null ? null : typeOf(props.questionType);
   return (
@@ -86,14 +83,13 @@ function Header(props: { index: number; nameLabel: string; name: string; onName?
           {t.name}
         </Box>
       )}
-      {FLAGS.map(([key, label]) => {
-        // Exercise and Challenge are the exercise's category: one of the two stays ticked.
-        const last = key !== 'isAha' && props.flags[key] && !props.flags[key === 'isExercise' ? 'isChallenge' : 'isExercise'];
+      {FLAG_LABELS.map(([key, label]) => {
+        const lock = flagLock(props.flags, key);
         return (
-          <Box key={key} component="label" title={last ? 'Tick Exercise or Challenge: at least one is needed' : undefined}
-            sx={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 13, whiteSpace: 'nowrap' }}>
-            <input type="checkbox" checked={props.flags[key]} disabled={!props.onFlags || last}
-              onChange={(e) => props.onFlags?.({ ...props.flags, [key]: e.target.checked })} style={{ width: 16, height: 16, accentColor: X.blue }} />{label}
+          <Box key={key} component="label" title={lock ?? undefined}
+            sx={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 13, whiteSpace: 'nowrap', color: lock && !props.flags[key] ? X.muted : undefined }}>
+            <input type="checkbox" checked={props.flags[key]} disabled={!props.onFlags || !!lock}
+              onChange={(e) => props.onFlags?.(withFlag(props.flags, key, e.target.checked))} style={{ width: 16, height: 16, accentColor: X.blue }} />{label}
           </Box>
         );
       })}
@@ -539,7 +535,7 @@ function TranslationEditor(props: Inner) {
   const nameKey = `exercise:${exercise.id}:name`;
   const header = (
     <Header index={props.index} nameLabel={`Name · ${lang.name}`} name={draft[nameKey] ?? ''} onName={canEdit ? (v) => setDraft((x) => ({ ...x, [nameKey]: v })) : undefined}
-      questionType={question?.questionType ?? null} flags={{ isAha: !!exercise.isAha, ...flagsOf(exercise.categoryType) }}
+      questionType={question?.questionType ?? null} flags={flagsOf(exercise.categoryType, exercise.isAha)}
       badge={<Box component="span" sx={{ fontSize: 12, color: X.muted }}><LangCode small>{origCode}</LangCode> {exercise.name}</Box>}
       onClose={props.onClose} />
   );

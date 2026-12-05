@@ -26,7 +26,10 @@ export interface GroupInput {
 export interface ExerciseInput {
   name: string;
   isAha: boolean;
-  /** Exercise / Challenge ticks (Rails enum: 0 exercise, 1 challenge, 2 both). Null keeps the current one. */
+  /**
+   * Exercise / Challenge ticks (Rails enum: 0 exercise, 1 challenge, 2 both). Null keeps the current one.
+   * An AHA exercise is neither and is saved as 0, so the app never picks it as a challenge.
+   */
   categoryType: number | null;
   question: {
     id?: number | null;
@@ -95,7 +98,7 @@ export class ExerciseEditorService {
       });
     });
     if (problems.length) throw new BadRequestException({ message: problems.join('. '), problems });
-    return { name, isAha: !!body?.isAha, categoryType, question: { id: idOf(q.id), questionType, question, questionBody: text(q.questionBody) || null, hint, solution, groups } };
+    return { name, isAha: !!body?.isAha, categoryType: body?.isAha ? 0 : categoryType, question: { id: idOf(q.id), questionType, question, questionBody: text(q.questionBody) || null, hint, solution, groups } };
   }
 
   async save(exerciseId: number, body: Record<string, any>) {
@@ -222,7 +225,7 @@ export class ExerciseEditorService {
        VALUES ($1, $2, $3, $4, ${HIERARCHY.map((_, i) => `$${i + 5}`).join(', ')}, now(), now()) RETURNING id`,
       microLessonId,
       name,
-      categoryType ?? 0,
+      body?.isAha ? 0 : (categoryType ?? 0),
       !!body?.isAha,
       ...HIERARCHY.map((c) => ml[c] ?? null),
     );

@@ -357,7 +357,7 @@ function ExerciseList(props: {
                 </Stack>
                 <Stack direction="row" spacing={0.75} useFlexGap flexWrap="wrap">
                   {e.isAha && <Chip size="small" label="AHA" sx={tag('#E8F0FE', '#174AA6')} />}
-                  {(e.categoryType === 1 || e.categoryType === 2) && <Chip size="small" label={e.categoryType === 2 ? 'Challenge + Exercise' : 'Challenge'} sx={tag('#E6F4EA', '#1E6B3A')} />}
+                  {!e.isAha && (e.categoryType === 1 || e.categoryType === 2) && <Chip size="small" label={e.categoryType === 2 ? 'Challenge + Exercise' : 'Challenge'} sx={tag('#E6F4EA', '#1E6B3A')} />}
                   {template && <Chip size="small" label="Needs fixed values" sx={tag('#F3E5F5', '#6A1B9A')} />}
                   {e.needsReview && <Chip size="small" label="Check type" title={e.reviewNote ?? undefined} sx={tag('#FFF4E0', '#8A4B00')} />}
                 </Stack>
