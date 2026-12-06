@@ -1,6 +1,6 @@
 import InsightsIcon from '@mui/icons-material/Insights';
 import { ANALYTICS_PAGES } from './analytics/AnalyticsPage';
-import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined';
+import TranslateIcon from '@mui/icons-material/Translate';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
 import SchoolOutlinedIcon from '@mui/icons-material/SchoolOutlined';
@@ -142,13 +142,13 @@ export function AppMenu() {
   };
   return (
     <Menu sx={{ '& .RaMenuItemLink-root .MuiTypography-noWrap': { whiteSpace: 'normal', lineHeight: 1.35 } }}>
-      <PinnedSection title="Dashboard">
+      <PinnedSection title="Analytics">
         <RouteItem entry={{ route: '/dashboard', label: 'Dashboard', icon: <DashboardOutlinedIcon />, permission: 'lessons', priority: 0 }} />
+        <RouteItem entry={{ route: '/translation', label: 'Translation', icon: <TranslateIcon />, permission: 'micro_lessons', priority: 1 }} />
       </PinnedSection>
       <PinnedSection title="Contents">
         <RouteItem entry={{ route: '/curriculum', label: 'Curriculum', icon: <MenuBookOutlinedIcon />, permission: 'lessons', priority: 0 }} />
         <RouteItem entry={{ route: '/lessons', label: 'Lessons', icon: <SchoolOutlinedIcon />, permission: 'micro_lessons', priority: 1 }} />
-        <RouteItem entry={{ route: '/micro-lessons', label: 'Micro lessons', icon: <ArticleOutlinedIcon />, permission: 'micro_lessons', priority: 2 }} />
         <CurriculumNote />
       </PinnedSection>
       {MORE_ENTRIES.length > 0 && (

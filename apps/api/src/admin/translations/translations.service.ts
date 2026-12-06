@@ -367,6 +367,88 @@ export class TranslationsService implements OnModuleInit {
     };
   }
 
+  /**
+   * Translation coverage of every micro lesson in a grade and subject for one language: how many
+   * translatable fields it has, and how many are translated, reviewed and outdated. Feeds the
+   * Translation page, which sums it up the tree. A handful of queries for the whole subject.
+   */
+  async coverage(gradeId: number, subjectId: number, languageId: number) {
+    await this.ensureReady();
+    const micros = await this.prisma.$queryRawUnsafe<Row[]>(
+      `SELECT id, name, description, course_id, main_id, unit_id, lesson_id FROM bx_block_profile_micro_lessons
+       WHERE category_id = $1 AND sub_category_id = $2 ORDER BY position NULLS LAST, id`,
+      gradeId,
+      subjectId,
+    );
+    const microIds = micros.map((m) => m.id);
+    const ordered = await hasDbChange(this.prisma, 'exerciseOrder');
+    const exercises = microIds.length
+      ? await this.prisma.$queryRawUnsafe<Row[]>(
+          `SELECT id, name, micro_lesson_id FROM ${ordered ? 'exercises' : 'bx_block_assessmenttest_assessments'} WHERE micro_lesson_id = ANY($1::bigint[])`,
+          microIds,
+        )
+      : [];
+    const exIds = exercises.map((e) => e.id);
+    const questions = exIds.length
+      ? await this.prisma.$queryRawUnsafe<Row[]>(
+          `SELECT id, assessment_id, question, question_body, hint, solution FROM bx_block_assessmenttest_questionbanks WHERE assessment_id = ANY($1::bigint[])`,
+          exIds,
+        )
+      : [];
+    const qIds = questions.map((q) => q.id);
+    const options = qIds.length
+      ? await this.prisma.$queryRawUnsafe<Row[]>(
+          `SELECT o.id, o.option, g.questionbank_id FROM bx_block_assessmenttest_answer_options o JOIN answer_option_groups g ON g.id = o.answer_option_group_id
+           WHERE g.questionbank_id = ANY($1::bigint[])`,
+          qIds,
+        )
+      : [];
+
+    const exMicro = new Map(exercises.map((e) => [Number(e.id), Number(e.micro_lesson_id)]));
+    const qMicro = new Map(questions.map((q) => [Number(q.id), exMicro.get(Number(q.assessment_id)) ?? 0]));
+    const items: Item[] = [];
+    const owner = new Map<string, number>();
+    const push = (type: ItemType, id: number, fields: Record<string, string | null>, micro: number) => {
+      items.push({ type, id, fields });
+      owner.set(`${type}:${id}`, micro);
+    };
+    for (const m of micros) push('micro_lesson', Number(m.id), { name: m.name, description: m.description }, Number(m.id));
+    for (const e of exercises) push('exercise', Number(e.id), { name: e.name }, Number(e.micro_lesson_id));
+    for (const q of questions) push('question', Number(q.id), { question: q.question, questionBody: q.question_body, hint: q.hint, solution: q.solution }, qMicro.get(Number(q.id)) ?? 0);
+    for (const o of options) push('option', Number(o.id), { option: o.option }, qMicro.get(Number(o.questionbank_id)) ?? 0);
+
+    const translations = (await this.translationsOf(items)).filter((t) => t.languageId === languageId);
+    const byKey = new Map(translations.map((t) => [`${t.itemType}:${t.itemId}:${t.field}`, t]));
+    const stats = new Map<number, { total: number; done: number; reviewed: number; outdated: number }>(
+      micros.map((m) => [Number(m.id), { total: 0, done: 0, reviewed: 0, outdated: 0 }]),
+    );
+    for (const it of items) {
+      const st = stats.get(owner.get(`${it.type}:${it.id}`) ?? 0);
+      if (!st) continue;
+      for (const [field, value] of Object.entries(it.fields)) {
+        if (typeof value !== 'string' || !value.trim()) continue;
+        st.total++;
+        const t = byKey.get(`${it.type}:${it.id}:${field}`);
+        if (!t) continue;
+        st.done++;
+        if (t.status === 'reviewed') st.reviewed++;
+        if (t.outdated) st.outdated++;
+      }
+    }
+    return {
+      languages: await this.languages(),
+      data: micros.map((m) => ({
+        id: Number(m.id),
+        name: m.name,
+        masterId: m.course_id == null ? null : Number(m.course_id),
+        mainId: m.main_id == null ? null : Number(m.main_id),
+        unitId: m.unit_id == null ? null : Number(m.unit_id),
+        lessonId: m.lesson_id == null ? null : Number(m.lesson_id),
+        ...stats.get(Number(m.id))!,
+      })),
+    };
+  }
+
   async translationsOf(items: Item[]) {
     if (!items.length) return [];
     const byType = new Map<string, number[]>();
