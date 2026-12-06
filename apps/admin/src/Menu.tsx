@@ -3,6 +3,7 @@ import { ANALYTICS_PAGES } from './analytics/AnalyticsPage';
 import ArticleOutlinedIcon from '@mui/icons-material/ArticleOutlined';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
+import SchoolOutlinedIcon from '@mui/icons-material/SchoolOutlined';
 import { Typography } from '@mui/material';
 import ExpandLess from '@mui/icons-material/ExpandLess';
 import ExpandMore from '@mui/icons-material/ExpandMore';
@@ -146,7 +147,8 @@ export function AppMenu() {
       </PinnedSection>
       <PinnedSection title="Contents">
         <RouteItem entry={{ route: '/curriculum', label: 'Curriculum', icon: <MenuBookOutlinedIcon />, permission: 'lessons', priority: 0 }} />
-        <RouteItem entry={{ route: '/micro-lessons', label: 'Micro lessons', icon: <ArticleOutlinedIcon />, permission: 'micro_lessons', priority: 1 }} />
+        <RouteItem entry={{ route: '/lessons', label: 'Lessons', icon: <SchoolOutlinedIcon />, permission: 'micro_lessons', priority: 1 }} />
+        <RouteItem entry={{ route: '/micro-lessons', label: 'Micro lessons', icon: <ArticleOutlinedIcon />, permission: 'micro_lessons', priority: 2 }} />
         <CurriculumNote />
       </PinnedSection>
       {MORE_ENTRIES.length > 0 && (
@@ -165,7 +167,7 @@ function CurriculumNote() {
   if (!sidebarOpen) return null;
   return (
     <Typography sx={{ px: 2.5, pb: 1, fontSize: 12, color: 'text.secondary', lineHeight: 1.5 }}>
-      Grade → Micro Lesson. Exercises, questions and options are managed inside each micro lesson.
+      Curriculum builds Grade → Lesson. Lessons is where each lesson's micro lessons and exercises are written.
     </Typography>
   );
 }

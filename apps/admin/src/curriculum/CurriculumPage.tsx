@@ -188,7 +188,12 @@ export function CurriculumPage() {
             </Box>
           </Box>
 
-          {sel === 'micro' && micro && <MicroCard micro={micro} onEdit={canEdit ? () => edit('micro', micro.id) : undefined} />}
+          {sel === 'micro' && micro && <MicroCard micro={micro} onEdit={canEdit ? () => edit('micro', micro.id) : undefined} lessonsLink={`/lessons?${toParams(path)}`} />}
+          {sel === 'lesson' && path.lesson && (
+            <Stack direction="row" justifyContent="flex-end">
+              <Button component={Link} to={`/lessons?${toParams({ ...path, micro: undefined })}`} variant="contained" endIcon={<ArrowForwardIcon />}>Open in Lessons</Button>
+            </Stack>
+          )}
           {sel !== 'micro' && path[sel] && (() => {
             const list = data[COLS[sel].list] as Array<Named & Record<string, any>>;
             const idx = list.findIndex((x) => x.id === path[sel]);
@@ -310,7 +315,7 @@ function Stat({ label, value, note, warn }: { label: string; value: number; note
   );
 }
 
-function MicroCard({ micro, onEdit }: { micro: NonNullable<Curriculum['micro']>; onEdit?: () => void }) {
+function MicroCard({ micro, onEdit, lessonsLink }: { micro: NonNullable<Curriculum['micro']>; onEdit?: () => void; lessonsLink: string }) {
   const pos = micro.position != null && micro.total ? ` · position ${micro.position} of ${micro.total}` : '';
   return (
     <Box component="section" aria-label="Selected micro lesson" sx={{ bgcolor: C.panel, border: `1px solid ${C.line}`, borderRadius: 3, p: '18px 20px', display: 'flex', flexDirection: 'column', gap: 1.75 }}>
@@ -320,8 +325,11 @@ function MicroCard({ micro, onEdit }: { micro: NonNullable<Curriculum['micro']>;
         <Typography sx={{ fontSize: 13, color: C.muted }}>{micro.type === 0 ? 'Video content' : 'Text content'}{pos}</Typography>
         <Box sx={{ flex: 1 }} />
         {onEdit && <Button variant="outlined" startIcon={<EditOutlinedIcon />} onClick={onEdit} sx={{ height: 38, borderColor: C.line }}>Quick edit</Button>}
-        <Button component={Link} to={`/micro_lessons/${micro.id}/show`} variant="contained" endIcon={<ArrowForwardIcon />} sx={{ height: 38, px: 2 }}>
-          Edit micro lesson
+        <Button component={Link} to={`/micro_lessons/${micro.id}/show`} variant="outlined" sx={{ height: 38, borderColor: C.line }}>
+          Full editor
+        </Button>
+        <Button component={Link} to={lessonsLink} variant="contained" endIcon={<ArrowForwardIcon />} sx={{ height: 38, px: 2 }}>
+          Open in Lessons
         </Button>
       </Stack>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0,1fr))', md: 'repeat(4, minmax(0, 1fr))' }, gap: 1.5 }}>
