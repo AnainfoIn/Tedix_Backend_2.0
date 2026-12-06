@@ -24,6 +24,7 @@ import { pagesFor } from './records/pages';
 import { MicroLessonShow } from './workspace/MicroLessonWorkspace';
 import { ReviewPage } from './workspace/ReviewPage';
 import { MicroLessonSearch } from './curriculum/MicroLessonSearch';
+import { LessonsPage } from './lessons/LessonsPage';
 import { AdminUserCreate, AdminUserEdit, AdminUserList, AdminUserShow } from './resources/adminUsers';
 import { RoleList } from './resources/roles';
 import { AccountPage } from './resources/account';
@@ -94,6 +95,7 @@ export function App() {
         <Route path="/curriculum" element={<CurriculumPage />} />
         <Route path="/contents" element={<Navigate to="/curriculum" replace />} />
         <Route path="/micro_lessons/:id/review" element={<ReviewPage />} />
+        <Route path="/lessons" element={<LessonsPage />} />
         <Route path="/micro-lessons" element={<MicroLessonSearch />} />
         <Route path="/analytics/:page" element={<AnalyticsPage />} />
         <Route path="/account" element={<AccountPage />} />

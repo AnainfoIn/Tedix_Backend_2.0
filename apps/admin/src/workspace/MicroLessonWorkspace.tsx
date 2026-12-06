@@ -5,7 +5,7 @@ import {
 } from '@mui/material';
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  DeleteWithConfirmButton, EditButton, Show, TopToolbar, useCanAccess, useNotify, useRecordContext, useSidebarState,
+  DeleteWithConfirmButton, EditButton, RecordContextProvider, Show, TopToolbar, useCanAccess, useGetOne, useNotify, useRecordContext, useSidebarState,
 } from 'react-admin';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError, apiFetch } from '../api';
@@ -86,7 +86,24 @@ function Actions() {
 
 export type Selection = { kind: 'text' } | { kind: 'files' } | { kind: 'exercise'; id: number };
 
-function WorkspaceBody() {
+/**
+ * The same workspace for one micro lesson, laid out for the Lessons page: a short header, the
+ * language bar, then Content / Exercises / Files as tabs (Exercises first).
+ */
+export function MicroLessonPanel({ id, onEditDetails, onChanged }: { id: number; onEditDetails?: () => void; onChanged?: () => void }) {
+  const { data, error, isPending } = useGetOne('micro_lessons', { id });
+  if (error) return <Alert severity="error">{(error as Error).message}</Alert>;
+  if (isPending || !data) return <Box sx={{ p: 4, textAlign: 'center' }}><CircularProgress /></Box>;
+  return (
+    <RecordContextProvider value={data}>
+      <WorkspaceBody tabs onEditDetails={onEditDetails} onChanged={onChanged} />
+    </RecordContextProvider>
+  );
+}
+
+type Tab = 'txt' | 'ex' | 'files';
+
+function WorkspaceBody({ tabs = false, onEditDetails, onChanged }: { tabs?: boolean; onEditDetails?: () => void; onChanged?: () => void } = {}) {
   const record = useRecordContext<Rec>();
   const notify = useNotify();
   const [params, setParams] = useSearchParams();
@@ -96,10 +113,15 @@ function WorkspaceBody() {
   const { canAccess } = useCanAccess({ resource: "micro_lessons", action: "edit" });
   const canEdit = !!canAccess;
 
+  const count = useRef<number | null>(null);
   const reload = useCallback(async () => {
     if (record?.id == null) return;
     try {
-      setWs(await loadWorkspace(record.id));
+      const next = await loadWorkspace(record.id);
+      // Tell the page when the exercise count changed, so its micro lesson list stays right.
+      if (count.current != null && count.current !== next.exercises.length) onChanged?.();
+      count.current = next.exercises.length;
+      setWs(next);
       setError(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : (e as Error).message);
@@ -114,10 +136,12 @@ function WorkspaceBody() {
     if (s === 'files') return { kind: 'files' };
     return { kind: 'text' };
   }, [params]);
-  const go = (next: { lang?: number; item?: string }) => {
+  const tab: Tab = (['txt', 'ex', 'files'] as Tab[]).find((t) => t === params.get('tab')) ?? 'ex';
+  const go = (next: { lang?: number; item?: string; tab?: Tab }) => {
     const p = new URLSearchParams(params);
     if (next.lang !== undefined) p.set('lang', String(next.lang));
     if (next.item !== undefined) p.set('item', next.item);
+    if (next.tab !== undefined) p.set('tab', next.tab);
     setParams(p, { replace: true });
   };
 
@@ -130,6 +154,114 @@ function WorkspaceBody() {
   const isOriginal = !language || language.id === original?.id;
   const others = ws.languages.filter((l) => l.id !== original?.id);
   const done = others.filter((l) => { const s = summarize(ws, l.id); return s.total > 0 && !s.missing; }).length;
+
+  const languageBar = (
+      <Paper variant="outlined" sx={{ display: 'flex', alignItems: 'stretch', flexWrap: 'wrap', borderRadius: '4px 4px 0 0' }} role="tablist" aria-label="Language">
+        {ws.languages.length === 0 && (
+          <Box sx={{ p: 2 }}>
+            <Typography variant="body2" color="text.secondary">
+              No languages yet. Add them under <MuiLink component={Link} to="/languages">Languages</MuiLink> to translate this lesson.
+            </Typography>
+          </Box>
+        )}
+        {[...(original ? [original] : []), ...others].map((l) => {
+          const on = l.id === language?.id;
+          const s = summarize(ws, l.id);
+          const st = statusOf(s);
+          return (
+            <ButtonBase
+              key={l.id} role="tab" aria-selected={on} onClick={() => go({ lang: l.id })}
+              sx={{
+                flexDirection: 'column', alignItems: 'flex-start', gap: '2px', px: 2.5, py: 1.25, minWidth: 150, textAlign: 'left',
+                borderBottom: 3, borderColor: on ? 'primary.main' : 'transparent', bgcolor: on ? '#f5f9ff' : 'transparent', color: on ? '#0d47a1' : 'text.primary',
+              }}
+            >
+              <Stack direction="row" spacing={1} alignItems="center" sx={{ fontSize: 15, fontWeight: 500 }}>
+                <Code>{shortCode(l)}</Code><span>{l.name}</span>{l.id === original?.id && <ToneChip tone="orig" label="Original" />}
+              </Stack>
+              <Typography variant="caption" sx={{ fontSize: 12.5, color: st.tone === 'old' ? '#a33b00' : 'text.secondary' }}>
+                {l.id === original?.id ? 'Lesson written in this language' : st.label}
+              </Typography>
+            </ButtonBase>
+          );
+        })}
+        <Box sx={{ flex: 1 }} />
+        {canEdit && others.length > 0 && (
+          <Stack direction="row" alignItems="center" spacing={1} sx={{ px: 2 }}>
+            <MuiButton component={Link} to={`/micro_lessons/${record.id}/review?lang=${isOriginal ? others[0].id : language?.id}`}>Review all</MuiButton>
+            <MuiButton variant="outlined" startIcon={<TranslateIcon />} onClick={() => setTranslateOpen(true)}>Translate…</MuiButton>
+          </Stack>
+        )}
+            </Paper>
+  );
+  const textPane = (
+      <Card variant="outlined" sx={{ p: '18px 20px' }}>
+        <TextPane ws={ws} record={record} language={language} original={original} isOriginal={isOriginal} canEdit={canEdit} onSaved={reload}
+          onGoLanguage={(id) => go({ lang: id })} />
+      </Card>
+  );
+  const filesPane = (
+      <Card variant="outlined" sx={{ p: '18px 20px' }}>
+        <FilesPane record={record} language={language} original={original} isOriginal={isOriginal} />
+      </Card>
+  );
+  const exerciseList = (
+      <ExerciseList ws={ws} record={record} language={language} original={original} isOriginal={isOriginal} canEdit={canEdit}
+        open={sel.kind === 'exercise' ? sel.id : null} onOpen={(id) => go({ item: id ? `exercise-${id}` : 'text' })} onSaved={reload}
+        onLanguage={(id) => go({ lang: id })} />
+  );
+  const translate = translateOpen && original && (
+        <TranslateDialog
+          ws={ws} original={original} preselect={isOriginal ? undefined : language?.id}
+          onClose={() => setTranslateOpen(false)}
+          onDone={(msg) => { setTranslateOpen(false); notify(msg, { type: 'info' }); void reload(); }}
+          onOriginalChanged={setWs}
+        />
+  );
+
+  if (tabs) {
+    const kind = Number(record.microLessonType) === 0 ? 'Video' : 'Text';
+    const TABS: Array<[Tab, string]> = [['txt', 'Content'], ['ex', `Exercises ${ws.exercises.length}`], ['files', 'Files']];
+    return (
+      <Stack spacing={2}>
+        <Stack direction="row" flexWrap="wrap" useFlexGap alignItems="flex-end" justifyContent="space-between" sx={{ gap: 1.5 }}>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography component="h1" sx={{ fontSize: 26, fontWeight: 700, letterSpacing: '-.01em' }}>{record.name}</Typography>
+            <Typography sx={{ mt: 0.5, color: 'text.secondary', fontSize: 13 }}>
+              {kind} · {ws.exercises.length} exercise{ws.exercises.length === 1 ? '' : 's'}{record.lessonIdLabel ? ` · in “${record.lessonIdLabel}”` : ''}
+            </Typography>
+            {others.length > 0 && (
+              <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap sx={{ mt: 0.75 }}>
+                <Typography sx={{ fontSize: 12, color: 'text.secondary' }}>Translations</Typography>
+                {others.map((l) => {
+                  const s = summarize(ws, l.id);
+                  const st = statusOf(s);
+                  return <ToneChip key={l.id} tone={st.tone} label={`${shortCode(l)} · ${st.label}`} />;
+                })}
+              </Stack>
+            )}
+          </Box>
+          {canEdit && onEditDetails && <MuiButton variant="outlined" onClick={onEditDetails}>Edit details</MuiButton>}
+        </Stack>
+        {languageBar}
+        <Box role="tablist" aria-label="Micro lesson sections" sx={{ display: 'flex', gap: 0.5, borderBottom: 1, borderColor: 'divider' }}>
+          {TABS.map(([id, label]) => {
+            const on = tab === id;
+            return (
+              <ButtonBase key={id} role="tab" aria-selected={on} onClick={() => go({ tab: id })}
+                sx={{ px: 1.75, py: 1.25, mb: '-1px', fontSize: 14, borderBottom: 2, borderColor: on ? 'primary.main' : 'transparent', fontWeight: on ? 600 : 400, color: on ? 'text.primary' : 'text.secondary' }}>
+                {label}
+              </ButtonBase>
+            );
+          })}
+        </Box>
+        {tab === 'txt' && textPane}
+        {tab === 'ex' && exerciseList}
+        {tab === 'files' && filesPane}
+        {translate}
+      </Stack>
+    );
+  }
 
   return (
     <Stack spacing={2} sx={{ mt: 1 }}>
@@ -167,65 +299,15 @@ function WorkspaceBody() {
         </Stack>
       </Paper>
 
-      <Paper variant="outlined" sx={{ display: 'flex', alignItems: 'stretch', flexWrap: 'wrap', borderRadius: '4px 4px 0 0' }} role="tablist" aria-label="Language">
-        {ws.languages.length === 0 && (
-          <Box sx={{ p: 2 }}>
-            <Typography variant="body2" color="text.secondary">
-              No languages yet. Add them under <MuiLink component={Link} to="/languages">Languages</MuiLink> to translate this lesson.
-            </Typography>
-          </Box>
-        )}
-        {[...(original ? [original] : []), ...others].map((l) => {
-          const on = l.id === language?.id;
-          const s = summarize(ws, l.id);
-          const st = statusOf(s);
-          return (
-            <ButtonBase
-              key={l.id} role="tab" aria-selected={on} onClick={() => go({ lang: l.id })}
-              sx={{
-                flexDirection: 'column', alignItems: 'flex-start', gap: '2px', px: 2.5, py: 1.25, minWidth: 150, textAlign: 'left',
-                borderBottom: 3, borderColor: on ? 'primary.main' : 'transparent', bgcolor: on ? '#f5f9ff' : 'transparent', color: on ? '#0d47a1' : 'text.primary',
-              }}
-            >
-              <Stack direction="row" spacing={1} alignItems="center" sx={{ fontSize: 15, fontWeight: 500 }}>
-                <Code>{shortCode(l)}</Code><span>{l.name}</span>{l.id === original?.id && <ToneChip tone="orig" label="Original" />}
-              </Stack>
-              <Typography variant="caption" sx={{ fontSize: 12.5, color: st.tone === 'old' ? '#a33b00' : 'text.secondary' }}>
-                {l.id === original?.id ? 'Lesson written in this language' : st.label}
-              </Typography>
-            </ButtonBase>
-          );
-        })}
-        <Box sx={{ flex: 1 }} />
-        {canEdit && others.length > 0 && (
-          <Stack direction="row" alignItems="center" spacing={1} sx={{ px: 2 }}>
-            <MuiButton component={Link} to={`/micro_lessons/${record.id}/review?lang=${isOriginal ? others[0].id : language?.id}`}>Review all</MuiButton>
-            <MuiButton variant="outlined" startIcon={<TranslateIcon />} onClick={() => setTranslateOpen(true)}>Translate…</MuiButton>
-          </Stack>
-        )}
-      </Paper>
+      {languageBar}
 
-      <Card variant="outlined" sx={{ p: '18px 20px' }}>
-        <TextPane ws={ws} record={record} language={language} original={original} isOriginal={isOriginal} canEdit={canEdit} onSaved={reload}
-          onGoLanguage={(id) => go({ lang: id })} />
-      </Card>
+      {textPane}
 
-      <Card variant="outlined" sx={{ p: '18px 20px' }}>
-        <FilesPane record={record} language={language} original={original} isOriginal={isOriginal} />
-      </Card>
+      {filesPane}
 
-      <ExerciseList ws={ws} record={record} language={language} original={original} isOriginal={isOriginal} canEdit={canEdit}
-        open={sel.kind === 'exercise' ? sel.id : null} onOpen={(id) => go({ item: id ? `exercise-${id}` : 'text' })} onSaved={reload}
-        onLanguage={(id) => go({ lang: id })} />
+      {exerciseList}
 
-      {translateOpen && original && (
-        <TranslateDialog
-          ws={ws} original={original} preselect={isOriginal ? undefined : language?.id}
-          onClose={() => setTranslateOpen(false)}
-          onDone={(msg) => { setTranslateOpen(false); notify(msg, { type: 'info' }); void reload(); }}
-          onOriginalChanged={setWs}
-        />
-      )}
+      {translate}
     </Stack>
   );
 }
