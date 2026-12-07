@@ -272,9 +272,12 @@ export class SignupService {
           ${refs.school?.id ?? null}, ${refs.school?.name ?? null}, ${p.notifications}, now(), now())
         RETURNING id`;
     }
+    // Only when the account has no leaderboard row yet. The check stays outside the MAX(): an aggregate
+    // without GROUP BY returns one row even when its WHERE filters out every row, which inserted a
+    // duplicate (unique index on account_id) on every second sign-up of a pending account.
     await tx.$executeRaw`
       INSERT INTO bx_block_educational_gamification_main_leaderboards (account_id, ranking, created_at, updated_at)
-      SELECT ${account.id}, COALESCE(MAX(ranking), 0) + 1, now(), now() FROM bx_block_educational_gamification_main_leaderboards
+      SELECT ${account.id}, (SELECT COALESCE(MAX(ranking), 0) + 1 FROM bx_block_educational_gamification_main_leaderboards), now(), now()
       WHERE NOT EXISTS (SELECT 1 FROM bx_block_educational_gamification_main_leaderboards WHERE account_id = ${account.id})`;
     if (!profile?.unitid) await this.defaultUnit.apply(tx, profileId, Number(refs.country.id), Number(refs.grade.id));
     // The pending account's earlier links and sessions end (its password changed).
