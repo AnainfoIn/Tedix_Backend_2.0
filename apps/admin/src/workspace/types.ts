@@ -86,11 +86,11 @@ export const loadWorkspace = (id: number | string) => apiFetch<{ data: Workspace
 export const saveTranslation = (body: { itemType: ItemType; itemId: number; field: string; languageId: number; value: string; status?: Status }) =>
   apiFetch('/workspace/translations', { method: 'PUT', body: JSON.stringify(body) });
 
-/** Saves an exercise in its original language: name, AHA, its question and the answer groups and options. */
+/** Saves an exercise in its original language: name, AHA, Exercise/Challenge, its question and the answer groups and options. */
 export const saveExercise = (id: number, body: unknown) =>
   apiFetch<{ data: { saved: boolean } }>(`/workspace/exercises/${id}`, { method: 'PUT', body: JSON.stringify(body) });
 
-export const createExercise = (body: { microLessonId: number; name: string; isAha: boolean }) =>
+export const createExercise = (body: { microLessonId: number; name: string; isAha: boolean; categoryType?: number }) =>
   apiFetch<{ data: { id: number; name: string } }>('/workspace/exercises', { method: 'POST', body: JSON.stringify(body) });
 
 export const deleteExercise = (id: number) => apiFetch(`/workspace/exercises/${id}`, { method: 'DELETE' });
@@ -200,7 +200,7 @@ export interface ImportPreview { source: 'template' | 'claude'; items: ImportIte
 export const previewImport = (body: { type: number; text: string; generate: boolean }) =>
   apiFetch<{ data: ImportPreview }>('/workspace/question-templates/import/preview', { method: 'POST', body: JSON.stringify(body) }).then((r) => r.data);
 
-export const saveImport = (body: { microLessonId: number; isAha: boolean; items: Array<ImportItem & { name: string }> }) =>
+export const saveImport = (body: { microLessonId: number; isAha: boolean; categoryType?: number; items: Array<ImportItem & { name: string }> }) =>
   apiFetch<{ data: { created: Array<{ exerciseId: number; name: string; kind: string }>; failed: Array<{ index: number; name: string; problems: string[] }> } }>(
     '/workspace/question-templates/import', { method: 'POST', body: JSON.stringify(body) },
   ).then((r) => r.data);

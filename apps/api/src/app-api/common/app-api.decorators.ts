@@ -12,6 +12,11 @@ export const APP_TAGS = {
   masterData: 'App - Master Data',
   signup: 'App - Signup',
   auth: 'App - Auth',
+  profile: 'App - Profile',
+  curriculum: 'App - Curriculum',
+  lessonSessions: 'App - Lesson Sessions',
+  exercises: 'App - Exercises',
+  xp: 'App - XP',
 } as const;
 
 /** An app API controller: /api/v1/<path>, its Swagger group and the app error format. */

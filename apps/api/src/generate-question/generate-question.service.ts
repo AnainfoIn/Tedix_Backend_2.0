@@ -93,20 +93,21 @@ export class GenerateQuestionService {
     if (!items.length) throw new BadRequestException('Nothing to save');
     if (items.length > 50) throw new BadRequestException('Save at most 50 exercises at once');
     const isAha = !!body?.isAha;
+    const categoryType = body?.categoryType;
     const created: Row[] = [];
     const failed: Row[] = [];
     for (const [i, item] of items.entries()) {
       const wanted = typeof item?.name === 'string' && item.name.trim() ? item.name.trim().replace(/\s+/g, ' ') : `Exercise ${i + 1}`;
       try {
         if (item?.kind === 'template') {
-          const r = await this.save({ examples: item.examples, type: item.partAType, microLessonId, name: wanted, isAha });
+          const r = await this.save({ examples: item.examples, type: item.partAType, microLessonId, name: wanted, isAha, categoryType });
           for (const s of r.data.saved as Row[]) created.push({ exerciseId: s.exerciseId, name: s.name, kind: 'template' });
           continue;
         }
         const q = item?.question as ImportQuestion | undefined;
         if (!q || typeof q !== 'object') throw new BadRequestException('Missing question');
         const name = await this.freeName(microLessonId, wanted);
-        const id = (await this.editor.create({ microLessonId, name, isAha })).data.id;
+        const id = (await this.editor.create({ microLessonId, name, isAha, categoryType })).data.id;
         try {
           await this.editor.save(id, { name, isAha, question: { ...q, id: null, groups: (q.groups ?? []).map((g) => ({ ...g, id: null, options: g.options.map((o) => ({ ...o, id: null })) })) } });
         } catch (e) {
@@ -170,7 +171,7 @@ export class GenerateQuestionService {
         if (body?.isAha == null) isAha = !!ex.is_aha;
       } else {
         exerciseName = await this.freeName(microLessonId!, name ? (templates.length > 1 ? `${name} (${i + 1})` : name) : `${d.typeName}: ${d.pattern}`);
-        id = (await this.editor.create({ microLessonId, name: exerciseName, isAha })).data.id;
+        id = (await this.editor.create({ microLessonId, name: exerciseName, isAha, categoryType: body?.categoryType })).data.id;
       }
       // The editor saves the question and its answer options, with the {{placeholders}} as written.
       await this.editor

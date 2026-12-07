@@ -30,6 +30,15 @@ export const ERROR_CODES = {
   SAME_PASSWORD: 'The new password must differ from the current one',
   SERVICE_NOT_CONFIGURED: 'This feature is not configured on the server yet',
   NEEDS_DB_CHANGE: 'The database is missing a required change',
+  LESSON_NOT_AVAILABLE: 'This lesson has no content yet',
+  UNIT_NOT_IN_GRADE: 'This unit is not part of your grade',
+  SESSION_CLOSED: 'This lesson session has ended',
+  SESSION_INCOMPLETE: 'Some exercises of the lesson are not finished',
+  EXERCISE_CLOSED: 'This exercise is already finished',
+  RETRY_REQUIRED: 'Hint, Solution and Skip are available after a wrong answer',
+  NOT_GRADABLE: 'This exercise has no answer to check',
+  NO_SUMMARY_VIDEO: 'This micro lesson has no summary video',
+  REQUEST_ID_REUSED: 'This requestId was already used for a different action',
   INTERNAL_ERROR: 'Something went wrong on our side',
 } as const;
 

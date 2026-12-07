@@ -15,6 +15,7 @@ every field, rule, answer and error code; this page is the overview.
 | `MAIL_FOOTER_ADDRESS`, `MAIL_TIKTOK_URL`, `MAIL_X_URL`, `MAIL_INSTAGRAM_URL` | email footer; a social icon is shown only when its link is set |
 | `MAIL_REDIRECT_ALL_TO` | local only: every email goes to this inbox (ignored when `NODE_ENV=production`) |
 | `TRUST_PROXY` | behind nginx: `1`, so rate limits see the real client IP |
+| DB change 007 | `content_versions`, `lesson_session_items` ([DB_CHANGES.md](DB_CHANGES.md)); without it the lesson flow answers 503 `NEEDS_DB_CHANGE` |
 | DB change 006 | `app_auth_tokens` ([DB_CHANGES.md](DB_CHANGES.md)); without it the auth endpoints answer 503 `NEEDS_DB_CHANGE`. The API's database user needs `REFERENCES` on `accounts` to apply it (see the 006 steps) |
 
 ## Emails
@@ -110,6 +111,69 @@ seen" / welcome back). They read the Rails columns `accounts.last_sign_in_at` an
 screen) → email opens `{APP_WEB_URL}/CreateNewPassword?token=pr_...` → `POST /auth/password/reset/verify`
 `{ token }` on load → `POST /auth/password/reset` `{ token, password, passwordConfirmation }` → go to sign-in.
 
+## After sign-in: profile, unit and curriculum
+
+1. `GET /me`: the student (identity, role, language, country, grade, city, school, avatar, XP, goals, sign-in
+   times, onboarding flags) and `unit`. No `displayName`: use `userName` (the server still fills the
+   Rails `display_name` column for Rails leaderboards and notifications).
+2. `GET /me/unit`: the current unit. The saved one while it belongs to the student's country and grade;
+   otherwise the default is assigned and saved: among the grade's lessons that have exercises,
+   Mathematics first, then the most recently created (never random, never another grade). `unit: null`
+   (`source: "none"`) when the grade has no playable lesson: let the student choose.
+3. `GET /curriculum?gradeId=&includeMaterials=`: grade > subjects > masters > mains > units > lessons in
+   position order, images, and with `includeMaterials=true` each level's cheatsheet, summary PDF and
+   summary video (Materials section). `selected` points at the current unit. Per lesson: `playable`,
+   `microLessonCount` and `progress` (`opened`, `completion`, `accuracy`, `status`, `activeSessionId`).
+4. `PUT /me/unit` `{ unitId }` when the student picks another unit (it must be in their country and grade).
+5. Start a lesson: `POST /lessons/{lessonId}/sessions` (below). Only lessons of the student's country.
+
+## Lesson flow
+
+Exercises are graded by the server. The app sends what the user chose; it never receives the correct
+answers in advance and never reports whether an answer is right. Needs DB change 007.
+
+1. `POST /lessons/{lessonId}/sessions` `{ restart? }`: starts a session (201) or resumes the one active in the
+   last 24 hours (200, `session.resumed: true`). The micro lessons and exercises are frozen for the session:
+   admin edits made later do not change it, and the same content, option order and generated numbers come
+   back after an app restart (`GET /lesson-sessions/{sid}`). Continue at `session.nextExerciseId`.
+2. Per micro lesson: `POST .../micro-lessons/{mlId}/opened` when shown; `POST .../micro-lessons/{mlId}/summary-viewed`
+   when the summary video played to the end (50 XP once per micro lesson, ever).
+3. Per exercise, `POST /lesson-sessions/{sid}/exercises/{eid}/answer` `{ requestId, answer, timeSpentSeconds }` on
+   every Check. `result`: `correct` (finished), `wrong` (show Retry; the server counts retries), `step_correct`
+   (Tap and Pair, Find the Mistake: keep going). After a wrong answer: `hint` (the next right answer still gives
+   5 XP), `solution` (finishes with 0 XP, returns the solution and the correct answer), `skip` (0 XP).
+   Memory cards: `reveal` (0 XP, not graded).
+4. `POST /lesson-sessions/{sid}/complete` when every exercise is finished (result screen, Rails grade 1 to 10),
+   or `exit` to leave early. `GET /lesson-sessions/{sid}/history`: what was answered.
+
+**XP**: 10 when the first answer is right, 5 when right after a wrong answer (with or without Hint), 0 for
+Solution and Skip; boosters and shields apply as in Rails. A repeated `requestId` (a UUID per tap, reused
+when retrying a failed request) returns the first result: nothing is counted twice.
+
+**Option keys** are opaque strings such as `kR4tVb8QmZ2`. Use them exactly as `content` gives them: they
+are fixed for a session (also after resume and in history), differ in every other session, and say
+nothing about the answer (not the correct option, a pair or a position). Any other key gets 422
+`VALIDATION_FAILED`. `correctAnswer`, `result.finalAnswer` and `exercise.steps` use the same keys.
+
+**Answers** by `content.type.kind`:
+
+| Kind | Types | `answer` |
+| --- | --- | --- |
+| choice | MCQ, Challenge, True/False, Multiple Choice | `{ optionKeys: ["kR4tVb8QmZ2"] }` |
+| blanks | Fill in the Blank, Sequence | `{ blanks: ["kP0aW7sLx3N", "kD9eT2yHq5C"] }` (a tile key per blank, in order) |
+| match | Match the Column | `{ pairs: [{ left: "kM1nB6vC8xZ", right: "kF5gH3jK7lQ" }] }` (every left item) |
+| pairs | Tap and Pair | `{ pair: ["kW2eR9tY4uI", "kO6pA1sD3fG"] }` (one step per pair; `steps.matchedPairs` lists the pairs found) |
+| mistake | Find the Mistake | `{ step: "target", optionKey }`, then `{ step: "reason", optionKey }` (`steps.targetFound` after step 1) |
+| value | Number Pattern, Shape Pattern, Rule Discovery | `{ value: "12" }` (numbers: "2,5" = "2.5") |
+| numberLine | Number Line | `{ points: [{ key: "kN4mQ7wE1rT", value: "-3" }] }` (every point) |
+| memory | Memory Card | none: `reveal` |
+
+Lessons include the exercises of their micro lessons that are not AHA and not challenge-only, in micro
+lesson then exercise order. The server also writes the Rails rows (`lesson_sessions`, `lesson_attempts`,
+`accounts_event_points`, `lesson_progresses`), so daily goals, grades and monthly winners keep working.
+Answer XP rows carry the Rails metadata (`source_type: "LessonAttempt"`, `source_id` = the `lesson_attempts`
+id, `session_id`, `lesson_id`, `is_retry`) and the event's description, so Rails reports count them.
+
 ## Tokens
 
 | Token | Lifetime | Rules |
@@ -138,4 +202,5 @@ Link checks: 30 per 15 minutes per IP. Counters are in memory (one server).
 - Teacher: shown from `/roles` with `signupEnabled: false`; `roleId` can be left out (Student).
 - Send `notificationsAllowed` (Allow / Block) and `appLanguageId` (the language selector).
 - `cityId` is optional; `countryId` and `gradeId` come from the lists (no fixed 138).
+- Lesson flow: option keys are opaque strings from `content` (for example `kR4tVb8QmZ2`), not `g1o1`: send them back unchanged and never derive anything from them; Tap and Pair progress is `steps.matchedPairs` (card key pairs).
 - `user.activeSessionLoginAt` / `user.priorSessionLoginAt` (formerly `lastSignInAt` / `previousSignInAt`): the current session's sign-in time and the one before it.

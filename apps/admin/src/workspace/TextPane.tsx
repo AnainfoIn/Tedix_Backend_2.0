@@ -1,5 +1,5 @@
 import AutorenewIcon from '@mui/icons-material/Autorenew';
-import { Alert, Box, Button, CircularProgress, Collapse, Link as MuiLink, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Collapse, Link as MuiLink, Stack, TextField, Tooltip, Typography } from '@mui/material';
 import { useEffect, useState } from 'react';
 import { useDataProvider, useNotify, useRefresh } from 'react-admin';
 import { LatexPreview } from '../latex/LatexInput';
@@ -58,31 +58,24 @@ function OriginalText({ ws, record, original, canEdit, onSaved, onGoLanguage }: 
 
   return (
     <Stack spacing={2}>
-      <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
-        <Typography variant="h6" sx={{ fontWeight: 600 }}>Content</Typography>
-        <ToneChip tone="orig" label={`Original · ${original?.name ?? 'original language'}`} />
+      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+        <KindPicker value={type} disabled={!canEdit} onChange={setType} />
         <Box sx={{ flex: 1 }} />
-        <ToggleButtonGroup size="small" exclusive value={type} disabled={!canEdit} onChange={(_, v) => v != null && setType(v)} aria-label="Content type">
-          <ToggleButton value={1} sx={{ px: 2 }}>Text</ToggleButton>
-          <ToggleButton value={0} sx={{ px: 2 }}>Video</ToggleButton>
-        </ToggleButtonGroup>
+        <ToneChip tone="orig" label={`Original · ${original?.name ?? 'original language'}`} />
       </Stack>
       {isVideo ? (
         <Stack spacing={1.5}>
-          {video ? <Typography variant="body2">New video: <b>{video.name}</b>. Save to upload it.</Typography> : <VideoBlock record={record} />}
-          {canEdit && (
-            <Button component="label" variant="outlined" sx={{ alignSelf: 'flex-start' }}>
-              {hasVideo ? 'Replace video' : 'Choose video'}
-              <input hidden type="file" accept="video/mp4,video/3gpp,video/x-flv" onChange={(e) => setVideo(e.target.files?.[0] ?? null)} />
-            </Button>
-          )}
-          <Typography variant="caption" color="text.secondary">MP4, 3GP or FLV, up to 50 MB.</Typography>
+          <VideoDrop file={video} current={record.summaryVideo} disabled={!canEdit} onFile={setVideo} />
+          {!video && record.summaryVideo?.url && <VideoBlock record={record} />}
         </Stack>
       ) : (
-        <LatexEditor
-          phone value={draft} onChange={setDraft} imagesOf={MICRO_LESSON} label="Content (Text)" readOnly={!canEdit} minRows={16}
-          languageName={`${original?.name ?? 'the original'} (original)`} title={record.name}
-        />
+        <Stack spacing={0.75}>
+          <Typography sx={LABEL}>TEXT</Typography>
+          <LatexEditor
+            phone value={draft} onChange={setDraft} imagesOf={MICRO_LESSON} label="Content (Text)" readOnly={!canEdit} minRows={12}
+            languageName={`${original?.name ?? 'the original'} (original)`} title={record.name}
+          />
+        </Stack>
       )}
       {!isVideo && outdated.length > 0 && !dirty && (
         <Alert severity="info">
@@ -112,6 +105,52 @@ function OriginalText({ ws, record, original, canEdit, onSaved, onGoLanguage }: 
   );
 }
 
+const LABEL = { fontSize: 12, fontWeight: 600, color: 'text.secondary', letterSpacing: '.04em' };
+
+/** Text / Image / Video, as in the design. The app has no image micro lessons yet, so Image is shown but off. */
+export function KindPicker({ value, disabled, onChange }: { value: 0 | 1; disabled?: boolean; onChange?: (v: 0 | 1) => void }) {
+  const opts: Array<[string, 0 | 1 | null]> = [['Text', 1], ['Image', null], ['Video', 0]];
+  return (
+    <Stack direction="row" spacing={0.75} role="radiogroup" aria-label="Content type">
+      {opts.map(([name, v]) => {
+        const on = v === value;
+        const btn = (
+          <Button
+            key={name} role="radio" aria-checked={on} disabled={disabled || v == null} onClick={() => v != null && onChange?.(v)}
+            variant="outlined" color="inherit"
+            sx={{ minWidth: 84, fontWeight: 600, textTransform: 'none', borderColor: on ? 'primary.main' : 'divider', bgcolor: on ? '#EAF0FF' : '#fff', color: on ? 'primary.dark' : 'text.primary' }}
+          >
+            {name}
+          </Button>
+        );
+        return v == null
+          ? <Tooltip key={name} title="The app can't show image micro lessons yet. Add images inside a Text lesson."><span>{btn}</span></Tooltip>
+          : btn;
+      })}
+    </Stack>
+  );
+}
+
+/** Drop zone for the content video, as in the design. */
+function VideoDrop({ file, current, disabled, onFile }: { file: File | null; current?: { url?: string; filename?: string }; disabled?: boolean; onFile: (f: File | null) => void }) {
+  const [over, setOver] = useState(false);
+  const pick = (f?: File | null) => { if (f && /^video\//.test(f.type)) onFile(f); };
+  return (
+    <Box
+      component="label"
+      onDragOver={(e: React.DragEvent) => { e.preventDefault(); if (!disabled) setOver(true); }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e: React.DragEvent) => { e.preventDefault(); setOver(false); if (!disabled) pick(e.dataTransfer.files?.[0]); }}
+      sx={{ display: 'block', textAlign: 'center', border: '2px dashed', borderColor: over ? 'primary.main' : '#D6D6D0', bgcolor: over ? '#F4F7FF' : '#FAFAF8', borderRadius: 3, p: 4.5, color: 'text.secondary', cursor: disabled ? 'default' : 'pointer' }}
+    >
+      {file ? <>New video: <b>{file.name}</b>. Save to upload it.</>
+        : <>{current?.url ? 'Drop a new video here or ' : 'Drop a video here or '}<Box component="span" sx={{ color: 'primary.main', fontWeight: 600 }}>choose a file</Box></>}
+      <Typography component="span" sx={{ display: 'block', fontSize: 12, mt: 0.5 }}>MP4, 3GP or FLV, up to 50 MB</Typography>
+      <input hidden type="file" disabled={disabled} accept="video/mp4,video/3gpp,video/x-flv" onChange={(e) => pick(e.target.files?.[0])} />
+    </Box>
+  );
+}
+
 export function VideoBlock({ record, note }: { record: Rec; note?: string }) {
   const url = record.summaryVideo?.url as string | undefined;
   return (
@@ -119,7 +158,7 @@ export function VideoBlock({ record, note }: { record: Rec; note?: string }) {
       {url ? (
         <Box component="video" src={url} controls sx={{ width: '100%', maxWidth: 560, borderRadius: 1, bgcolor: '#263238' }} />
       ) : (
-        <Alert severity="warning">No video uploaded yet. Upload it on the Edit page.</Alert>
+        <Alert severity="warning">No video uploaded yet.</Alert>
       )}
       {record.summaryVideo?.filename && <Typography variant="caption" color="text.secondary">{record.summaryVideo.filename}</Typography>}
       {note && <Typography variant="body2" color="text.secondary">{note}</Typography>}
@@ -177,7 +216,8 @@ function TranslatedText({ ws, record, language, original, canEdit, onSaved }: Pa
   return (
     <Stack spacing={2}>
       <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
-        <Typography variant="h6" sx={{ fontWeight: 500 }}>{isVideo ? 'Video content' : 'Text content'} · {language.name}</Typography>
+        <KindPicker value={isVideo ? 0 : 1} disabled />
+        <Typography sx={{ fontWeight: 600 }}>{language.name}</Typography>
         {status && <ToneChip tone={STATUS_TONE[status]} label={STATUS_LABEL[status]} />}
         {outdated && <ToneChip tone="old" label="Outdated" />}
         {missing && <ToneChip tone="miss" label="Missing" />}
