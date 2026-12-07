@@ -31,7 +31,7 @@ export const ERROR_CODES = {
   SERVICE_NOT_CONFIGURED: 'This feature is not configured on the server yet',
   NEEDS_DB_CHANGE: 'The database is missing a required change',
   LESSON_NOT_AVAILABLE: 'This lesson has no content yet',
-  UNIT_NOT_IN_GRADE: 'This unit is not part of your grade',
+  UNIT_NOT_IN_GRADE: 'This unit is not available in your country',
   SESSION_CLOSED: 'This lesson session has ended',
   SESSION_INCOMPLETE: 'Some exercises of the lesson are not finished',
   EXERCISE_CLOSED: 'This exercise is already finished',
