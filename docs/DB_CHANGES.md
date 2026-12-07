@@ -23,6 +23,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 003 | Exercise order and "Check type" flag | 2026-11-26 (346 flagged) | not applied yet |
 | 005 | Question template links (generateQuestion) | not applied yet (tested locally only) | not applied yet |
 | 006 | App auth tokens (app sign-in sessions, verification and reset links) | not applied yet (tested locally only) | not applied yet |
+| 007 | Lesson flow: frozen content versions, one row per exercise per session | not applied yet | not applied yet |
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
@@ -335,6 +336,90 @@ applied to a local copy of prod (`tedix_prod_local`, owner of `accounts`: `rails
 user is not the owner of `accounts`. The 2.0 e2e tests
 (`test/app-*.e2e-spec.ts`) create the table and cover signup, verification, login, refresh rotation and
 reuse detection, logout, forgot password and reset.
+
+---
+
+## 007 Lesson flow (frozen content, backend grading)
+
+Needed by the 2.0 lesson flow (`/api/v1/lessons/{id}/sessions`, `/api/v1/lesson-sessions/...`). Independent
+of 001 to 006 (works with or without 001, 002 and 003). `-- @kind additive`: new tables, nullable
+columns and indexes only; no existing row is changed or deleted.
+
+### What `up.sql` does
+
+| Object | Purpose |
+| --- | --- |
+| `content_versions` | Immutable content of an exercise or micro lesson in one language, with its answer key, stored once per (kind, source, language, content hash). A session uses the versions current when it started; an admin edit makes a new version for later sessions and never changes an old one. `source_id` has no foreign key on purpose: a deleted exercise keeps its versions for running sessions |
+| `lesson_session_items` | One row per exercise per session: state, attempts, retry count (counted by the server), hint used, step progress, final answer and result, XP, the frozen version, the seed and generated template values, the last `requestId` and its response. Unique per (session, exercise), so XP is paid once; deleted with its session (cascade); its link to `lesson_attempts` is cleared when Rails deletes the attempt |
+| Indexes | the unique constraints, `index_lesson_session_items_on_version` (content_version_id) and `index_lesson_session_items_on_lesson_attempt` (lesson_attempt_id, for the ON DELETE SET NULL when Rails deletes attempts) |
+| `lesson_sessions.language_id`, `last_activity_at`, `ended_reason`, `flow_version`, `micro_lesson_versions` | Session language, 24-hour expiry, why it ended, 2 = created by the 2.0 API, frozen micro lesson versions. Nullable, no default (no table rewrite); Rails ignores them |
+
+Rails keeps reading `lesson_sessions` and `lesson_attempts` as before: the 2.0 API writes one
+`lesson_attempts` row per finished graded exercise in the Rails format (snapshot built by the server).
+Locks: `ADD COLUMN` holds an exclusive lock on `lesson_sessions` for milliseconds; the foreign keys
+briefly block writes to `lesson_sessions` and `lesson_attempts`; with Rails busy it gives up after 10
+seconds and changes nothing.
+
+### Who runs it
+
+`ALTER TABLE lesson_sessions` needs the **owner** of `lesson_sessions`; `REFERENCES` is not enough.
+`check-before.sql` (run as the API user) shows the owner and `can_alter_lesson_sessions`:
+
+- **t** (Hetzner Dev: `tedix` owns the tables): run `up.sql` as the API user. It then owns the new tables.
+- **f** (the local copy of prod: `rails` owns them, the API uses `tedix`): run `up.sql` as the owner, then
+  give the API user access to the new tables (commands below).
+
+The `api_can_*` columns show whether the API user can write the existing tables the lesson flow uses;
+each `f` needs a grant from the owner (below).
+
+### Order of steps (local copy: port 5433, database `tedix_prod_local`, owner `rails`, API user `tedix`)
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+export DATABASE_URL="$(grep '^DATABASE_URL=' apps/api/.env | cut -d= -f2-)"
+mkdir -p ~/Tedix_DB_Backups
+
+# 1. Backup (pg_dump of the server's major version)
+/usr/lib/postgresql/16/bin/pg_dump --format=custom --file="$HOME/Tedix_DB_Backups/before-007-$(date +%Y%m%d-%H%M).dump" "$DATABASE_URL"
+
+# 2. Check, as the API user (read-only)
+psql "$DATABASE_URL" -f db/changes/007-lesson-flow/check-before.sql
+
+# 3. Apply, as the owner of lesson_sessions (rails), through the postgres superuser
+( echo "SET ROLE rails;"; cat db/changes/007-lesson-flow/up.sql ) | sudo -u postgres psql -p 5433 -d tedix_prod_local -v ON_ERROR_STOP=1
+
+# 4. Give the API user access to the new tables
+sudo -u postgres psql -p 5433 -d tedix_prod_local -v ON_ERROR_STOP=1 <<'SQL'
+GRANT SELECT, INSERT, UPDATE, DELETE ON content_versions, lesson_session_items TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE content_versions_id_seq, lesson_session_items_id_seq TO tedix;
+SQL
+
+# 5. Verify, as the API user (read-only)
+psql "$DATABASE_URL" -f db/changes/007-lesson-flow/verify.sql
+```
+
+When step 2 shows an `api_can_*` column as `f`, the owner grants it, e.g.
+`GRANT INSERT, UPDATE ON lesson_sessions TO tedix;`, `GRANT INSERT ON lesson_attempts TO tedix;`,
+`GRANT INSERT ON bx_block_educational_gamification_accounts_event_points TO tedix;`,
+`GRANT INSERT, UPDATE ON bx_block_educational_gamification_lesson_progresses TO tedix;`,
+`GRANT UPDATE ON accounts, bx_block_profile_profiles TO tedix;` (plus `USAGE` on each table's
+`<table>_id_seq` for the inserts), run like step 4.
+
+On a server where the API user owns the tables (`can_alter_lesson_sessions = t`), steps 3 and 4 become
+`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/changes/007-lesson-flow/up.sql`.
+
+No API restart is needed: the lesson flow answers 503 `NEEDS_DB_CHANGE` until the tables exist and works
+from the next request.
+
+### Undo
+
+`down.sql`, run like `up.sql` (as the owner), drops both tables (with their indexes) and the five columns.
+Sessions already created stay in `lesson_sessions` and `lesson_attempts`; open ones can no longer be resumed.
+
+### How it was tested
+
+Unit tests only so far (grading of every type, what the app sees, hashing). Before Dev: on a copy of the
+database, check-before, up, refused second run, verify, a full lesson through the API, down, up again.
 
 ---
 

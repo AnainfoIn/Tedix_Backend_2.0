@@ -15,6 +15,8 @@ const CHECKS: Record<string, string> = {
   templateLinks: `SELECT to_regclass('question_template_links') IS NOT NULL AS ok`,
   // 006: app_auth_tokens (app API sessions, verification and password reset links)
   appAuthTokens: `SELECT to_regclass('app_auth_tokens') IS NOT NULL AS ok`,
+  // 007: content_versions + lesson_session_items (app lesson flow: frozen content, backend grading)
+  lessonFlow: `SELECT to_regclass('lesson_session_items') IS NOT NULL AS ok`,
 };
 
 export type DbChange = keyof typeof CHECKS;

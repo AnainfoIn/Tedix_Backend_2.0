@@ -69,6 +69,20 @@ export class StorageService {
     return result;
   }
 
+  /**
+   * Signed links for blobs by id (lesson flow: files frozen in a content version keep pointing at the
+   * blob they had when the session started). A blob that no longer exists gives null.
+   */
+  async urlsForBlobs(blobIds: Array<bigint | number>): Promise<Map<string, string | null>> {
+    const out = new Map<string, string | null>();
+    const wanted = [...new Set(blobIds.map((id) => String(id)))];
+    if (!wanted.length) return out;
+    const blobs = await this.prisma.storageBlob.findMany({ where: { id: { in: wanted.map((id) => BigInt(id)) } } });
+    for (const id of wanted) out.set(id, null);
+    for (const blob of blobs) out.set(blob.id.toString(), await this.store.url(blob.key, blob.filename, blob.contentType));
+    return out;
+  }
+
   /** Uploads the file and makes it the record's only attachment with that name (has_one_attached). */
   async attach(recordType: string, recordId: bigint, name: string, file: UploadedFile): Promise<void> {
     if (!this.store.configured) {

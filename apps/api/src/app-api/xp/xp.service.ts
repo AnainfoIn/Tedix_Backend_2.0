@@ -1,0 +1,95 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+
+type Db = Prisma.TransactionClient;
+
+/** XP keys of the lesson flow (bx_block_educational_gamification_event_points.key). */
+export const XP_KEYS = {
+  correctFirstAttempt: 'lesson_question_correct_first_attempt',
+  correctAfterRetry: 'lesson_question_correct_after_retry',
+  microLessonSummaryViewed: 'lesson_ml_summary_viewed',
+} as const;
+
+export interface XpAward {
+  /** The event's own XP (10, 5, 50): what lesson_attempts.xp_earned and the result screen use. */
+  baseXp: number;
+  /** What was added to the account after booster and shield. */
+  creditedXp: number;
+  accountsEventPointId: bigint | null;
+}
+
+const NONE: XpAward = { baseXp: 0, creditedXp: 0, accountsEventPointId: null };
+
+/**
+ * The only place lesson XP is awarded. Same rules as the Rails AccountsEventPoint callbacks:
+ * positive XP doubled while a booster runs, then multiplied by the active shield; negative XP capped
+ * at the current total; accounts.total_xp (never below 0) and learning_premium (1000+) updated.
+ * Runs inside the caller's transaction and locks the account row (as Rails `with_lock`), so an award
+ * and the state change that earned it are saved together or not at all.
+ */
+@Injectable()
+export class XpService {
+  private readonly logger = new Logger('Xp');
+
+  /** `description` null: the event's own description (what Rails writes for lesson answers). */
+  async award(tx: Db, accountId: bigint, key: string, metadata: Record<string, unknown>, description: string | null): Promise<XpAward> {
+    const [event] = await tx.$queryRaw<{ id: bigint; xp: number | null; description: string | null }[]>`
+      SELECT id, xp, description FROM bx_block_educational_gamification_event_points WHERE key = ${key} ORDER BY id LIMIT 1`;
+    if (!event) {
+      this.logger.error(`EventPoint missing: ${key}`);
+      return NONE;
+    }
+    const [account] = await tx.$queryRaw<{ total_xp: number | null }[]>`SELECT total_xp FROM accounts WHERE id = ${accountId} FOR UPDATE`;
+    if (!account) return NONE;
+    const baseXp = event.xp ?? 0;
+    let xp = baseXp;
+    let boosterId: bigint | null = null;
+    const meta: Record<string, unknown> = { ...metadata };
+    if (xp > 0) {
+      const [booster] = await tx.$queryRaw<{ id: bigint }[]>`
+        SELECT id FROM bx_block_educational_gamification_accounts_boosters
+        WHERE account_id = ${accountId} AND start_time <= (now() AT TIME ZONE 'UTC') AND end_time >= (now() AT TIME ZONE 'UTC')
+        ORDER BY id DESC LIMIT 1`;
+      if (booster) {
+        xp *= 2;
+        boosterId = booster.id;
+      }
+      const [shield] = await tx.$queryRaw<{ xp_multiplier: number | null }[]>`
+        SELECT s.xp_multiplier FROM account_shields a JOIN shields s ON s.id = a.shield_id
+        WHERE a.account_id = ${accountId} AND a.active = true AND a.active_until > (now() AT TIME ZONE 'UTC')
+        ORDER BY a.id LIMIT 1`;
+      if (shield && (shield.xp_multiplier ?? 1) > 1) xp *= shield.xp_multiplier!;
+    } else if (xp < 0) {
+      const available = account.total_xp ?? 0;
+      if (available <= 0) return { ...NONE, baseXp };
+      if (available < -xp) {
+        meta.capped_from = xp;
+        xp = -available;
+      }
+    }
+    const [row] = await tx.$queryRaw<{ id: bigint }[]>`
+      INSERT INTO bx_block_educational_gamification_accounts_event_points
+        (account_id, event_point_id, accounts_booster_id, xp, description, metadata, created_at, updated_at)
+      VALUES (${accountId}, ${event.id}, ${boosterId}, ${xp}, ${description ?? event.description}, ${JSON.stringify(meta)}::jsonb,
+              (now() AT TIME ZONE 'UTC'), (now() AT TIME ZONE 'UTC'))
+      RETURNING id`;
+    await tx.$executeRaw`
+      UPDATE accounts SET
+        total_xp = GREATEST(COALESCE(total_xp, 0) + ${xp}, 0),
+        learning_premium = GREATEST(COALESCE(total_xp, 0) + ${xp}, 0) >= 1000,
+        updated_at = (now() AT TIME ZONE 'UTC')
+      WHERE id = ${accountId}`;
+    return { baseXp, creditedXp: xp, accountsEventPointId: row.id };
+  }
+
+  /** Whether the account already has an award of this key whose metadata contains `match` (Rails `metadata @>`). */
+  async hasAward(tx: Db, accountId: bigint, key: string, match: Record<string, unknown>): Promise<boolean> {
+    const [row] = await tx.$queryRaw<{ found: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM bx_block_educational_gamification_accounts_event_points ap
+        JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id
+        WHERE ap.account_id = ${accountId} AND e.key = ${key} AND ap.metadata @> ${JSON.stringify(match)}::jsonb
+      ) AS found`;
+    return !!row?.found;
+  }
+}
