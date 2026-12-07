@@ -1,4 +1,4 @@
-import { Body, Get, HttpCode, Param, Post, Put } from '@nestjs/common';
+import { Body, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { parseId } from '../../common/list-query';
 import { AdminController } from '../admin-controller.decorator';
 import { RequirePermission } from '../ability/require-permission.decorator';
@@ -28,6 +28,12 @@ export class TranslationsController {
   @RequirePermission('manage', 'micro_lessons')
   translate(@Param('id') id: string, @Body() body: Record<string, any>, @CurrentAdmin() admin: AuthenticatedAdmin) {
     return this.translations.translate(Number(parseId(id)), body ?? {}, admin?.email ?? null);
+  }
+
+  @Get('coverage')
+  @RequirePermission('read', 'micro_lessons')
+  coverage(@Query('gradeId') gradeId: string, @Query('subjectId') subjectId: string, @Query('languageId') languageId: string) {
+    return this.translations.coverage(Number(parseId(gradeId)), Number(parseId(subjectId)), Number(parseId(languageId)));
   }
 
   @Get('levels/:type/:id')

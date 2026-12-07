@@ -194,6 +194,38 @@ function WorkspaceBody({ tabs = false, onEditDetails, onChanged }: { tabs?: bool
         )}
             </Paper>
   );
+  /** Compact language switch for the tabbed layout: the original first, then each translation with its status. */
+  const languagePills = (
+    <Stack direction="row" spacing={0.5} alignItems="center" flexWrap="wrap" useFlexGap role="radiogroup" aria-label="Language" sx={{ pb: 0.75 }}>
+      {ws.languages.length === 0 && (
+        <Typography variant="caption" color="text.secondary">
+          No languages yet. Add them under <MuiLink component={Link} to="/languages">Languages</MuiLink>.
+        </Typography>
+      )}
+      {[...(original ? [original] : []), ...others].map((l) => {
+        const on = l.id === language?.id;
+        const st = statusOf(summarize(ws, l.id));
+        const isOrig = l.id === original?.id;
+        return (
+          <ButtonBase
+            key={l.id} role="radio" aria-checked={on} onClick={() => go({ lang: l.id })}
+            title={isOrig ? `${l.name} · original` : `${l.name} · ${st.label}`}
+            sx={{ border: '1px solid #DCDCD6', borderRadius: 99, px: 1.25, py: '3px', fontSize: 12, fontWeight: 600, gap: 0.75,
+              bgcolor: on ? '#18191B' : '#fff', color: on ? '#fff' : '#3A3C40' }}
+          >
+            {shortCode(l)}
+            {!isOrig && <Box component="span" sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: TONES[st.tone].fg, opacity: st.tone === 'rev' ? 1 : 0.8 }} />}
+          </ButtonBase>
+        );
+      })}
+      {canEdit && others.length > 0 && (
+        <>
+          <MuiButton size="small" component={Link} to={`/micro_lessons/${record.id}/review?lang=${isOriginal ? others[0].id : language?.id}`}>Review all</MuiButton>
+          <MuiButton size="small" variant="outlined" startIcon={<TranslateIcon />} onClick={() => setTranslateOpen(true)}>Translate…</MuiButton>
+        </>
+      )}
+    </Stack>
+  );
   const textPane = (
       <Card variant="outlined" sx={{ p: '18px 20px' }}>
         <TextPane ws={ws} record={record} language={language} original={original} isOriginal={isOriginal} canEdit={canEdit} onSaved={reload}
@@ -202,7 +234,7 @@ function WorkspaceBody({ tabs = false, onEditDetails, onChanged }: { tabs?: bool
   );
   const filesPane = (
       <Card variant="outlined" sx={{ p: '18px 20px' }}>
-        <FilesPane record={record} language={language} original={original} isOriginal={isOriginal} />
+        <FilesPane record={record} language={language} original={original} isOriginal={isOriginal} canEdit={canEdit} onSaved={reload} />
       </Card>
   );
   const exerciseList = (
@@ -236,15 +268,18 @@ function WorkspaceBody({ tabs = false, onEditDetails, onChanged }: { tabs?: bool
                 {others.map((l) => {
                   const s = summarize(ws, l.id);
                   const st = statusOf(s);
-                  return <ToneChip key={l.id} tone={st.tone} label={`${shortCode(l)} · ${st.label}`} />;
+                  return (
+                    <ButtonBase key={l.id} onClick={() => go({ lang: l.id })} title={`Open ${l.name}`} sx={{ borderRadius: 99 }}>
+                      <ToneChip tone={st.tone} label={`${shortCode(l)} · ${st.label}`} sx={{ cursor: 'pointer', outline: l.id === language?.id ? '2px solid #2F5BEA' : 0 }} />
+                    </ButtonBase>
+                  );
                 })}
               </Stack>
             )}
           </Box>
           {canEdit && onEditDetails && <MuiButton variant="outlined" onClick={onEditDetails}>Edit details</MuiButton>}
         </Stack>
-        {languageBar}
-        <Box role="tablist" aria-label="Micro lesson sections" sx={{ display: 'flex', gap: 0.5, borderBottom: 1, borderColor: 'divider' }}>
+        <Box role="tablist" aria-label="Micro lesson sections" sx={{ display: 'flex', alignItems: 'flex-end', flexWrap: 'wrap', gap: 0.5, borderBottom: 1, borderColor: 'divider' }}>
           {TABS.map(([id, label]) => {
             const on = tab === id;
             return (
@@ -254,6 +289,8 @@ function WorkspaceBody({ tabs = false, onEditDetails, onChanged }: { tabs?: bool
               </ButtonBase>
             );
           })}
+          <Box sx={{ flex: 1 }} />
+          {languagePills}
         </Box>
         {tab === 'txt' && textPane}
         {tab === 'ex' && exerciseList}

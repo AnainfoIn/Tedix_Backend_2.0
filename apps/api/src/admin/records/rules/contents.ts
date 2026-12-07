@@ -20,6 +20,14 @@ registerHooks('exercises', {
 
 /** Summary images block deleting a micro lesson (MicroSummary is restrict_with_error in Rails). */
 registerHooks('micro_lessons', {
+  /** A video micro lesson needs its video (the field is optional for text ones, where it is the summary video). */
+  validate(_ctx, { values, input, files, current, add }) {
+    if (Number(values.microLessonType) !== 0) return;
+    const removing = ['true', '1', 'on'].includes(String(input.removeSummaryVideo ?? ''));
+    const attached = (current?.__files as Record<string, boolean> | undefined)?.summaryVideo;
+    if (files.summaryVideo?.[0] || (!removing && attached)) return;
+    add('summaryVideo', 'Video must be attached');
+  },
   async beforeDelete({ prisma }, id) {
     const [{ count }] = await prisma.$queryRawUnsafe<{ count: bigint }[]>(
       `SELECT COUNT(*)::bigint AS count FROM content_images c JOIN bx_block_profile_micro_summaries s ON s.id = c.contentable_id
