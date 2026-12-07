@@ -16,6 +16,16 @@ import { SignupService } from './signup/signup.service';
 import { AccessTokenService } from './tokens/access-token.service';
 import { AuthTokensService } from './tokens/auth-tokens.service';
 import { SignupTokenService } from './tokens/signup-token.service';
+import { ContentVersionsService } from './lesson-flow/content-versions.service';
+import { ExercisesController } from './lesson-flow/exercises.controller';
+import { LessonSessionsController } from './lesson-flow/lesson-sessions.controller';
+import { LessonSessionsService } from './lesson-flow/lesson-sessions.service';
+import { XpController } from './lesson-flow/xp.controller';
+import { XpService } from './xp/xp.service';
+import { CurriculumController } from './curriculum/curriculum.controller';
+import { CurriculumService } from './curriculum/curriculum.service';
+import { ProfileController } from './profile/profile.controller';
+import { ProfileService } from './profile/profile.service';
 
 /**
  * The app API (/api/v1): what the Tedix app calls. Separate from the admin API (/admin/api):
@@ -24,7 +34,7 @@ import { SignupTokenService } from './tokens/signup-token.service';
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonSessionsController, ExercisesController, XpController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -39,6 +49,11 @@ import { SignupTokenService } from './tokens/signup-token.service';
     SignupTokenService,
     RateLimiterService,
     AppAuthGuard,
+    ContentVersionsService,
+    LessonSessionsService,
+    XpService,
+    ProfileService,
+    CurriculumService,
   ],
 })
 export class AppApiModule {}
