@@ -33,8 +33,9 @@ export class ProfileController {
   @ApiOperation({
     summary: 'The current unit (assigns the default one when needed)',
     description:
-      'Saved unit when it still belongs to the student\'s country and grade. Otherwise the default: among the grade\'s lessons that have exercises, ' +
-      'Mathematics first, then the most recently created. `unit: null` (`source: "none"`) when the grade has none: let the student choose in the curriculum.',
+      'The saved unit, from any grade of the student\'s country (`unit.grade` is the grade of that unit; the account grade is in `GET /me`). ' +
+      'With none saved: the default of the account grade, among its lessons that have exercises, Mathematics first, then the most recently created. ' +
+      '`unit: null` (`source: "none"`) when that grade has none: let the student choose in the curriculum.',
   })
   @ApiData(200, 'The current unit', currentUnitSchema)
   @ApiErrors([[404, 'NOT_FOUND', 'The account has no profile']], { validation: false })
@@ -43,12 +44,15 @@ export class ProfileController {
   }
 
   @Put('unit')
-  @ApiOperation({ summary: 'Select a unit', description: 'The unit must belong to the student\'s country and grade. Its names are filled by the server.' })
+  @ApiOperation({
+    summary: 'Select a unit',
+    description: 'Any unit of the student\'s country, of any grade: it becomes the current unit with its own grade and names (filled by the server). The account grade does not change.',
+  })
   @ApiJsonBody(selectUnitSchema)
   @ApiData(200, 'Selected', currentUnitSchema)
   @ApiErrors([
     [404, 'NOT_FOUND', 'No such unit, or the account has no profile'],
-    [422, 'UNIT_NOT_IN_GRADE', 'The unit belongs to another grade or country'],
+    [422, 'UNIT_NOT_IN_GRADE', 'The unit belongs to another country'],
   ])
   async select(@Body(new ZodPipe(selectUnitSchema)) body: z.output<typeof selectUnitSchema>, @CurrentPrincipal() me: AppPrincipal) {
     return { data: await this.profile.selectUnit(me.accountId, body.unitId) };

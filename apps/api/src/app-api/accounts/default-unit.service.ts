@@ -80,9 +80,9 @@ export class DefaultUnitService {
     };
   }
 
-  /** Whether the unit belongs to this country and grade. */
-  fits(unit: UnitView, countryId: number | null, gradeId: number | null): boolean {
-    return countryId != null && gradeId != null && unit.countryId === countryId && unit.grade?.id === gradeId;
+  /** Whether the unit belongs to this country (any grade: students may study other grades' units). */
+  inCountry(unit: UnitView, countryId: number | null): boolean {
+    return countryId != null && unit.countryId === countryId;
   }
 
   /** Saves the unit as Rails keeps it (the current app and the Rails curriculum read these columns). */

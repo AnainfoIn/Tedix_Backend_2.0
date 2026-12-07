@@ -116,15 +116,18 @@ screen) → email opens `{APP_WEB_URL}/CreateNewPassword?token=pr_...` → `POST
 1. `GET /me`: the student (identity, role, language, country, grade, city, school, avatar, XP, goals, sign-in
    times, onboarding flags) and `unit`. No `displayName`: use `userName` (the server still fills the
    Rails `display_name` column for Rails leaderboards and notifications).
-2. `GET /me/unit`: the current unit. The saved one while it belongs to the student's country and grade;
-   otherwise the default is assigned and saved: among the grade's lessons that have exercises,
-   Mathematics first, then the most recently created (never random, never another grade). `unit: null`
+2. `GET /me/unit`: the current unit. The saved one, from any grade of the student's country (`unit.grade` =
+   that unit's grade; the account grade is `GET /me` → `grade` and never changes here). With none saved,
+   the default of the account grade is assigned and saved: among its lessons that have exercises,
+   Mathematics first, then the most recently created (never random). `unit: null`
    (`source: "none"`) when the grade has no playable lesson: let the student choose.
 3. `GET /curriculum?gradeId=&includeMaterials=`: grade > subjects > masters > mains > units > lessons in
-   position order, images, and with `includeMaterials=true` each level's cheatsheet, summary PDF and
+   position order (any grade of the country; without `gradeId`, the selected unit's grade, else the
+   account grade), images, and with `includeMaterials=true` each level's cheatsheet, summary PDF and
    summary video (Materials section). `selected` points at the current unit. Per lesson: `playable`,
    `microLessonCount` and `progress` (`opened`, `completion`, `accuracy`, `status`, `activeSessionId`).
-4. `PUT /me/unit` `{ unitId }` when the student picks another unit (it must be in their country and grade).
+4. `PUT /me/unit` `{ unitId }` when the student picks another unit: any grade of their country (e.g. a
+   Grade 9 student picks a Grade 12 unit). The account grade stays as it is.
 5. Start a lesson: `POST /lessons/{lessonId}/sessions` (below). Only lessons of the student's country.
 
 ## Lesson flow

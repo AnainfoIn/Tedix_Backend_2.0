@@ -70,7 +70,7 @@ export class CurriculumController {
       '`includeMaterials=true` its cheatsheet, summary PDF and summary video (Materials section). Each lesson has its progress and whether it can ' +
       'be played. `selected` points at the current unit (GET /me/unit). Default grade: the student\'s; another grade must be of the same country.',
   })
-  @ApiQuery({ name: 'gradeId', required: false, type: 'integer', description: 'Default: the student\'s grade' })
+  @ApiQuery({ name: 'gradeId', required: false, type: 'integer', description: 'Any grade of the student\'s country. Default: the grade of the selected unit (PUT /me/unit), else the account grade' })
   @ApiQuery({ name: 'includeMaterials', required: false, enum: ['true', 'false'], description: 'Add each level\'s materials (default false)' })
   @ApiData(200, 'The curriculum', curriculumSchema)
   @ApiErrors([[404, 'NOT_FOUND', 'No grade on the profile, or the grade is not in the student\'s country']])

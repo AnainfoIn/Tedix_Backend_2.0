@@ -81,9 +81,10 @@ export class ProfileService {
   }
 
   /**
-   * The current unit: the saved one when it still exists and belongs to the student's country and grade;
-   * otherwise the default unit is chosen and saved (`source: "default"`); `none` when the grade has no
-   * playable lesson yet.
+   * The current unit: the saved one when it still exists in the student's country, whatever its grade
+   * (a student may study lessons of another grade; the account grade stays as it is). Otherwise the
+   * default unit of the account grade is chosen and saved (`source: "default"`); `none` when that grade
+   * has no playable lesson yet.
    */
   async currentUnit(accountId: bigint): Promise<{ unit: UnitView | null; source: UnitSource }> {
     return this.prisma.$transaction(async (tx) => {
@@ -91,7 +92,7 @@ export class ProfileService {
       const savedId = /^\d+$/.test(String(p.unitid ?? '')) ? Number(p.unitid) : null;
       if (savedId != null) {
         const saved = await this.units.describe(tx, savedId);
-        if (saved && this.units.fits(saved, p.country_id, p.grade_id)) return { unit: saved, source: 'saved' as const };
+        if (saved && this.units.inCountry(saved, p.country_id)) return { unit: saved, source: 'saved' as const };
       }
       if (p.country_id == null || p.grade_id == null) return { unit: null, source: 'none' as const };
       const unit = await this.units.pick(tx, p.country_id, p.grade_id);
@@ -101,14 +102,17 @@ export class ProfileService {
     });
   }
 
-  /** The unit the student picked: it must belong to their country and grade; names are filled here, never by the app. */
+  /**
+   * The unit the student picked, from any grade of their country: saved as their current unit with its
+   * own grade, subject and names (filled here, never by the app). The account grade is not changed.
+   */
   async selectUnit(accountId: bigint, unitId: number): Promise<{ unit: UnitView; source: UnitSource }> {
     return this.prisma.$transaction(async (tx) => {
       const p = await this.profile(tx, accountId, true);
       const unit = await this.units.describe(tx, unitId);
       if (!unit) throw new AppError(404, 'NOT_FOUND', 'Unit not found');
-      if (!this.units.fits(unit, p.country_id, p.grade_id)) {
-        throw new AppError(422, 'UNIT_NOT_IN_GRADE', 'This unit is not part of your grade.', { unitId: ['Choose a unit of your grade'] });
+      if (!this.units.inCountry(unit, p.country_id)) {
+        throw new AppError(422, 'UNIT_NOT_IN_GRADE', 'This unit is not available in your country.', { unitId: ['Choose a unit of your country'] });
       }
       await this.units.save(tx, p.id, unit);
       return { unit, source: 'selected' as const };

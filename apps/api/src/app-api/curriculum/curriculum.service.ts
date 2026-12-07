@@ -41,7 +41,10 @@ export class CurriculumService {
   async get(accountId: bigint, gradeIdParam: number | undefined, includeMaterials: boolean) {
     const p = await this.profiles.profile(this.prisma, accountId);
     if (p.country_id == null) throw new AppError(404, 'NOT_FOUND', 'Your profile has no country');
-    const gradeId = gradeIdParam ?? p.grade_id;
+    // The selected unit may be of another grade than the account's: without gradeId, open the grade of
+    // the selected unit (where the student left off), else the account grade. The account grade is not changed.
+    const current = await this.profiles.currentUnit(accountId);
+    const gradeId = gradeIdParam ?? current.unit?.grade?.id ?? p.grade_id;
     if (gradeId == null) throw new AppError(404, 'NOT_FOUND', 'Your profile has no grade');
     const [grade] = await this.prisma.$queryRaw<Row[]>`SELECT id, name, position FROM categories WHERE id = ${gradeId} AND country_id = ${p.country_id}`;
     if (!grade) throw new AppError(404, 'NOT_FOUND', 'Grade not found in your country');
@@ -67,10 +70,9 @@ export class CurriculumService {
           ORDER BY l.position NULLS LAST, l.id`
       : [];
 
-    const [files, progress, current] = await Promise.all([
+    const [files, progress] = await Promise.all([
       this.files({ grade: [grade], subject: subjects, master: masters, main: mains, unit: units, lesson: lessons }, includeMaterials),
       this.progress(accountId, lessons.map((l) => BigInt(l.id))),
-      this.profiles.currentUnit(accountId),
     ]);
     const level = (kind: keyof typeof RECORD, r: Row) => {
       const f = files.get(`${kind}:${r.id}`) ?? {};
