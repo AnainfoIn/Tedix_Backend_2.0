@@ -44,10 +44,11 @@ export function LangCode({ children, small }: { children: ReactNode; small?: boo
 
 const plain = (s: string) => s.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
 /** True when the text holds LaTeX (commands, powers, groups) rather than plain words. */
-export const hasLatex = (s: string | null | undefined) => /\\[a-zA-Z]|[\^_]\{?|\\\\/.test(String(s ?? ''));
+export const hasLatex = (s: string | null | undefined) => /\\[a-zA-Z]|[\^_]\{?|\\\\|\{,\}/.test(String(s ?? ''));
 
 /** Stored content as students see it: LaTeX through KaTeX (words in \text{} wrap), anything else as plain text. */
-export function Shown({ value, size = 15, block }: { value: string | null | undefined; size?: number; block?: boolean }) {
+/** `display`: a line that is only maths shows full size and centred (fractions as in the app), not squeezed into the text line. */
+export function Shown({ value, size = 15, block, display }: { value: string | null | undefined; size?: number; block?: boolean; display?: boolean }) {
   const html = useMemo(() => {
     const v = plain(String(value ?? '')).trim();
     if (!v) return '';
@@ -56,16 +57,19 @@ export function Shown({ value, size = 15, block }: { value: string | null | unde
       .map((line) => {
         const parts = splitText(line);
         try {
-          if (!parts) return katex.renderToString(line, { throwOnError: true, strict: 'ignore' });
+          if (!parts) return katex.renderToString(line, { throwOnError: true, strict: 'ignore', displayMode: !!display });
+          if (display && parts.every((p) => p.text === undefined || !p.text.trim())) {
+            return katex.renderToString(parts.map((p) => p.math ?? '').join(' '), { throwOnError: true, strict: 'ignore', displayMode: true });
+          }
           return parts.map((p) => (p.text !== undefined ? esc(p.text.replace(/\\ /g, ' ').replace(/~/g, ' ')) : katex.renderToString(p.math!, { throwOnError: true, strict: 'ignore' }))).join('');
         } catch {
           return `<code>${esc(line)}</code>`;
         }
       })
       .join('<br>');
-  }, [value]);
+  }, [value, display]);
   return (
-    <Box component={block ? 'div' : 'span'} sx={{ fontSize: size, lineHeight: 1.6, wordBreak: 'break-word', '& .katex': { fontSize: '1.05em' }, '& code': { fontSize: 12, color: X.red } }}
+    <Box component={block || display ? 'div' : 'span'} sx={{ fontSize: size, lineHeight: 1.6, '& .katex-display': { m: '6px 0' }, wordBreak: 'break-word', '& .katex': { fontSize: '1.05em' }, '& code': { fontSize: 12, color: X.red } }}
       dangerouslySetInnerHTML={{ __html: html }} />
   );
 }
@@ -80,7 +84,7 @@ const toolBtn: CSSProperties = { height: 28, border: `1px solid ${X.line}`, bord
 export function ContentField(props: {
   id: string; label?: ReactNode; value: string; onChange?: (v: string) => void; rows?: number; single?: boolean; mono?: boolean;
   placeholder?: string; chip?: ChipTone | null; error?: string | null; original?: { code: string; text: string } | null;
-  readOnly?: boolean; hideShown?: boolean; tools?: boolean; required?: boolean; ok?: boolean; ariaLabel?: string; dense?: boolean;
+  readOnly?: boolean; hideShown?: boolean; displayShown?: boolean; tools?: boolean; required?: boolean; ok?: boolean; ariaLabel?: string; dense?: boolean;
 }) {
   const notify = useNotify();
   const ref = useRef<HTMLTextAreaElement & HTMLInputElement>(null);
@@ -116,7 +120,7 @@ export function ContentField(props: {
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
       {(props.label || props.chip) && (
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          {props.label && <Box component="label" htmlFor={props.id} sx={{ fontWeight: 600, fontSize: 14 }}>{props.label}{props.required && <Box component="span" sx={{ color: X.red }}> *</Box>}</Box>}
+          {props.label && <Box component="label" htmlFor={props.id} className="xf-label" sx={{ fontWeight: 600, fontSize: 14 }}>{props.label}{props.required && <Box component="span" sx={{ color: X.red }}> *</Box>}</Box>}
           {props.chip && <StatusChip tone={props.chip} />}
         </Box>
       )}
@@ -139,7 +143,7 @@ export function ContentField(props: {
       {props.error && <Box component="span" sx={{ fontSize: 12, color: X.red }}>{props.error}</Box>}
       {!props.hideShown && hasLatex(props.value) && (
         <Box component="span" sx={{ fontSize: 12, color: X.muted, pl: '2px', display: 'flex', gap: '6px', alignItems: 'baseline', flexWrap: 'wrap' }}>
-          Shows as <Shown value={props.value} size={14} />
+          Shows as <Shown value={props.value} size={props.displayShown ? 17 : 14} display={props.displayShown} />
         </Box>
       )}
       {props.original && (

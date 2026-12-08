@@ -30,8 +30,8 @@ function Section({ title, note, children }: { title: string; note?: ReactNode; c
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
       <Box sx={{ display: 'flex', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap' }}>
-        <Box component="span" sx={{ fontWeight: 600 }}>{title}</Box>
-        {note && <Box component="span" sx={{ fontSize: 12, color: X.muted }}>{note}</Box>}
+        <Box component="span" className="xf-label" sx={{ fontWeight: 600 }}>{title}</Box>
+        {note && <Box component="span" className="xf-note" sx={{ fontSize: 12, color: X.muted }}>{note}</Box>}
       </Box>
       {children}
     </Box>
@@ -48,7 +48,7 @@ function Choices({ d, set, readOnly, single, originalCode }: Props & { single?: 
   const isTf = single && opts.length === 2 && tf.includes(opts[0]?.option) && tf.includes(opts[1]?.option);
   const put = (list: DOpt[]) => set(withOptions(d, list));
   return (
-    <Section title="Options" note={single ? 'Exactly one is correct' : 'Tick the correct ones'}>
+    <Section title="Options" note={single ? 'Select the correct one' : 'Tick the correct ones'}>
       {single && !readOnly && (
         <Segmented label="Options" value={isTf ? 'tf' : 'own'} maxWidth={300}
           options={[['tf', 'True / False'], ['own', 'Own options']]}
