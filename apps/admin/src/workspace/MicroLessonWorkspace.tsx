@@ -495,14 +495,14 @@ function ExerciseList(props: {
       {adding && (
         <AddExerciseDialog microLessonId={record.id} microLessonName={ws.lesson.name} names={ws.exercises.map((e) => e.name ?? '')}
           onClose={() => setAdding(false)}
-          onCreated={async (id, questionType, mode, template) => {
+          onCreated={async (id, questionType, mode, template, saved) => {
             setCreated({ id, questionType, mode, template });
             setFilter('all');
             await props.onSaved();
             setAdding(false);
             if (!isOriginal && props.original) props.onLanguage(props.original.id);
             props.onOpen(id);
-            notify('Exercise added. Fill in its content and save.', { type: 'info' });
+            notify(saved ? 'Exercises saved from the pasted questions.' : 'Exercise added. Fill in its content and save.', { type: 'info' });
           }} />
       )}
     </Card>

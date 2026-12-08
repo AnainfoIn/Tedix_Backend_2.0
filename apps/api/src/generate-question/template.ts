@@ -373,6 +373,9 @@ function answerOf(questionType: number, groups: TemplateGroup[]): string {
     // Fill in the Blank / Sequence: the tile of each blank, in blank order.
     return all.filter((o) => o.sequenceNumber != null).sort((a, b) => (a.sequenceNumber ?? 0) - (b.sequenceNumber ?? 0)).map((o) => o.option).join(', ');
   }
+  // Tap & Pair: the cards of each pair. Match the Column: each left item with its right item.
+  if (questionType === 7) return groups.map((g) => g.options.map((o) => o.option).join(' ↔ ')).join(', ');
+  if (questionType === 4) return all.map((o, i) => `${o.option} → ${groups[1]?.options[i]?.option ?? ''}`).join(', ');
   return groups.flatMap((g) => g.options.filter((o) => o.isCorrect).map((o) => o.option)).join(', ');
 }
 
