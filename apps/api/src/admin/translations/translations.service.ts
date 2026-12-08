@@ -4,6 +4,7 @@ import { placeholdersIn } from '../../generate-question/template';
 import { createHash } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { hasDbChange } from '../../common/db-changes';
+import { FLAGS_TABLE_SQL } from '../exercises/exercise-editor.service';
 import { askClaude, claudeConfigured } from '../latex/claude';
 
 /**
@@ -97,6 +98,7 @@ export const SCHEMA_SQL = [
     updated_at timestamp(6) NOT NULL DEFAULT now(),
     UNIQUE (item_type, item_id, field, language_id)
   )`,
+  FLAGS_TABLE_SQL,
   `CREATE TABLE IF NOT EXISTS admin_content_languages (
     item_type varchar NOT NULL,
     item_id bigint NOT NULL,
@@ -295,6 +297,12 @@ export class TranslationsService implements OnModuleInit {
       microLessonId,
     );
     const exerciseIds = exercises.map((e) => e.id);
+    // The Use as ticks; an exercise saved before they were kept apart reads them from category_type / is_aha.
+    const flagRows = exerciseIds.length
+      ? await this.prisma.$queryRawUnsafe<Row[]>('SELECT exercise_id, is_exercise, is_challenge FROM admin_exercise_flags WHERE exercise_id = ANY($1::bigint[])', exerciseIds)
+          .catch(() => [] as Row[])
+      : [];
+    const flagsById = new Map(flagRows.map((r) => [Number(r.exercise_id), r]));
     const questions = exerciseIds.length
       ? await this.prisma.$queryRawUnsafe<Row[]>(
           `SELECT id, assessment_id, question, question_body, hint, solution, question_type, questionbank_type FROM bx_block_assessmenttest_questionbanks
@@ -353,6 +361,14 @@ export class TranslationsService implements OnModuleInit {
           name: e.name,
           categoryType: e.category_type,
           isAha: e.is_aha,
+          ...(() => {
+            const f = flagsById.get(Number(e.id));
+            if (f) return { isExercise: !!f.is_exercise, isChallenge: !!f.is_challenge };
+            const ct = Number(e.category_type);
+            return e.is_aha
+              ? { isExercise: false, isChallenge: false }
+              : { isExercise: ct !== 1, isChallenge: ct === 1 || ct === 2 };
+          })(),
           position: e.position == null ? null : Number(e.position),
           needsReview: !!e.needs_review,
           reviewNote: e.review_note ?? null,

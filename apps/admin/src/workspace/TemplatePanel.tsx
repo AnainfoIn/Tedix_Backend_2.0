@@ -80,6 +80,25 @@ export function TemplatePanel({ d, set, readOnly, seed, onSeed, hideSwitch, requ
     [texts.question, texts.questionBody, texts.hint, texts.solution, ...texts.groups.flatMap((g) => g.options.map((o) => o.option))]
       .reduce((n, f) => n + placeholdersIn(f).filter((p) => p.names.includes(name)).length, 0);
 
+  // Variables follow the question (editor): every {{name}} written in a field gets a variable (min 1, max 10) to set up,
+  // and one added that way goes again when its {{name}} is gone and it was left as added.
+  const auto = useRef(new Set<string>());
+  const wanted = useMemo(() => {
+    const fields = [texts.question, texts.questionBody, texts.hint, texts.solution, ...texts.groups.flatMap((g) => g.options.map((o) => o.option))];
+    return [...new Set(fields.flatMap((f) => placeholdersIn(f).filter((p) => !p.latexArgument || /[A-Za-z_]/.test(p.inner)).flatMap((p) => p.names)))];
+  }, [texts]);
+  useEffect(() => {
+    if (readOnly || d.mode !== 'template') return;
+    const have = new Set(d.variables.map((v) => v.name.trim()));
+    const missing = wanted.filter((n) => !have.has(n));
+    const stale = d.variables.filter((v) => auto.current.has(v.key) && !wanted.includes(v.name.trim()) && v.min === '1' && v.max === '10' && !v.formula.trim());
+    if (!missing.length && !stale.length) return;
+    const added = missing.map((name) => ({ key: newKey(), name, min: '1', max: '10', formula: '' }));
+    added.forEach((v) => auto.current.add(v.key));
+    set({ ...d, variables: [...d.variables.filter((v) => !stale.includes(v)), ...added] });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted, readOnly, d.mode, d.variables]);
+
   if (hideSwitch && d.mode !== 'template') {
     return (
       <>
@@ -97,7 +116,7 @@ export function TemplatePanel({ d, set, readOnly, seed, onSeed, hideSwitch, requ
   return (
     <Box component="section" aria-label="Regular or Template" sx={{ border: `1px solid ${d.mode === 'template' ? X.blueLine : X.line}`, bgcolor: d.mode === 'template' ? '#F7FAFF' : X.soft, borderRadius: '10px', p: '12px 14px', display: 'flex', flexDirection: 'column', gap: 1.25 }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-        <Box sx={{ fontWeight: 600 }}>{hideSwitch ? 'Variables' : 'Values'}</Box>
+        <Box sx={{ fontWeight: 600 }}>{hideSwitch ? 'Generate template' : 'Question type'}</Box>
         {!hideSwitch && <Box sx={{ width: 260 }}>
           <Segmented label="Regular or Template" value={d.mode} maxWidth={260}
             options={[['regular', 'Regular', readOnly], ['template', 'Template', readOnly || !allowed]]} onChange={switchTo} />
@@ -105,7 +124,8 @@ export function TemplatePanel({ d, set, readOnly, seed, onSeed, hideSwitch, requ
         <Box component="span" sx={{ fontSize: 12.5, color: X.muted, flex: '1 1 260px' }}>
           {!allowed ? REGULAR_ONLY_REASON
             : d.mode === 'regular' ? 'Students see exactly what is saved, in every lesson, challenge and AHA.'
-              : 'New values from the variables every time a student gets it. Write {{a}} where a value goes; LaTeX like \\frac{{a}}{{b}} works.'}
+              : hideSwitch ? 'Made from the question: write {{a}}, {{b}}... where a value goes and each one appears here to set its min and max. LaTeX like \\frac{{a}}{{b}} works.'
+                : 'New values from the variables every time a student gets it. Write {{a}} where a value goes; LaTeX like \\frac{{a}}{{b}} works.'}
         </Box>
       </Box>
 

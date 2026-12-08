@@ -58,7 +58,7 @@ export interface DGroup {
 export interface Draft {
   name: string;
   isAha: boolean;
-  /** "Exercise" and "Challenge" ticks: together they are the exercise's category_type (see flagsOf). */
+  /** "Exercise" and "Challenge" ticks, each on its own; together they also set category_type (see categoryTypeOf). */
   isExercise: boolean;
   isChallenge: boolean;
   questionId?: number;
@@ -85,34 +85,25 @@ export interface DVar {
 }
 
 /**
- * The AHA, Challenge and Exercise ticks of the editor header and the Add exercise dialog.
- * Challenge and Exercise are the exercise's category_type (Rails enum: 0 exercise, 1 challenge,
- * 2 both). An AHA exercise is neither: ticking AHA clears both and locks them, unticking it ticks
- * both again (the default). Without AHA at least one of the two stays ticked.
- * An AHA exercise is saved with category_type 0, so the app never picks it as a challenge.
+ * The "Use as" ticks of the editor and the Add exercise dialog: Exercise, Challenge, AHA and Generate
+ * question, each ticked on its own. None is ticked by default and none clears or locks another.
+ * Exercise and Challenge also set the exercise's category_type, which the app reads (Rails enum:
+ * 0 exercise, 1 challenge, 2 both): Challenge alone 1, both 2, otherwise 0.
  */
-export type Flags = { isAha: boolean; isChallenge: boolean; isExercise: boolean };
-export const FLAG_LABELS: Array<[keyof Flags, string]> = [['isAha', 'AHA'], ['isChallenge', 'Challenge'], ['isExercise', 'Exercise']];
-export const DEFAULT_FLAGS: Flags = { isAha: false, isChallenge: true, isExercise: true };
+export type Flags = { isExercise: boolean; isChallenge: boolean; isAha: boolean };
+export const FLAG_LABELS: Array<[keyof Flags, string]> = [['isExercise', 'Exercise'], ['isChallenge', 'Challenge'], ['isAha', 'AHA']];
+export const DEFAULT_FLAGS: Flags = { isExercise: false, isChallenge: false, isAha: false };
 
-export const flagsOf = (categoryType: number | null | undefined, isAha: boolean | null | undefined): Flags =>
-  isAha
-    ? { isAha: true, isChallenge: false, isExercise: false }
-    : { isAha: false, isChallenge: categoryType === 1 || categoryType === 2, isExercise: categoryType !== 1 };
-export const categoryTypeOf = (f: Flags) => (f.isAha ? 0 : f.isChallenge ? (f.isExercise ? 2 : 1) : 0);
+/** The ticks of a saved exercise (the API reads old exercises' ticks from category_type and is_aha). */
+export const flagsOf = (e: Pick<Exercise, 'isExercise' | 'isChallenge' | 'isAha' | 'categoryType'>): Flags => ({
+  isExercise: e.isExercise ?? (!e.isAha && e.categoryType !== 1),
+  isChallenge: e.isChallenge ?? (!e.isAha && (e.categoryType === 1 || e.categoryType === 2)),
+  isAha: !!e.isAha,
+});
+export const categoryTypeOf = (f: Pick<Flags, 'isExercise' | 'isChallenge'>) => (f.isChallenge ? (f.isExercise ? 2 : 1) : 0);
 
-/** The flags after ticking or unticking one of them. */
-export function withFlag(f: Flags, key: keyof Flags, on: boolean): Flags {
-  if (key === 'isAha') return on ? { isAha: true, isChallenge: false, isExercise: false } : DEFAULT_FLAGS;
-  return { ...f, [key]: on };
-}
-/** Why a tick can't be changed now, or null when it can. */
-export function flagLock(f: Flags, key: keyof Flags): string | null {
-  if (key === 'isAha') return null;
-  if (f.isAha) return 'An AHA exercise is neither a challenge nor an exercise. Untick AHA first.';
-  const other = key === 'isExercise' ? 'isChallenge' : 'isExercise';
-  return f[key] && !f[other] ? 'Tick Exercise or Challenge: at least one is needed' : null;
-}
+/** The flags after ticking or unticking one of them: only that one changes. */
+export const withFlag = (f: Flags, key: keyof Flags, on: boolean): Flags => ({ ...f, [key]: on });
 
 let seq = 0;
 export const newKey = () => `n${++seq}`;
@@ -131,7 +122,7 @@ export function draftOf(exercise: Exercise, question: Question | undefined, fall
   }
   return {
     name: exercise.name ?? '',
-    ...flagsOf(exercise.categoryType, exercise.isAha),
+    ...flagsOf(exercise),
     questionId: question?.id,
     questionType: question?.questionType ?? fallbackType,
     question: question?.question ?? '',
@@ -178,6 +169,8 @@ export const withTexts = (d: Draft, t: ExerciseTexts): Draft => ({
 export const bodyOf = (d: Draft) => ({
   name: d.name,
   isAha: d.isAha,
+  isExercise: d.isExercise,
+  isChallenge: d.isChallenge,
   categoryType: categoryTypeOf(d),
   question: {
     id: d.questionId ?? null,

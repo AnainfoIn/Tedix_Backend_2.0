@@ -12,7 +12,7 @@ import { ApiError, apiFetch } from '../api';
 import { AddExerciseDialog } from './AddExerciseDialog';
 import { ExerciseEditor } from './ExerciseEditor';
 import { modeTagOf } from './TemplatePanel';
-import { TYPES, typeOf } from './exerciseModel';
+import { DVar, flagsOf, TYPES, typeOf } from './exerciseModel';
 import { FilesPane } from './FilesPane';
 import { TextPane } from './TextPane';
 import { TranslateDialog } from './TranslateDialog';
@@ -381,7 +381,7 @@ function ExerciseList(props: {
   const [dragId, setDragId] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
   // Exercise just made with "Add exercise": its editor opens with the type picked there.
-  const [created, setCreated] = useState<{ id: number; questionType: number; mode: 'regular' | 'template' } | null>(null);
+  const [created, setCreated] = useState<{ id: number; questionType: number; mode: 'regular' | 'template'; template?: { question: string; variables: DVar[] } } | null>(null);
   useEffect(() => setOrder(ws.exercises.map((e) => e.id)), [ws.exercises]);
 
   const byId = new Map(ws.exercises.map((e) => [e.id, e]));
@@ -453,7 +453,7 @@ function ExerciseList(props: {
             if (props.open === e.id) {
               return (
                 <ExerciseEditor key={e.id} ws={ws} exerciseId={e.id} language={language} original={props.original} isOriginal={isOriginal} canEdit={props.canEdit}
-                  initialType={created?.id === e.id ? created.questionType : undefined} initialMode={created?.id === e.id ? created.mode : undefined}
+                  initialType={created?.id === e.id ? created.questionType : undefined} initialMode={created?.id === e.id ? created.mode : undefined} initialTemplate={created?.id === e.id ? created.template : undefined}
                   onSaved={props.onSaved} onClose={() => props.onOpen(null)} onLanguage={props.onLanguage} />
               );
             }
@@ -476,8 +476,8 @@ function ExerciseList(props: {
                   <Typography sx={{ fontSize: 13.5 }} noWrap>{ty ? ty.name : '—'}</Typography>
                 </Stack>
                 <Stack direction="row" spacing={0.75} useFlexGap flexWrap="wrap">
-                  {e.isAha && <Chip size="small" label="AHA" sx={tag('#E8F0FE', '#174AA6')} />}
-                  {!e.isAha && (e.categoryType === 1 || e.categoryType === 2) && <Chip size="small" label={e.categoryType === 2 ? 'Challenge + Exercise' : 'Challenge'} sx={tag('#E6F4EA', '#1E6B3A')} />}
+                  {flagsOf(e).isAha && <Chip size="small" label="AHA" sx={tag('#E8F0FE', '#174AA6')} />}
+                  {flagsOf(e).isChallenge && <Chip size="small" label={flagsOf(e).isExercise ? 'Challenge + Exercise' : 'Challenge'} sx={tag('#E6F4EA', '#1E6B3A')} />}
                   {modeTags.slice(0, 1).map((m) => <Chip key={m.label} size="small" label={m.label} title={m.title} sx={m.problem ? tag('#FDECEA', '#A42A1F') : tag('#F3E5F5', '#6A1B9A')} />)}
                   {e.needsReview && <Chip size="small" label="Check type" title={e.reviewNote ?? undefined} sx={tag('#FFF4E0', '#8A4B00')} />}
                 </Stack>
@@ -495,8 +495,8 @@ function ExerciseList(props: {
       {adding && (
         <AddExerciseDialog microLessonId={record.id} microLessonName={ws.lesson.name} names={ws.exercises.map((e) => e.name ?? '')}
           onClose={() => setAdding(false)}
-          onCreated={async (id, questionType, mode) => {
-            setCreated({ id, questionType, mode });
+          onCreated={async (id, questionType, mode, template) => {
+            setCreated({ id, questionType, mode, template });
             setFilter('all');
             await props.onSaved();
             setAdding(false);
