@@ -33,4 +33,9 @@ describe('Use as ticks (Exercise, Challenge, AHA, Generate question)', () => {
     expect(input.categoryType).toBe(0);
     expect(input.flags).toEqual({ isExercise: false, isChallenge: false, generateQuestion: false });
   });
+
+  it('unticks Generate question for a Regular exercise', () => {
+    const input = ExerciseEditorService.parse(body({ questionbankType: 'regular', isExercise: true, generateQuestion: true }));
+    expect(input.flags?.generateQuestion).toBe(false);
+  });
 });

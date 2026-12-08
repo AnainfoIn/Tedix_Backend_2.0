@@ -152,7 +152,8 @@ export class ExerciseEditorService {
       name,
       isAha: !!body?.isAha,
       categoryType,
-      flags,
+      // Generate question is the Template choice: it follows Regular / Template when that is sent.
+      flags: flags && mode ? { ...flags, generateQuestion: mode === 'template' } : flags,
       question: { id: idOf(q.id), questionType, question, questionBody: text(q.questionBody) || null, hint, solution, groups },
       mode,
       variables,
