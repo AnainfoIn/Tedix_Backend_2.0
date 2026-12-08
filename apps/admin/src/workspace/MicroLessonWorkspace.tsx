@@ -478,7 +478,6 @@ function ExerciseList(props: {
                 <Stack direction="row" spacing={0.75} useFlexGap flexWrap="wrap">
                   {flagsOf(e).isAha && <Chip size="small" label="AHA" sx={tag('#E8F0FE', '#174AA6')} />}
                   {flagsOf(e).isChallenge && <Chip size="small" label={flagsOf(e).isExercise ? 'Challenge + Exercise' : 'Challenge'} sx={tag('#E6F4EA', '#1E6B3A')} />}
-                  {e.questions.some((q) => q.questionbankType === 'template') && <Chip size="small" label="Template" sx={tag('#FFF4E5', '#8A4B00')} />}
                   {modeTags.slice(0, 1).map((m) => <Chip key={m.label} size="small" label={m.label} title={m.title} sx={m.problem ? tag('#FDECEA', '#A42A1F') : tag('#F3E5F5', '#6A1B9A')} />)}
                   {e.needsReview && <Chip size="small" label="Check type" title={e.reviewNote ?? undefined} sx={tag('#FFF4E0', '#8A4B00')} />}
                 </Stack>

@@ -116,7 +116,7 @@ export function TemplatePanel({ d, set, readOnly, seed, onSeed, hideSwitch, requ
   return (
     <Box component="section" aria-label="Regular or Template" sx={{ border: `1px solid ${d.mode === 'template' ? X.blueLine : X.line}`, bgcolor: d.mode === 'template' ? '#F7FAFF' : X.soft, borderRadius: '10px', p: '12px 14px', display: 'flex', flexDirection: 'column', gap: 1.25 }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-        <Box sx={{ fontWeight: 600 }}>{hideSwitch ? 'Variables' : 'Question type'}</Box>
+        <Box sx={{ fontWeight: 600 }}>{hideSwitch ? 'Generate template' : 'Question type'}</Box>
         {!hideSwitch && <Box sx={{ width: 260 }}>
           <Segmented label="Regular or Template" value={d.mode} maxWidth={260}
             options={[['regular', 'Regular', readOnly], ['template', 'Template', readOnly || !allowed]]} onChange={switchTo} />

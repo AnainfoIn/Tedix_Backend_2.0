@@ -357,7 +357,7 @@ function OriginalEditor(props: Inner) {
           <> Variables in double braces (e.g. {'{{n}}'}) get new values each time; the phone shows a sample.</>
         )}
       </InfoBox>
-      <TemplatePanel d={d} set={set} readOnly={readOnly} seed={seed} onSeed={() => setSeed((x) => x + 1)} hideSwitch={!!question} />
+      <TemplatePanel d={d} set={set} readOnly={readOnly} seed={seed} onSeed={() => setSeed((x) => x + 1)} hideSwitch />
       {isBlank ? (
         <>
           <FormRow label="Mode">

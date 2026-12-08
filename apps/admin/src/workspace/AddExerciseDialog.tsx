@@ -4,7 +4,7 @@ import { canBeTemplate } from '../../../api/src/generate-question/exercise-mode'
 import { ApiError } from '../api';
 import { categoryTypeOf, DEFAULT_FLAGS, FLAG_LABELS, TYPES, withFlag } from './exerciseModel';
 
-import { Segmented, Shown, X } from './exerciseUi';
+import { Shown, X } from './exerciseUi';
 import { analysePaste, createExercise, ImportItem, ImportMode, ImportPreview, ImportQuestion, PasteAnalysis, previewImport, saveImport } from './types';
 
 /** Types whose pasted plain sums ("2+3=5") are read as a Template with new numbers each time (Part A). Other types get variables in the editor. */
@@ -109,11 +109,12 @@ export function AddExerciseDialog(props: {
     return [body?.message, ...(body?.problems ?? [])].filter(Boolean).join('. ') || (e as Error).message;
   };
 
-  const read = async () => {
+  const read = async (m: ImportMode) => {
+    setModeChoice(m);
     setBusy(true);
     setError(null);
     try {
-      const p = await previewImport({ type: picked, text, mode });
+      const p = await previewImport({ type: picked, text, mode: m });
       setPreview(p);
       setKeep(p.items.map((it) => it.kind === 'template' || !it.problems.length));
     } catch (e) {
@@ -171,12 +172,13 @@ export function AddExerciseDialog(props: {
     }
   };
 
-  const create = async () => {
+  const create = async (m: ImportMode) => {
+    setModeChoice(m);
     setBusy(true);
     setError(null);
     try {
       const { data } = await createExercise({ microLessonId: props.microLessonId, name, isAha, categoryType, isExercise: flags.isExercise, isChallenge: flags.isChallenge });
-      await props.onCreated(data.id, type.legacy[0], mode);
+      await props.onCreated(data.id, type.legacy[0], m);
     } catch (e) {
       const body = e instanceof ApiError ? (e.body as { problems?: string[] } | null) : null;
       setError(body?.problems?.join('. ') ?? (e as Error).message);
@@ -217,19 +219,6 @@ export function AddExerciseDialog(props: {
         </Box>
       </Box>
 
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', p: '14px 24px 0' }}>
-        <Box sx={{ fontSize: 13, fontWeight: 600 }}>Question type</Box>
-        <Box sx={{ width: 240 }}>
-          <Segmented label="Regular or Template" value={mode} maxWidth={240}
-            options={[['regular', 'Regular', busy], ['template', 'Template', busy || !templateOk]]}
-            onChange={(v) => { setModeChoice(v); setPreview(null); setError(null); }} />
-        </Box>
-        <Box component="span" sx={{ fontSize: 12.5, color: X.muted, flex: '1 1 300px' }}>
-          {templateNote ?? (mode === 'template'
-            ? pasting ? 'Plain sums like 2+3=5 become a Template with new numbers each time. Lines that are not plain sums are listed, never guessed.' : 'In the editor, write {{a}}, {{b}}... in the question: each one becomes a variable there, with its min and max.'
-            : 'Shown to students exactly as saved.')}
-        </Box>
-      </Box>
       <Box role="radiogroup" aria-label="Exercise type"
         sx={{ p: '18px 24px', display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))', md: 'repeat(3, minmax(0, 1fr))' }, gap: 1.5 }}>
         {TYPES.map((t) => {
@@ -344,17 +333,36 @@ export function AddExerciseDialog(props: {
         <Box sx={{ flex: 1 }} />
         <Box component="button" type="button" onClick={close} disabled={busy}
           sx={{ height: 38, px: 2, border: 0, bgcolor: 'transparent', color: X.text, fontWeight: 600, fontSize: 14, cursor: 'pointer', borderRadius: '8px' }}>Cancel</Box>
-        <Box component="button" type="button" onClick={!pasting ? create : preview ? saveAll : read}
-          disabled={busy || name.trim().length < 2 || (!!preview && !kept.length)}
-          sx={{ height: 38, px: 2.25, border: 0, borderRadius: '8px', bgcolor: X.blue, color: '#fff', fontWeight: 600, fontSize: 14, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 1, '&:disabled': { opacity: 0.6, cursor: 'default' } }}>
-          {busy && <CircularProgress size={14} sx={{ color: '#fff' }} />}
-          {!pasting ? `Create ${mode === 'template' ? 'Template' : 'Regular'} exercise` : !preview ? (busy ? 'Reading…' : `Read as ${mode === 'template' ? 'Template' : 'Regular'}`)
-            : !kept.length ? 'Nothing selected' : `Create ${kept.length} ${mode === 'template' ? 'Template' : 'Regular'} exercise${kept.length === 1 ? '' : 's'}`}
-        </Box>
+        {preview ? (
+          <>
+            <Box component="button" type="button" onClick={() => setPreview(null)} disabled={busy}
+              sx={{ ...BTN, bgcolor: '#fff', color: X.blue, border: `1px solid ${X.blueLine}` }}>Back</Box>
+            <Box component="button" type="button" onClick={saveAll} disabled={busy || name.trim().length < 2 || !kept.length}
+              sx={{ ...BTN, bgcolor: X.blue, color: '#fff' }}>
+              {busy && <CircularProgress size={14} sx={{ color: '#fff' }} />}
+              {!kept.length ? 'Nothing selected' : `Create ${kept.length} ${mode === 'template' ? 'Template' : 'Regular'} exercise${kept.length === 1 ? '' : 's'}`}
+            </Box>
+          </>
+        ) : (
+          <>
+            <Box component="button" type="button" onClick={() => (pasting ? read('regular') : create('regular'))} disabled={busy || name.trim().length < 2}
+              title="Shown to students exactly as saved"
+              sx={{ ...BTN, bgcolor: '#fff', color: X.blue, border: `1.5px solid ${X.blue}` }}>
+              {busy && modeChoice !== 'template' && <CircularProgress size={14} />}Regular type
+            </Box>
+            <Box component="button" type="button" onClick={() => (pasting ? read('template') : create('template'))} disabled={busy || name.trim().length < 2 || !templateOk}
+              title={templateNote ?? 'Opens the template editor: write {{a}}, {{b}}... and set each variable\'s min and max'}
+              sx={{ ...BTN, bgcolor: '#6A1B9A', color: '#fff' }}>
+              {busy && modeChoice === 'template' && <CircularProgress size={14} sx={{ color: '#fff' }} />}Template type
+            </Box>
+          </>
+        )}
       </Box>
     </Dialog>
   );
 }
+
+const BTN = { height: 38, px: 2.25, border: 0, borderRadius: '8px', fontWeight: 600, fontSize: 14, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 1, '&:disabled': { opacity: 0.6, cursor: 'default' } };
 
 function Badge({ children, tone }: { children: string; tone?: 't' }) {
   return (
