@@ -31,6 +31,47 @@ function answerOf(q: ImportQuestion): string[] {
   }
 }
 
+/** The answers of a question as rows to show (template or example): pairs, rows, options, terms, shapes... */
+type Row = { cells: string[]; sep: string; note?: string };
+function rowsOf(q: { questionType: number; questionBody?: string | null; groups: Array<{ shapeType?: string | null; options: Array<{ option: string; isCorrect: boolean; sequenceNumber: number | null }> }> }): Row[] {
+  const gs = q.groups ?? [];
+  const opts = gs.flatMap((g) => g.options);
+  switch (q.questionType) {
+    case 7: return gs.map((g) => ({ cells: g.options.map((o) => o.option), sep: '↔' }));
+    case 4: return (gs[0]?.options ?? []).map((l, i) => ({ cells: [l.option, gs[1]?.options[i]?.option ?? ''], sep: '→' }));
+    case 12: return gs.map((g) => ({ cells: g.options.map((o) => o.option), sep: '→', note: g.options[1]?.isCorrect ? 'hidden' : undefined }));
+    case 11: return gs.map((g) => ({ cells: g.options.map((o) => (o.isCorrect ? `${o.option} (missing)` : o.option)), sep: ',', note: g.shapeType ?? undefined }));
+    case 10: return [{ cells: opts.map((o) => (o.isCorrect ? `${o.option} (hidden)` : o.option)), sep: ',' }];
+    case 8: return gs.map((g, i) => (i === 0
+      ? { cells: g.options.map((o) => (o.isCorrect ? `${o.option} (mistake)` : o.option)), sep: ' ' }
+      : { cells: g.options.map((o) => (o.isCorrect ? `${o.option} ✓` : o.option)), sep: '|', note: 'why' }));
+    case 3: case 5: return [{ cells: opts.map((o) => (o.sequenceNumber != null ? `${o.option} (blank ${o.sequenceNumber})` : o.option)), sep: '|', note: 'tiles' }];
+    case 9: return [{ cells: opts.map((o) => o.option), sep: '' , note: 'back' }];
+    default: return [{ cells: opts.map((o) => (o.isCorrect ? `${o.option} ✓` : o.option)), sep: '|' }];
+  }
+}
+const raw = (s: string | null | undefined) => String(s ?? '').replace(/<[^>]+>/g, '').trim();
+
+/** Rows of answers: the template's formulas (mono) or an example's values (rendered). */
+function Rows({ rows, rendered }: { rows: Row[]; rendered?: boolean }) {
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: '3px', pl: 1, borderLeft: `2px solid ${rendered ? X.line : '#D9C2EE'}` }}>
+      {rows.map((r, i) => (
+        <Box key={i} sx={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', font: rendered ? undefined : "500 12.5px 'JetBrains Mono', monospace", color: rendered ? X.text : '#6A1B9A' }}>
+          {r.note && <Box component="span" sx={{ fontSize: 11, color: X.muted, font: '11px Inter, sans-serif' }}>{r.note}:</Box>}
+          {r.cells.map((c, k) => (
+            <Box key={k} component="span" sx={{ display: 'contents' }}>
+              {k > 0 && r.sep && <Box component="span" sx={{ color: X.muted }}>{r.sep}</Box>}
+              {rendered ? <Shown value={c.replace(/ \((missing|hidden|mistake|blank \d+)\)$/, '')} size={13} /> : <span>{raw(c)}</span>}
+              {rendered && / \((missing|hidden|mistake|blank \d+)\)$/.test(c) && <Box component="span" sx={{ fontSize: 11, color: X.muted }}>({c.match(/\(([^)]+)\)$/)?.[1]})</Box>}
+            </Box>
+          ))}
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
 /** What each type asks the student, and the answer fields the editor shows for it (design board 2). */
 const ABOUT: Record<number, [string, string]> = {
   1: ['Students tap two cards that belong together.', 'Pairs of cards'],
@@ -67,7 +108,7 @@ export function suggestName(names: string[]): string {
  */
 export function AddExerciseDialog(props: {
   microLessonId: number; microLessonName: string; names: string[];
-  onClose: () => void; onCreated: (id: number, questionType: number, mode: ImportMode, template?: { question: string; variables: DVar[] }) => Promise<void> | void;
+  onClose: () => void; onCreated: (id: number, questionType: number, mode: ImportMode, template?: { question: string; variables: DVar[] }, saved?: boolean) => Promise<void> | void;
 }) {
   const [name, setName] = useState(() => suggestName(props.names));
   // AHA, Challenge and Exercise ticks: Challenge and Exercise ticked by default; AHA clears both.
@@ -135,7 +176,7 @@ export function AddExerciseDialog(props: {
       const r = await saveImport({ microLessonId: props.microLessonId, isAha, categoryType, isExercise: flags.isExercise, isChallenge: flags.isChallenge, items });
       const first = firstMade ?? r.created[0]?.exerciseId ?? null;
       if (!r.failed.length && first != null) {
-        await props.onCreated(first, type.legacy[0], mode);
+        await props.onCreated(first, type.legacy[0], mode, undefined, true);
         return;
       }
       // Keep only what could not be saved, with why; the rest is already in the micro lesson.
@@ -152,7 +193,7 @@ export function AddExerciseDialog(props: {
     }
   };
 
-  const close = () => (firstMade != null ? props.onCreated(firstMade, type.legacy[0], mode) : props.onClose());
+  const close = () => (firstMade != null ? props.onCreated(firstMade, type.legacy[0], mode, undefined, true) : props.onClose());
 
   /** Lines a Template could not read, read again as Regular (by Claude) and added to the list. */
   const readSkippedAsRegular = async () => {
@@ -259,7 +300,7 @@ export function AddExerciseDialog(props: {
           placeholder={PLACEHOLDER[picked] ?? 'One question per line or paragraph, with its answer'}
           onChange={(e) => { setText(e.target.value); setPreview(null); setError(null); }}
           style={{ border: '1px solid #C5CAD3', borderRadius: 8, padding: '8px 12px', font: '400 14px Inter, sans-serif', color: X.text, resize: 'vertical' }} />
-        {analysis?.overall && (
+        {analysis?.overall && !preview && (
           <Box aria-label="Suggestions" sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', fontSize: 13 }}>
             <Box component="span" sx={{ color: X.muted }}>Looks like:</Box>
             {suggestionsOf(analysis).map((sg) => {
@@ -296,24 +337,38 @@ export function AddExerciseDialog(props: {
                   </Box>
                 ) : (
                   <Box sx={{ minWidth: 0, fontSize: 13, display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <Shown value={it.question.question} size={14} />
-                    {it.question.questionBody && <Shown value={it.question.questionBody} size={14} />}
-                    <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', color: '#1E7D4F' }}>
-                      Answer: {answerOf(it.question).map((a, k) => <Shown key={k} value={a} size={13} />)}
-                    </Box>
-                    {it.variables && (
-                      <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', font: "500 12.5px 'JetBrains Mono', monospace", color: '#6A1B9A' }}>
-                        Variables: {it.variables.map((v) => <span key={v.name}>{`{{${v.name}}}`} {v.min}–{v.max}</span>)}
-                      </Box>
+                    {it.variables ? (
+                      <>
+                        <Box sx={{ fontWeight: 600, color: '#6A1B9A' }}>Template</Box>
+                        <Box sx={{ font: "500 13px 'JetBrains Mono', monospace" }}>{raw(it.question.question)}</Box>
+                        {it.question.questionBody && <Box sx={{ font: "500 13px 'JetBrains Mono', monospace" }}>{raw(it.question.questionBody)}</Box>}
+                        <Rows rows={rowsOf(it.question)} />
+                        <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', font: "500 12.5px 'JetBrains Mono', monospace", color: '#6A1B9A' }}>
+                          Variables: {it.variables.map((v) => <span key={v.name}>{`{{${v.name}}}`} {v.formula ? `= ${v.formula}` : `${v.min}–${v.max}`}</span>)}
+                        </Box>
+                        {(() => {
+                          try {
+                            const ss = samplesOf(it.question as never, it.variables.map((v) => ({ ...v, formula: v.formula ?? null })) as never, 2, i + 1);
+                            return ss.map((s, k) => (
+                              <Box key={k} sx={{ display: 'flex', flexDirection: 'column', gap: '3px', mt: 0.5 }}>
+                                <Box sx={{ color: X.muted, display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>Example {k + 1}: <Shown value={s.question} size={13} />{s.questionBody && <Shown value={s.questionBody} size={13} />}</Box>
+                                <Rows rows={rowsOf(s)} rendered />
+                              </Box>
+                            ));
+                          } catch {
+                            return null;
+                          }
+                        })()}
+                      </>
+                    ) : (
+                      <>
+                        <Shown value={it.question.question} size={14} />
+                        {it.question.questionBody && <Shown value={it.question.questionBody} size={14} />}
+                        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', color: '#1E7D4F' }}>
+                          Answer: {answerOf(it.question).map((a, k) => <Shown key={k} value={a} size={13} />)}
+                        </Box>
+                      </>
                     )}
-                    {it.variables && (() => {
-                      try {
-                        const [s] = samplesOf(it.question as never, it.variables.map((v) => ({ ...v, formula: v.formula ?? null })) as never, 1, i + 1);
-                        return s && <Box sx={{ color: X.muted, display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>Example: <Shown value={s.questionBody ?? s.question} size={13} /> → <Shown value={s.answer} size={13} /></Box>;
-                      } catch {
-                        return null;
-                      }
-                    })()}
                     {!!it.problems.length && <Box sx={{ color: '#B3261E', fontSize: 12 }}>To fix before it can be saved: {it.problems.join('; ')}</Box>}
                     {!!it.warnings?.length && <Box sx={{ color: X.warnText, fontSize: 12 }}>Check: {it.warnings.join('; ')}</Box>}
                   </Box>
