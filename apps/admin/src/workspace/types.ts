@@ -34,8 +34,10 @@ export interface OptionRow {
 export interface Question {
   id: number;
   questionType: number;
-  /** "template" = the question has variables, so it "Needs fixed values" before students see it. */
+  /** "template": new values from its variables every time it is served; "regular" (or null): served exactly as saved. */
   questionbankType?: string | null;
+  /** Template variables (kept on a Regular question too, so switching back restores them). */
+  variables?: Array<{ name: string; type: string | null; min: number | null; max: number | null; formula: string | null }>;
   question: string | null;
   questionBody: string | null;
   hint: string | null;
@@ -195,12 +197,27 @@ export interface ImportSample { question: string; questionBody: string | null; a
 export type ImportItem =
   | { kind: 'exercise'; question: ImportQuestion; problems: string[] }
   | { kind: 'template'; partAType: string; type: string; pattern: string; examples: string[]; variables: string[]; questions: ImportSample[] };
-export interface ImportPreview { source: 'template' | 'claude'; items: ImportItem[]; skipped: Array<{ text: string; reason: string }> }
+export type ImportMode = 'regular' | 'template';
+export interface PasteSuggestion { type: number; mode: ImportMode; reason: string }
+export interface PasteAnalysis {
+  lines: Array<{ line: number; text: string; kind: string; suggestions: PasteSuggestion[] }>;
+  overall: { type: number; mode: ImportMode; lines: number } | null;
+}
+export interface ImportPreview {
+  source: 'template' | 'claude';
+  items: ImportItem[];
+  skipped: Array<{ text: string; reason: string; line?: number }>;
+  analysis?: PasteAnalysis | null;
+}
 
-export const previewImport = (body: { type: number; text: string; generate: boolean }) =>
+export const previewImport = (body: { type: number; text: string; mode: ImportMode }) =>
   apiFetch<{ data: ImportPreview }>('/workspace/question-templates/import/preview', { method: 'POST', body: JSON.stringify(body) }).then((r) => r.data);
 
 export const saveImport = (body: { microLessonId: number; isAha: boolean; categoryType?: number; items: Array<ImportItem & { name: string }> }) =>
   apiFetch<{ data: { created: Array<{ exerciseId: number; name: string; kind: string }>; failed: Array<{ index: number; name: string; problems: string[] }> } }>(
     '/workspace/question-templates/import', { method: 'POST', body: JSON.stringify(body) },
   ).then((r) => r.data);
+
+/** Type and Regular / Template suggestions for pasted text (nothing is read by Claude). */
+export const analysePaste = (text: string) =>
+  apiFetch<{ data: PasteAnalysis }>('/workspace/question-templates/import/analyse', { method: 'POST', body: JSON.stringify({ text }) }).then((r) => r.data);

@@ -17,6 +17,8 @@ const CHECKS: Record<string, string> = {
   appAuthTokens: `SELECT to_regclass('app_auth_tokens') IS NOT NULL AS ok`,
   // 007: content_versions + lesson_session_items (app lesson flow: frozen content, backend grading)
   lessonFlow: `SELECT to_regclass('lesson_session_items') IS NOT NULL AS ok`,
+  // 008: puzzle_mix_session_items (+ puzzle_mix_sessions.flow_version...): Puzzle Mix with frozen questions; needs 007
+  puzzleMix: `SELECT to_regclass('puzzle_mix_session_items') IS NOT NULL AND to_regclass('content_versions') IS NOT NULL AS ok`,
 };
 
 export type DbChange = keyof typeof CHECKS;

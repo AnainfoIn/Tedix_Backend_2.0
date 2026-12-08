@@ -9,6 +9,7 @@ import {
 } from './exerciseModel';
 import { ChipTone, ContentField, FormRow, LangCode, Segmented, Shown, StatusChip, X } from './exerciseUi';
 import { shortCode } from './MicroLessonWorkspace';
+import { modeCheckOf, previewOf, TemplatePanel } from './TemplatePanel';
 import {
   deleteExercise, indexTranslations, ItemType, Language, QUESTION_FIELDS, saveExercise, saveTranslation, Status, statusOf, summarize,
   translateLesson, Workspace,
@@ -19,6 +20,8 @@ type Props = {
   onSaved: () => Promise<void> | void; onClose: () => void; onLanguage: (id: number) => void;
   /** Type picked in "Add exercise" for an exercise that has no question yet. */
   initialType?: number;
+  /** Regular or Template picked in "Add exercise". */
+  initialMode?: 'regular' | 'template';
 };
 
 /**
@@ -234,8 +237,10 @@ function OriginalEditor(props: Inner) {
   const initialType = question ? undefined : props.initialType;
   const base = useMemo(() => {
     const draft = draftOf(exercise, question);
-    return initialType == null ? draft : { ...draft, questionType: initialType, groups: starter(initialType) };
-  }, [exercise, question, initialType]);
+    return initialType == null ? draft : { ...draft, questionType: initialType, groups: starter(initialType), mode: props.initialMode === 'template' && initialType !== 13 ? ('template' as const) : ('regular' as const) };
+  }, [exercise, question, initialType, props.initialMode]);
+  // Seed of the Template samples and of the phone preview ("New samples" changes it).
+  const [seed, setSeed] = useState(1);
   const [d, setD] = useState<Draft>(base);
   const [picked, setPicked] = useState<number | null>(question ? question.questionType : initialType ?? null);
   const [busy, setBusy] = useState<null | 'save' | 'delete'>(null);
@@ -244,7 +249,8 @@ function OriginalEditor(props: Inner) {
   useEffect(() => setD(base), [base]);
   const readOnly = !canEdit;
   const dirty = !sameDraft(d, base);
-  const problems = picked == null ? [] : problemsOf(d);
+  const modeCheck = useMemo(() => modeCheckOf(d), [d]);
+  const problems = picked == null ? [] : [...problemsOf(d), ...modeCheck.problems];
   const t = picked == null ? null : typeOf(d.questionType);
   const origName = original?.name ?? 'the original language';
   const origCode = original ? shortCode(original) : '';
@@ -316,6 +322,7 @@ function OriginalEditor(props: Inner) {
     <>
       <ContentHeading chip={`Original · ${origName}`} original
         intro="Copy and paste into each field on its own. Use LaTeX to turn maths in pasted text into LaTeX in that field. The phone on the right updates as you type." />
+      <TemplatePanel d={d} set={set} readOnly={readOnly} seed={seed} onSeed={() => setSeed((x) => x + 1)} />
       {isBlank ? (
         <>
           <FormRow label="Mode">
@@ -366,7 +373,8 @@ function OriginalEditor(props: Inner) {
     </>
   );
 
-  const content: PhoneContent = { ...d, fallback: {} };
+  // A Template is previewed with a sample (new values), a Regular exercise exactly as it will be saved.
+  const content: PhoneContent = { ...previewOf(d, seed), fallback: {} };
   const missingGap = isBlank && blankCount(d.questionBody) > 0 && Array.from({ length: blankCount(d.questionBody) }, (_, k) => k + 1).some((b) => !(d.groups[0]?.options ?? []).some((o) => o.sequenceNumber === b));
 
   return props.shell(header, (

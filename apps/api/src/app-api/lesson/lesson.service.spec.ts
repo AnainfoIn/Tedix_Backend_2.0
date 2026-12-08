@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { XpService } from '../xp/xp.service';
 import { ContentVersionsService } from './content-versions.service';
 import { ContentGroup, ExerciseContent } from './exercise-content';
-import { LessonSessionsService } from './lesson-sessions.service';
+import { LessonService } from './lesson.service';
 import { OptionKeys } from './option-keys';
 
 /**
@@ -106,7 +106,7 @@ class FakeDb {
 const setup = (content: ExerciseContent) => {
   const db = new FakeDb(content);
   const storage = { urlsForBlobs: async () => new Map() };
-  const service = new LessonSessionsService(db as any, new ContentVersionsService(), new XpService(), storage as any, { app: { jwtSecret: SECRET } } as any);
+  const service = new LessonService(db as any, new ContentVersionsService(), new XpService(), storage as any, { app: { jwtSecret: SECRET } } as any);
   const keys = new OptionKeys(content, SECRET, SEED);
   const key = (text: string) => keys.pub(content.groups.flatMap((g) => g.options).find((o) => o.text === text)!.key);
   let n = 0;

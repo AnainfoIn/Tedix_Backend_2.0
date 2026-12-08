@@ -16,16 +16,18 @@ import { SignupService } from './signup/signup.service';
 import { AccessTokenService } from './tokens/access-token.service';
 import { AuthTokensService } from './tokens/auth-tokens.service';
 import { SignupTokenService } from './tokens/signup-token.service';
-import { ContentVersionsService } from './lesson-flow/content-versions.service';
-import { ExercisesController } from './lesson-flow/exercises.controller';
-import { LessonSessionsController } from './lesson-flow/lesson-sessions.controller';
-import { LessonSessionsService } from './lesson-flow/lesson-sessions.service';
-import { XpController } from './lesson-flow/xp.controller';
+import { ContentVersionsService } from './lesson/content-versions.service';
+import { LessonController } from './lesson/lesson.controller';
+import { LessonService } from './lesson/lesson.service';
 import { XpService } from './xp/xp.service';
 import { CurriculumController } from './curriculum/curriculum.controller';
 import { CurriculumService } from './curriculum/curriculum.service';
 import { ProfileController } from './profile/profile.controller';
 import { ProfileService } from './profile/profile.service';
+import { PuzzleMixController } from './puzzle-mix/puzzle-mix.controller';
+import { PuzzleMixService } from './puzzle-mix/puzzle-mix.service';
+import { PracticeController } from './practice/practice.controller';
+import { PracticeService } from './practice/practice.service';
 
 /**
  * The app API (/api/v1): what the Tedix app calls. Separate from the admin API (/admin/api):
@@ -34,7 +36,7 @@ import { ProfileService } from './profile/profile.service';
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonSessionsController, ExercisesController, XpController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -50,9 +52,11 @@ import { ProfileService } from './profile/profile.service';
     RateLimiterService,
     AppAuthGuard,
     ContentVersionsService,
-    LessonSessionsService,
+    LessonService,
     XpService,
     ProfileService,
+    PracticeService,
+    PuzzleMixService,
     CurriculumService,
   ],
 })

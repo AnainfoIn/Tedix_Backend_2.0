@@ -9,7 +9,7 @@ import { ProfileService } from './profile.service';
 
 /**
  * After sign-in: the student's profile and current unit. The unit opens the curriculum (App - Curriculum)
- * at the right place; lessons start from there (App - Lesson Sessions).
+ * at the right place; lessons start from there (App - Lesson).
  */
 @AppApiController('me', APP_TAGS.profile)
 @AppAuth()

@@ -1,11 +1,12 @@
 import { Box, CircularProgress, Dialog, Typography } from '@mui/material';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { canBeTemplate } from '../../../api/src/generate-question/exercise-mode';
 import { ApiError } from '../api';
 import { categoryTypeOf, DEFAULT_FLAGS, FLAG_LABELS, flagLock, TYPES, withFlag } from './exerciseModel';
-import { Shown, X } from './exerciseUi';
-import { createExercise, ImportItem, ImportPreview, ImportQuestion, previewImport, saveImport } from './types';
+import { Segmented, Shown, X } from './exerciseUi';
+import { analysePaste, createExercise, ImportItem, ImportMode, ImportPreview, ImportQuestion, PasteAnalysis, previewImport, saveImport } from './types';
 
-/** Types whose plain sums ("2+3=5") the generateQuestion module turns into a template with new numbers each time. */
+/** Types whose pasted plain sums ("2+3=5") are read as a Template with new numbers each time (Part A). Other types get variables in the editor. */
 const TEMPLATE_TYPES = [2, 7, 10];
 
 const PLACEHOLDER: Record<number, string> = {
@@ -65,7 +66,7 @@ export function suggestName(names: string[]): string {
  */
 export function AddExerciseDialog(props: {
   microLessonId: number; microLessonName: string; names: string[];
-  onClose: () => void; onCreated: (id: number, questionType: number) => Promise<void> | void;
+  onClose: () => void; onCreated: (id: number, questionType: number, mode: ImportMode) => Promise<void> | void;
 }) {
   const [name, setName] = useState(() => suggestName(props.names));
   // AHA, Challenge and Exercise ticks: Challenge and Exercise ticked by default; AHA clears both.
@@ -78,11 +79,27 @@ export function AddExerciseDialog(props: {
   const type = TYPES.find((t) => t.n === picked)!;
   // Paste questions with their answers: read into exercises of the picked type, reviewed before saving.
   const [text, setText] = useState('');
-  const [makeTemplates, setMakeTemplates] = useState(true);
+  // Regular or Template. Not chosen yet: Template for pasted sums of the types read from examples, else Regular.
+  const [modeChoice, setModeChoice] = useState<ImportMode | null>(null);
+  const [analysis, setAnalysis] = useState<PasteAnalysis | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [keep, setKeep] = useState<boolean[]>([]);
   const [firstMade, setFirstMade] = useState<number | null>(null);
   const pasting = !!text.trim();
+  const templateOk = canBeTemplate(type.legacy[0] ?? 0) && (!pasting || TEMPLATE_TYPES.includes(picked));
+  const mode: ImportMode = !templateOk ? 'regular' : modeChoice ?? (pasting ? 'template' : 'regular');
+  const templateNote = !canBeTemplate(type.legacy[0] ?? 0)
+    ? `${type.name} can only be Regular.`
+    : pasting && !TEMPLATE_TYPES.includes(picked)
+      ? `Pasted ${type.name} questions are read as Regular. To make one a Template, add its variables in the editor.`
+      : null;
+
+  // Suggestions for what was pasted (type, Regular or Template), read by the API without Claude.
+  useEffect(() => {
+    if (!pasting) { setAnalysis(null); return; }
+    const t = setTimeout(() => { analysePaste(text).then(setAnalysis, () => setAnalysis(null)); }, 400);
+    return () => clearTimeout(t);
+  }, [text, pasting]);
   const kept = preview ? preview.items.filter((_, i) => keep[i]) : [];
 
   const failText = (e: unknown) => {
@@ -94,7 +111,7 @@ export function AddExerciseDialog(props: {
     setBusy(true);
     setError(null);
     try {
-      const p = await previewImport({ type: picked, text, generate: makeTemplates });
+      const p = await previewImport({ type: picked, text, mode });
       setPreview(p);
       setKeep(p.items.map((it) => it.kind === 'template' || !it.problems.length));
     } catch (e) {
@@ -117,7 +134,7 @@ export function AddExerciseDialog(props: {
       const r = await saveImport({ microLessonId: props.microLessonId, isAha, categoryType, items });
       const first = firstMade ?? r.created[0]?.exerciseId ?? null;
       if (!r.failed.length && first != null) {
-        await props.onCreated(first, type.legacy[0]);
+        await props.onCreated(first, type.legacy[0], mode);
         return;
       }
       // Keep only what could not be saved, with why; the rest is already in the micro lesson.
@@ -134,14 +151,30 @@ export function AddExerciseDialog(props: {
     }
   };
 
-  const close = () => (firstMade != null ? props.onCreated(firstMade, type.legacy[0]) : props.onClose());
+  const close = () => (firstMade != null ? props.onCreated(firstMade, type.legacy[0], mode) : props.onClose());
+
+  /** Lines a Template could not read, read again as Regular (by Claude) and added to the list. */
+  const readSkippedAsRegular = async () => {
+    if (!preview) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const p = await previewImport({ type: picked, text: preview.skipped.map((x) => x.text).join('\n'), mode: 'regular' });
+      setPreview({ ...preview, items: [...preview.items, ...p.items], skipped: p.skipped });
+      setKeep([...keep, ...p.items.map((it) => it.kind === 'template' || !it.problems.length)]);
+    } catch (e) {
+      setError(failText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const create = async () => {
     setBusy(true);
     setError(null);
     try {
       const { data } = await createExercise({ microLessonId: props.microLessonId, name, isAha, categoryType });
-      await props.onCreated(data.id, type.legacy[0]);
+      await props.onCreated(data.id, type.legacy[0], mode);
     } catch (e) {
       const body = e instanceof ApiError ? (e.body as { problems?: string[] } | null) : null;
       setError(body?.problems?.join('. ') ?? (e as Error).message);
@@ -192,9 +225,9 @@ export function AddExerciseDialog(props: {
           return (
             <Box key={t.n} component="button" type="button" role="radio" aria-checked={on} disabled={off}
               title={off ? 'Not available yet: the student app does not support this type' : undefined}
-              onClick={() => { setPicked(t.n); setPreview(null); }}
+              onClick={() => { setPicked(t.n); setPreview(null); setError(null); }}
               sx={{
-                display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 1, textAlign: 'left', p: '14px 16px', borderRadius: '10px', minHeight: 124,
+                display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 1, textAlign: 'left', p: '14px 16px', borderRadius: '10px', minHeight: 140,
                 font: 'inherit', color: X.text, cursor: 'pointer',
                 ...(on ? { border: `2px solid ${X.blue}`, bgcolor: '#F5F9FF' } : { border: `1px solid ${X.line}`, bgcolor: '#fff', m: '1px' }),
                 '&:hover:not(:disabled)': { borderColor: X.blue },
@@ -206,12 +239,31 @@ export function AddExerciseDialog(props: {
               </Box>
               <Box component="span" sx={{ fontSize: 13, color: X.muted, lineHeight: 1.45 }}>{desc}</Box>
               <Box component="span" sx={{ fontSize: 12, color: '#174AA6' }}>{off ? 'Not available yet in the student app' : `Answers: ${fields}`}</Box>
+              {!off && (
+                <Box component="span" sx={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  <Badge>Regular</Badge>
+                  {canBeTemplate(t.legacy[0]) && <Badge tone="t">{TEMPLATE_TYPES.includes(t.n) ? 'Template · from paste' : 'Template · in editor'}</Badge>}
+                </Box>
+              )}
             </Box>
           );
         })}
       </Box>
 
       <Box sx={{ p: '0 24px 18px', display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', pb: 0.5 }}>
+          <Box sx={{ fontSize: 13, fontWeight: 600 }}>Values</Box>
+          <Box sx={{ width: 240 }}>
+            <Segmented label="Regular or Template" value={mode} maxWidth={240}
+              options={[['regular', 'Regular', busy], ['template', 'Template', busy || !templateOk]]}
+              onChange={(v) => { setModeChoice(v); setPreview(null); setError(null); }} />
+          </Box>
+          <Box component="span" sx={{ fontSize: 12.5, color: X.muted, flex: '1 1 300px' }}>
+            {templateNote ?? (mode === 'template'
+              ? pasting ? 'Plain sums like 2+3=5 become a Template with new numbers each time. Lines that are not plain sums are listed, never guessed.' : 'The editor opens with variables: write {{a}} where a value goes.'
+              : 'Shown to students exactly as saved.')}
+          </Box>
+        </Box>
         <Box component="label" htmlFor="paste-questions" sx={{ fontSize: 13, fontWeight: 600 }}>
           Paste questions with their answers <Box component="span" sx={{ fontWeight: 400, color: X.muted }}>(optional: one exercise is made for each question, as {type.name})</Box>
         </Box>
@@ -219,16 +271,28 @@ export function AddExerciseDialog(props: {
           placeholder={PLACEHOLDER[picked] ?? 'One question per line or paragraph, with its answer'}
           onChange={(e) => { setText(e.target.value); setPreview(null); setError(null); }}
           style={{ border: '1px solid #C5CAD3', borderRadius: 8, padding: '8px 12px', font: '400 14px Inter, sans-serif', color: X.text, resize: 'vertical' }} />
-        {pasting && TEMPLATE_TYPES.includes(picked) && (
-          <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 1, fontSize: 13, color: X.muted }}>
-            <input type="checkbox" checked={makeTemplates} disabled={busy} onChange={(e) => { setMakeTemplates(e.target.checked); setPreview(null); }} style={{ accentColor: X.blue }} />
-            Turn plain sums like 2+3=5 into a template that gives new numbers each time
+        {analysis?.overall && (
+          <Box aria-label="Suggestions" sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', fontSize: 13 }}>
+            <Box component="span" sx={{ color: X.muted }}>Looks like:</Box>
+            {suggestionsOf(analysis).map((sg) => {
+              const ty = TYPES.find((x) => x.n === sg.type);
+              const on = sg.type === picked && sg.mode === mode;
+              return (
+                <Box key={`${sg.type}:${sg.mode}`} component="button" type="button" disabled={busy || on} title={sg.reason}
+                  onClick={() => { setPicked(sg.type); setModeChoice(sg.mode); setPreview(null); setError(null); }}
+                  sx={{ border: `1px solid ${on ? X.blue : X.blueLine}`, bgcolor: on ? X.blueSoft : '#fff', color: X.blueDark, borderRadius: 999, px: 1.25, height: 26, fontSize: 12.5, cursor: on ? 'default' : 'pointer', fontWeight: 600 }}>
+                  {ty?.name ?? `Type ${sg.type}`} · {sg.mode === 'template' ? 'Template' : 'Regular'} <Box component="span" sx={{ fontWeight: 400 }}>({sg.lines} line{sg.lines === 1 ? '' : 's'})</Box>
+                </Box>
+              );
+            })}
           </Box>
         )}
         {preview && (
           <Box role="list" aria-label="Questions read" sx={{ display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 340, overflow: 'auto', border: `1px solid ${X.line}`, borderRadius: '10px', p: 1.25 }}>
             <Box sx={{ fontSize: 12, color: X.muted }}>
-              {preview.source === 'template' ? 'Read as templates: each one gives new numbers every time it is opened.' : 'Read by Claude. Check each one; you can edit them in the editor after saving.'}
+              {mode === 'template'
+                ? `Read as Template: each gives new numbers every time a student gets it. ${preview.skipped.length ? `${preview.skipped.length} line${preview.skipped.length === 1 ? '' : 's'} could not be read as a Template (below).` : ''}`
+                : 'Read as Regular by Claude: shown to students exactly as saved. Check each one; you can edit them in the editor after saving.'}
             </Box>
             {preview.items.map((it: ImportItem, i) => (
               <Box role="listitem" key={i} component="label" sx={{ display: 'grid', gridTemplateColumns: '22px minmax(0,1fr)', gap: 1, alignItems: 'start', p: 1, borderRadius: '8px', bgcolor: keep[i] ? '#F5F9FF' : '#fff', border: `1px solid ${X.line}` }}>
@@ -238,7 +302,7 @@ export function AddExerciseDialog(props: {
                   <Box sx={{ minWidth: 0, fontSize: 13 }}>
                     <Box sx={{ fontWeight: 600 }}>Template: {it.pattern}</Box>
                     <Box sx={{ color: X.muted }}>{it.variables.join('; ')}</Box>
-                    {it.questions.map((q, k) => <Box key={k} sx={{ color: X.muted }}>Example: {q.questionBody ?? q.question} → {q.answer}</Box>)}
+                    {it.questions.map((q, k) => <Box key={k} sx={{ color: X.muted, display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>Example: <Shown value={q.questionBody ?? q.question} size={13} /> → <Shown value={q.answer} size={13} /></Box>)}
                   </Box>
                 ) : (
                   <Box sx={{ minWidth: 0, fontSize: 13, display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -253,8 +317,22 @@ export function AddExerciseDialog(props: {
               </Box>
             ))}
             {preview.skipped.map((sk, i) => (
-              <Box key={`s${i}`} sx={{ fontSize: 12, color: X.muted }}>Not used: “{sk.text}” ({sk.reason})</Box>
+              <Box key={`s${i}`} sx={{ fontSize: 12.5, color: X.warnText, bgcolor: X.warnBg, border: `1px solid ${X.warnLine}`, borderRadius: '8px', p: '6px 10px' }}>
+                {sk.line ? `Line ${sk.line}: ` : ''}“{sk.text}” was not used: {sk.reason}
+              </Box>
             ))}
+            {mode === 'template' && preview.skipped.length > 0 && (
+              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                <Box component="button" type="button" disabled={busy} onClick={readSkippedAsRegular}
+                  sx={{ height: 30, px: 1.25, border: `1px solid ${X.blueLine}`, borderRadius: '7px', bgcolor: '#fff', color: X.blue, fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>
+                  Make {preview.skipped.length === 1 ? 'it' : 'them'} Regular
+                </Box>
+                <Box component="button" type="button" disabled={busy} onClick={() => { setText(preview.skipped.map((x) => x.text).join('\n')); setPreview(null); }}
+                  sx={{ height: 30, px: 1.25, border: 0, borderRadius: '7px', bgcolor: 'transparent', color: X.text, fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>
+                  Edit and read again
+                </Box>
+              </Box>
+            )}
           </Box>
         )}
       </Box>
@@ -269,9 +347,30 @@ export function AddExerciseDialog(props: {
           disabled={busy || name.trim().length < 2 || (!!preview && !kept.length)}
           sx={{ height: 38, px: 2.25, border: 0, borderRadius: '8px', bgcolor: X.blue, color: '#fff', fontWeight: 600, fontSize: 14, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 1, '&:disabled': { opacity: 0.6, cursor: 'default' } }}>
           {busy && <CircularProgress size={14} sx={{ color: '#fff' }} />}
-          {!pasting ? 'Create and open editor' : !preview ? (busy ? 'Reading…' : 'Read questions') : `Create ${kept.length} exercise${kept.length === 1 ? '' : 's'}`}
+          {!pasting ? `Create ${mode === 'template' ? 'Template' : 'Regular'} exercise` : !preview ? (busy ? 'Reading…' : `Read as ${mode === 'template' ? 'Template' : 'Regular'}`)
+            : !kept.length ? 'Nothing selected' : `Create ${kept.length} ${mode === 'template' ? 'Template' : 'Regular'} exercise${kept.length === 1 ? '' : 's'}`}
         </Box>
       </Box>
     </Dialog>
   );
+}
+
+function Badge({ children, tone }: { children: string; tone?: 't' }) {
+  return (
+    <Box component="span" sx={{ fontSize: 11, fontWeight: 600, px: '7px', py: '1px', borderRadius: 999, ...(tone ? { bgcolor: '#F3E5F5', color: '#6A1B9A' } : { bgcolor: '#F0F2F5', color: '#424242' }) }}>{children}</Box>
+  );
+}
+
+/** The distinct first suggestions of the pasted lines, most lines first (at most 3). */
+function suggestionsOf(a: PasteAnalysis): Array<{ type: number; mode: ImportMode; reason: string; lines: number }> {
+  const by = new Map<string, { type: number; mode: ImportMode; reason: string; lines: number }>();
+  for (const l of a.lines) {
+    const s = l.suggestions[0];
+    if (!s) continue;
+    const k = `${s.type}:${s.mode}`;
+    const cur = by.get(k) ?? { ...s, lines: 0 };
+    cur.lines += 1;
+    by.set(k, cur);
+  }
+  return [...by.values()].sort((x, y) => y.lines - x.lines).slice(0, 3);
 }
