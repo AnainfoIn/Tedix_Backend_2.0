@@ -2,6 +2,8 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
 import { sanitizeHtml } from '../records/sanitize';
+import { checkExercise, ExerciseMode } from '../../generate-question/exercise-mode';
+import { TemplateVariable } from '../../generate-question/template';
 
 type Row = Record<string, any>;
 
@@ -40,6 +42,15 @@ export interface ExerciseInput {
     solution: string;
     groups: GroupInput[];
   };
+  /**
+   * Regular or Template (questionbank_type). Null when not sent: the type and the variables stay as
+   * they are and nothing about them is checked (callers that predate the switch).
+   */
+  mode: ExerciseMode | null;
+  /** Template variables to save (replace the question's rows). Null: the rows stay as they are. */
+  variables: TemplateVariable[] | null;
+  /** Regular only: also delete the variable rows (kept by default so switching back restores them). */
+  deleteVariables: boolean;
 }
 
 /** category_type values (Rails enum `exercise challenge both`). */
@@ -97,8 +108,61 @@ export class ExerciseEditorService {
         if (o.sequenceNumber !== null && !Number.isInteger(o.sequenceNumber)) problems.push(`Order of answer ${j + 1} must be a whole number`);
       });
     });
+    let mode: ExerciseMode | null = null;
+    if (body?.questionbankType != null) {
+      if (body.questionbankType === 'regular' || body.questionbankType === 'template') mode = body.questionbankType;
+      else problems.push('Choose Regular or Template');
+    }
+    const variables = Array.isArray(body?.variables) ? body.variables.map((v: Row, i: number) => ExerciseEditorService.variable(v, i, problems)) : null;
     if (problems.length) throw new BadRequestException({ message: problems.join('. '), problems });
-    return { name, isAha: !!body?.isAha, categoryType: body?.isAha ? 0 : categoryType, question: { id: idOf(q.id), questionType, question, questionBody: text(q.questionBody) || null, hint, solution, groups } };
+    return {
+      name,
+      isAha: !!body?.isAha,
+      categoryType: body?.isAha ? 0 : categoryType,
+      question: { id: idOf(q.id), questionType, question, questionBody: text(q.questionBody) || null, hint, solution, groups },
+      mode,
+      variables,
+      deleteVariables: !!body?.deleteVariables,
+    };
+  }
+
+  /** One variable row from the body: names and formulas as typed (trimmed), numbers or null. */
+  private static variable(v: Row, i: number, problems: string[]): TemplateVariable {
+    const name = typeof v?.name === 'string' ? v.name.trim() : '';
+    if (!name) problems.push(`Variable ${i + 1} has no name`);
+    const number = (x: unknown, what: string) => {
+      if (x == null || x === '') return null;
+      const n = Number(x);
+      if (!Number.isFinite(n)) problems.push(`Variable ${name || i + 1}: ${what} must be a number`);
+      return Number.isFinite(n) ? n : null;
+    };
+    const formula = typeof v?.formula === 'string' && v.formula.trim() ? v.formula.trim() : null;
+    return { name, type: v?.type === 'float' ? 'float' : 'integer', min: number(v?.min, 'min'), max: number(v?.max, 'max'), formula };
+  }
+
+  /** The question's variable rows. */
+  private async variablesOf(db: Pick<PrismaService, '$queryRawUnsafe'>, questionId: number | null | undefined): Promise<TemplateVariable[]> {
+    if (questionId == null) return [];
+    const rows = await db.$queryRawUnsafe<Row[]>('SELECT name, value_type, min_val, max_val, formula FROM bx_block_assessmenttest_variables WHERE questionbank_id = $1 ORDER BY id', questionId);
+    return rows.map((r) => ({
+      name: String(r.name).trim(),
+      type: r.value_type === 'float' ? 'float' : 'integer',
+      min: r.min_val == null ? null : Number(r.min_val),
+      max: r.max_val == null ? null : Number(r.max_val),
+      formula: r.formula?.trim() ? String(r.formula).trim() : null,
+    }));
+  }
+
+  /** Replaces the question's variable rows (the rows Rails' "Variables" form and the template generator write). */
+  private async writeVariables(tx: Pick<PrismaService, '$executeRawUnsafe'>, questionId: number, variables: TemplateVariable[]) {
+    await tx.$executeRawUnsafe('DELETE FROM bx_block_assessmenttest_variables WHERE questionbank_id = $1', questionId);
+    for (const v of variables) {
+      await tx.$executeRawUnsafe(
+        `INSERT INTO bx_block_assessmenttest_variables (questionbank_id, name, value_type, min_val, max_val, formula, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, now(), now())`,
+        questionId, v.name, v.type ?? 'integer', v.min ?? null, v.max ?? null, v.formula ?? null,
+      );
+    }
   }
 
   async save(exerciseId: number, body: Record<string, any>) {
@@ -114,6 +178,15 @@ export class ExerciseEditorService {
     if (taken.length) throw new BadRequestException({ message: 'Name has already been taken for this micro lesson', problems: ['Name has already been taken for this micro lesson'] });
 
     const q = input.question;
+    // Regular / Template: the same checks as the editor shows (exercise-mode.ts), before anything is written.
+    if (input.mode) {
+      const kept = await this.variablesOf(this.prisma, q.id);
+      const variables = input.mode === 'template' ? (input.variables ?? kept) : input.deleteVariables ? [] : (input.variables ?? kept);
+      const texts = { ...q, groups: q.groups.map((g) => ({ shapeType: g.shapeType ?? null, options: g.options })) };
+      // Regular: a {{name}} of a kept variable is still a placeholder, even after deleting the rows.
+      const check = checkExercise(texts, input.mode, input.mode === 'regular' ? [...kept, ...(input.variables ?? [])] : variables);
+      if (check.problems.length) throw new BadRequestException({ message: check.problems.join(' '), problems: check.problems });
+    }
     const ordered = await hasDbChange(this.prisma, 'exerciseOrder');
     await this.prisma.$transaction(async (tx) => {
       // Saving in the editor is the check the "Check type" tag asks for.
@@ -126,19 +199,22 @@ export class ExerciseEditorService {
       let questionId = q.id;
       if (questionId != null) {
         const n = await tx.$executeRawUnsafe(
-          `UPDATE bx_block_assessmenttest_questionbanks SET question_type = $1, question = $2, question_body = $3, hint = $4, solution = $5, updated_at = now()
+          `UPDATE bx_block_assessmenttest_questionbanks SET question_type = $1, question = $2, question_body = $3, hint = $4, solution = $5,
+             questionbank_type = COALESCE($8, questionbank_type), updated_at = now()
            WHERE id = $6 AND assessment_id = $7`,
-          q.questionType, q.question, q.questionBody, q.hint, q.solution, questionId, exerciseId,
+          q.questionType, q.question, q.questionBody, q.hint, q.solution, questionId, exerciseId, input.mode,
         );
         if (!n) throw new BadRequestException('This question belongs to another exercise');
       } else {
         const [row] = await tx.$queryRawUnsafe<Row[]>(
           `INSERT INTO bx_block_assessmenttest_questionbanks (assessment_id, question_type, questionbank_type, question, question_body, hint, solution, created_at, updated_at)
-           VALUES ($1, $2, 'regular', $3, $4, $5, $6, now(), now()) RETURNING id`,
-          exerciseId, q.questionType, q.question, q.questionBody, q.hint, q.solution,
+           VALUES ($1, $2, $7, $3, $4, $5, $6, now(), now()) RETURNING id`,
+          exerciseId, q.questionType, q.question, q.questionBody, q.hint, q.solution, input.mode ?? 'regular',
         );
         questionId = Number(row.id);
       }
+      if (input.mode === 'template' && input.variables) await this.writeVariables(tx, questionId, input.variables);
+      if (input.mode === 'regular' && input.deleteVariables) await tx.$executeRawUnsafe('DELETE FROM bx_block_assessmenttest_variables WHERE questionbank_id = $1', questionId);
 
       // Groups and options: keep the ones sent (by id), add new ones, remove the rest.
       const oldGroups = await tx.$queryRawUnsafe<Row[]>('SELECT id FROM answer_option_groups WHERE questionbank_id = $1', questionId);

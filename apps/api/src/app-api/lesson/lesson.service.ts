@@ -81,7 +81,7 @@ const notFound = (what: string) => new AppError(404, 'NOT_FOUND', `${what} not f
  * rows (lesson_attempts, lesson_sessions counters) and the XP award in one transaction.
  */
 @Injectable()
-export class LessonSessionsService {
+export class LessonService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly versions: ContentVersionsService,

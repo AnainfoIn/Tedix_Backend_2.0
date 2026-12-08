@@ -14,9 +14,9 @@ export const APP_TAGS = {
   auth: 'App - Auth',
   profile: 'App - Profile',
   curriculum: 'App - Curriculum',
-  lessonSessions: 'App - Lesson Sessions',
-  exercises: 'App - Exercises',
-  xp: 'App - XP',
+  lesson: 'App - Lesson',
+  practice: 'App - Challenge and AHA',
+  puzzleMix: 'App - Puzzle Mix',
 } as const;
 
 /** An app API controller: /api/v1/<path>, its Swagger group and the app error format. */

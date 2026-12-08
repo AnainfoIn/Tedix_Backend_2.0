@@ -3,6 +3,8 @@ import { ExerciseEditorService } from '../admin/exercises/exercise-editor.servic
 import { hasDbChange } from '../common/db-changes';
 import { PrismaService } from '../prisma/prisma.service';
 import { detectTemplates } from './detect';
+import { usesTemplate } from './exercise-mode';
+import { analysePaste } from './paste-analysis';
 import { ExerciseWriter } from './exercise-writer';
 import { IMPORT_TYPES, ImportQuestion, importProblems, toQuestion } from './import';
 import { brief, parseRequest, summary, templatesOf } from './requests';
@@ -44,8 +46,11 @@ export class GenerateQuestionService {
 
   /**
    * Reads pasted questions with their answers into exercises of the chosen type, without saving.
-   * Plain arithmetic lines ("2+3=5") of a type Part A knows become one template each (new numbers
-   * every time); anything else is read by Claude into the type's answer fields.
+   * `analysis` suggests, per line, exercise types with Regular or Template (nothing guessed or sent).
+   *  - mode "template": the lines are read as template examples (types 2, 7, 10). Every line that is
+   *    not plain arithmetic comes back in `skipped` with the reason: nothing silently becomes Regular.
+   *  - mode "regular": Claude reads the lines into fixed exercises.
+   *  - no mode (older callers): as before, templates when every line is arithmetic, else Claude.
    */
   async importPreview(body: Row) {
     const type = Number(body?.type);
@@ -54,19 +59,39 @@ export class GenerateQuestionService {
     const text = typeof body?.text === 'string' ? body.text.trim() : '';
     if (!text) throw new BadRequestException('Paste at least one question');
     if (text.length > 20000) throw new BadRequestException('That is too much text at once: paste at most about 20 questions');
+    const mode = body?.mode === 'template' || body?.mode === 'regular' ? body.mode : null;
+    if (body?.mode != null && !mode) throw new BadRequestException('mode must be regular or template');
 
     const lines = text.split(/\r?\n/).map((l: string) => l.trim()).filter(Boolean);
-    if (t.partA && body?.generate !== false && lines.length <= 200) {
+    const analysis = lines.length <= 200 ? analysePaste(lines) : null;
+
+    if (mode === 'template') {
+      if (!t.partA) {
+        throw new BadRequestException(`${t.name} cannot be read from examples. Create it as Regular, or create it and define its variables in the editor.`);
+      }
+      if (lines.length > 200) throw new BadRequestException('Paste at most 200 examples at once');
+      let r;
+      try {
+        r = detectTemplates(lines, { type: t.partA as never });
+      } catch (e) {
+        if (!(e instanceof TemplateError)) throw e;
+        r = { templates: [], skipped: lines.map((l: string) => ({ example: l, problem: e.message })) };
+      }
+      return {
+        data: {
+          source: 'template',
+          items: r.templates.map((d) => ({ kind: 'template', partAType: t.partA, ...summary(d, 3) })),
+          skipped: r.skipped.map((x) => ({ text: x.example, reason: templateSkipReason(x.problem), line: lines.indexOf(x.example) + 1 })),
+          analysis,
+        },
+      };
+    }
+
+    if (!mode && t.partA && body?.generate !== false && lines.length <= 200) {
       try {
         const r = detectTemplates(lines, { type: t.partA as never });
         if (!r.skipped.length) {
-          return {
-            data: {
-              source: 'template',
-              items: r.templates.map((d) => ({ kind: 'template', partAType: t.partA, ...summary(d, 3) })),
-              skipped: [],
-            },
-          };
+          return { data: { source: 'template', items: r.templates.map((d) => ({ kind: 'template', partAType: t.partA, ...summary(d, 3) })), skipped: [], analysis } };
         }
       } catch (e) {
         if (!(e instanceof TemplateError)) throw e;
@@ -79,7 +104,16 @@ export class GenerateQuestionService {
       return { kind: 'exercise', question, problems: importProblems(type, question) };
     });
     if (!items.length) throw new BadRequestException({ message: `No ${t.name} question found in the text`, problems: out.skipped.map((s) => `${s.text}: ${s.reason}`) });
-    return { data: { source: 'claude', items, skipped: out.skipped } };
+    return { data: { source: 'claude', items, skipped: out.skipped, analysis } };
+  }
+
+  /** Suggestions for pasted text only (types with Regular or Template per line); nothing is read by Claude. */
+  analyse(body: Row) {
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (!text) throw new BadRequestException('Paste at least one question');
+    const lines = text.split(/\r?\n/).map((l: string) => l.trim()).filter(Boolean);
+    if (lines.length > 200) throw new BadRequestException('Paste at most 200 lines at once');
+    return { data: analysePaste(lines) };
   }
 
   /**
@@ -173,22 +207,20 @@ export class GenerateQuestionService {
         exerciseName = await this.freeName(microLessonId!, name ? (templates.length > 1 ? `${name} (${i + 1})` : name) : `${d.typeName}: ${d.pattern}`);
         id = (await this.editor.create({ microLessonId, name: exerciseName, isAha, categoryType: body?.categoryType })).data.id;
       }
-      // The editor saves the question and its answer options, with the {{placeholders}} as written.
+      // The editor saves the question, its answer options with the {{placeholders}} as written, the
+      // Template type and the variables in one transaction, after the same checks as the editor.
       await this.editor
         .save(id, {
           name: exerciseName,
           isAha,
           question: { id: questionId, questionType: t.questionType, question: t.question, questionBody: t.questionBody, hint: t.hint, solution: t.solution, groups: t.groups },
+          questionbankType: 'template',
+          variables: t.variables,
         })
         .catch(async (e) => {
           if (exerciseId == null) await this.editor.remove(id).catch(() => undefined);
           throw e;
         });
-      const [q] = await this.prisma.$queryRawUnsafe<Row[]>('SELECT id FROM bx_block_assessmenttest_questionbanks WHERE assessment_id = $1 ORDER BY id LIMIT 1', id);
-      await this.prisma.$transaction(async (tx) => {
-        await tx.$executeRawUnsafe(`UPDATE bx_block_assessmenttest_questionbanks SET questionbank_type = 'template', updated_at = now() WHERE id = $1`, q.id);
-        await this.writeVariables(tx, Number(q.id), t.variables);
-      });
       const sample = guard(() => generate(t, { count: 1, seed: req.seed, first: d.first })).variants[0];
       const links: Row[] = [];
       for (const ml of linkTo) {
@@ -292,7 +324,9 @@ export class GenerateQuestionService {
     if (!Number.isInteger(exerciseId) || exerciseId < 1) throw new BadRequestException('exerciseId is required');
     const count = countOf(body.questionCount ?? 1);
     const t = await this.load(exerciseId);
-    if (!t.variables.length) throw new BadRequestException(`Exercise ${exerciseId} is not a template: it has no variables, so it would give the same question each time`);
+    if (!usesTemplate(t.questionbankType, t.variables)) {
+      throw new BadRequestException(`Exercise ${exerciseId} is not a Template (it is Regular or has no variables), so it would give the same question each time`);
+    }
     const [own] = await this.prisma.$queryRawUnsafe<Row[]>('SELECT micro_lesson_id FROM bx_block_assessmenttest_assessments WHERE id = $1', exerciseId);
     if (Number(own?.micro_lesson_id) === microLessonId) throw new BadRequestException('This exercise is already in the micro lesson, so its quiz already uses it');
     const [dup] = await this.prisma.$queryRawUnsafe<Row[]>('SELECT id FROM question_template_links WHERE micro_lesson_id = $1 AND exercise_id = $2', microLessonId, exerciseId);
@@ -380,12 +414,17 @@ export class GenerateQuestionService {
   private async serve(t: LoadedTemplate, count: number, seed?: number) {
     const base = { exerciseId: t.exerciseId, name: t.name, questionbankType: t.questionbankType };
     if (t.questionId == null) throw new BadRequestException(`Exercise ${t.exerciseId} has no question yet`);
-    if (!t.variables.length) {
-      // Nothing to generate: the question as it is.
-      const note = t.questionbankType === 'template' ? 'This template exercise has no variables, so it cannot change. Add its variables.' : undefined;
+    // The students' rule (exercise-mode.ts): only a Template with variables changes.
+    if (!usesTemplate(t.questionbankType, t.variables)) {
+      const note =
+        t.questionbankType === 'template'
+          ? 'This Template has no variables, so it cannot change. Add its variables.'
+          : t.variables.length
+            ? 'Regular: shown exactly as saved. Its variables are kept but not used.'
+            : undefined;
       return { ...base, generated: false, questions: [brief({ ...t, values: {}, answer: answerText(t) })], note };
     }
-    const r = guard(() => generate(t, { count, seed, strict: false }));
+    const r = guard(() => generate(t, { count, seed, strict: false, distinct: true }));
     return { ...base, generated: true, questions: r.variants.map(brief), requested: r.requested, note: r.note, seed: r.seed };
   }
 
@@ -440,23 +479,6 @@ export class GenerateQuestionService {
     };
   }
 
-  /** Replaces the question's variables (same rows Rails' "Variables" form writes). */
-  private async writeVariables(tx: Tx, questionId: number, variables: TemplateVariable[]) {
-    await tx.$executeRawUnsafe('DELETE FROM bx_block_assessmenttest_variables WHERE questionbank_id = $1', questionId);
-    for (const v of variables) {
-      await tx.$executeRawUnsafe(
-        `INSERT INTO bx_block_assessmenttest_variables (questionbank_id, name, value_type, min_val, max_val, formula, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, now(), now())`,
-        questionId,
-        v.name,
-        v.type ?? 'integer',
-        v.min ?? null,
-        v.max ?? null,
-        v.formula ?? null,
-      );
-    }
-  }
-
   /** The name, or the name with (2), (3), ... when the micro lesson already has it. */
   private async freeName(microLessonId: number, wanted: string) {
     const base = wanted.slice(0, 92);
@@ -495,3 +517,9 @@ const answerText = (t: QuestionTemplate) =>
   t.questionType === 3 || t.questionType === 5
     ? (t.groups[0]?.options ?? []).filter((o) => o.sequenceNumber != null).sort((a, b) => (a.sequenceNumber ?? 0) - (b.sequenceNumber ?? 0)).map((o) => o.option).join(', ')
     : t.groups.flatMap((g) => g.options.filter((o) => o.isCorrect).map((o) => o.option)).join(', ');
+
+/** Why a pasted line can't be a Template, in words an editor understands (the detector says e.g. `cannot read "M"`). */
+export function templateSkipReason(problem: string): string {
+  if (/^cannot read /.test(problem)) return 'it is not plain arithmetic (it has words or letters), so it cannot be a Template. Make it Regular, or create it and add variables in the editor.';
+  return problem;
+}

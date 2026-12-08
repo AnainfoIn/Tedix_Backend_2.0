@@ -1,7 +1,8 @@
 import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { hasDbChange } from '../../common/db-changes';
-import { generate, QuestionTemplate, TemplateVariable } from '../../generate-question/template';
+import { samePlaceholders, usesTemplate } from '../../generate-question/exercise-mode';
+import { generate, placeholdersIn, QuestionTemplate, TemplateVariable } from '../../generate-question/template';
 import { PrismaService } from '../../prisma/prisma.service';
 
 type Db = Prisma.TransactionClient | PrismaService;
@@ -29,7 +30,9 @@ export const EXERCISE_TYPES: Record<number, { name: string; kind: ExerciseKind }
 };
 
 /** Exercise category (bx_block_assessmenttest_assessments.category_type): lessons show exercise and both. */
-const LESSON_CATEGORIES = [0, 2];
+export const LESSON_CATEGORIES = [0, 2];
+/** Challenge, Puzzle Mix: exercises with the Challenge tick (challenge and both). */
+export const CHALLENGE_CATEGORIES = [1, 2];
 
 export interface ContentOption {
   /** Internal key, stable within one content version: g<group>o<option>, 1-based, in stored order. Never sent to the app (option-keys.ts). */
@@ -98,12 +101,13 @@ const ids = (rows: Row[], col = 'id') => rows.map((r) => BigInt(r[col]));
 const num = (v: unknown) => (v == null ? null : Number(v));
 
 const logger = new Logger('LessonContent');
+const hasPlaceholders = (texts: Array<string | null | undefined>) => texts.some((t) => placeholdersIn(t).some((p) => !p.latexArgument));
 
 /**
  * Reads a lesson's micro lessons and the exercises a normal lesson includes, in the given language
  * (exercise translations, change 002, when present). Works before and after changes 001 and 003.
  */
-export async function loadLessonContent(db: Db, lessonId: bigint, languageId: bigint | null): Promise<LessonContent | null> {
+export async function loadLessonContent(db: Db, lessonId: bigint, languageId: bigint | null, categories: number[] = LESSON_CATEGORIES): Promise<LessonContent | null> {
   const [lesson] = await db.$queryRawUnsafe<Row[]>('SELECT id, name, unit_id, country_id, category_id FROM bx_block_profile_lessons WHERE id = $1', lessonId);
   if (!lesson) return null;
   const mls = await db.$queryRawUnsafe<Row[]>(
@@ -138,7 +142,7 @@ export async function loadLessonContent(db: Db, lessonId: bigint, languageId: bi
           : `SELECT id, micro_lesson_id, name, NULL::int AS position FROM bx_block_assessmenttest_assessments
              WHERE micro_lesson_id = ANY($1::bigint[]) AND is_aha IS NOT TRUE AND category_type = ANY($2::int[])`,
         ids(mls),
-        LESSON_CATEGORIES,
+        categories,
       )
     : [];
   const mlOrder = new Map(microLessons.map((m, i) => [m.microLessonId, i]));
@@ -154,6 +158,21 @@ export async function loadLessonContent(db: Db, lessonId: bigint, languageId: bi
     microLessons,
     exercises,
   };
+}
+
+/**
+ * Exercises by id, in the given order and language, with the same rules as a lesson (Template or
+ * served as saved). Used by Challenge and AHA, which pick their own exercises.
+ */
+export async function loadExercisesByIds(db: Db, exerciseIds: bigint[], languageId: bigint | null): Promise<ExerciseContent[]> {
+  if (!exerciseIds.length) return [];
+  const rows = await db.$queryRawUnsafe<Row[]>(
+    'SELECT id, micro_lesson_id, name FROM bx_block_assessmenttest_assessments WHERE id = ANY($1::bigint[])',
+    exerciseIds,
+  );
+  const order = new Map(exerciseIds.map((id, i) => [String(id), i]));
+  rows.sort((a, b) => order.get(String(a.id))! - order.get(String(b.id))!);
+  return loadExercises(db, rows, languageId);
 }
 
 async function loadExercises(db: Db, exRows: Row[], languageId: bigint | null): Promise<ExerciseContent[]> {
@@ -197,7 +216,8 @@ async function loadExercises(db: Db, exRows: Row[], languageId: bigint | null): 
       continue;
     }
     const tr = translations?.exercises.get(String(ex.id));
-    const pick = (own: string | null, t: string | null | undefined) => (t != null && String(t).trim() ? String(t) : own);
+    // A translation is used only when it keeps the original's {{placeholders}} (machine translations may drop them).
+    const pick = (own: string | null, t: string | null | undefined) => (t != null && String(t).trim() && samePlaceholders(own, String(t)) ? String(t) : own);
     const groups: ContentGroup[] = [];
     const byGroup = new Map<string, ContentGroup>();
     for (const o of opts.filter((o) => String(o.questionbank_id) === String(q.id))) {
@@ -225,6 +245,19 @@ async function loadExercises(db: Db, exRows: Row[], languageId: bigint | null): 
         max: num(v.max_val),
         formula: v.formula?.trim() ? String(v.formula).trim() : null,
       }));
+    const questionbankType = q.questionbank_type ?? 'regular';
+    const texts = {
+      question: pick(q.question ?? '', tr?.question) ?? '',
+      questionBody: pick(q.question_body ?? null, tr?.question_body),
+      hint: pick(q.hint ?? '', tr?.hint) ?? '',
+      solution: pick(q.solution ?? '', tr?.solution) ?? '',
+    };
+    // One rule for every section: a Template generates, everything else is served exactly as saved.
+    const template = usesTemplate(questionbankType, variables);
+    if (!template && hasPlaceholders([texts.question, texts.questionBody, texts.hint, texts.solution, ...groups.flatMap((g) => g.options.map((o) => o.text))])) {
+      logger.warn(`Exercise ${ex.id} has unfilled {{placeholders}} but is not a usable Template (${questionbankType}, ${variables.length} variables): left out`);
+      continue;
+    }
     out.push({
       format: 1,
       exerciseId: Number(ex.id),
@@ -232,14 +265,11 @@ async function loadExercises(db: Db, exRows: Row[], languageId: bigint | null): 
       microLessonId: Number(ex.micro_lesson_id),
       name: pick(ex.name, tr?.name) ?? ex.name,
       questionType,
-      questionbankType: q.questionbank_type ?? 'regular',
-      question: pick(q.question ?? '', tr?.question) ?? '',
-      questionBody: pick(q.question_body ?? null, tr?.question_body),
-      hint: pick(q.hint ?? '', tr?.hint) ?? '',
-      solution: pick(q.solution ?? '', tr?.solution) ?? '',
+      questionbankType,
+      ...texts,
       groups,
       images: imgs.filter((i) => String(i.contentable_id) === String(q.id)).map((i) => ({ contentImageId: Number(i.id), keyName: String(i.key_name), blobId: num(i.blob_id) })),
-      ...(variables.length ? { variables, shuffleOptions: questionType === 2 } : {}),
+      ...(template ? { variables, shuffleOptions: questionType === 2 } : {}),
     });
   }
   return out;
@@ -288,7 +318,8 @@ export function generateVariant(c: ExerciseContent, seed: number): ExerciseConte
     shuffleOptions: c.shuffleOptions,
   };
   try {
-    const [v] = generate(template, { count: 1, seed, strict: false }).variants;
+    // distinct: two options of a group never come out the same (e.g. both "12").
+    const [v] = generate(template, { count: 1, seed, strict: false, distinct: true }).variants;
     if (!v) return null;
     const { variables: _vars, shuffleOptions: _shuffle, ...rest } = c;
     return {

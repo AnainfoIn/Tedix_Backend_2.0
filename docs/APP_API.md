@@ -132,7 +132,8 @@ screen) → email opens `{APP_WEB_URL}/CreateNewPassword?token=pr_...` → `POST
 
 ## Lesson flow
 
-Exercises are graded by the server. The app sends what the user chose; it never receives the correct
+One Swagger group, **App - Lesson** (code: `src/app-api/lesson/`): the session, its micro lessons and their
+exercises. Exercises are graded by the server. The app sends what the user chose; it never receives the correct
 answers in advance and never reports whether an answer is right. Needs DB change 007.
 
 1. `POST /lessons/{lessonId}/sessions` `{ restart? }`: starts a session (201) or resumes the one active in the
@@ -176,6 +177,69 @@ lesson then exercise order. The server also writes the Rails rows (`lesson_sessi
 `accounts_event_points`, `lesson_progresses`), so daily goals, grades and monthly winners keep working.
 Answer XP rows carry the Rails metadata (`source_type: "LessonAttempt"`, `source_id` = the `lesson_attempts`
 id, `session_id`, `lesson_id`, `is_retry`) and the event's description, so Rails reports count them.
+
+## Regular and Template exercises
+
+Every exercise is one of two kinds, and the same rule applies in the lesson flow, Challenge and AHA:
+
+- **Regular**: shown exactly as saved, every time.
+- **Template** (`questionbank_type = 'template'` with at least one variable): new values every time a student gets it (a new lesson session item, a new Challenge or AHA attempt). The question, answers, hint and solution of one attempt always use the same values, and the answer is checked against them.
+
+The app never sees variables or `{{placeholders}}`, only the filled text. LaTeX is unchanged by this: a value in a LaTeX argument gets its own braces (`\frac{{a}}{{b}}` with 12 and 4 is sent as `\frac{12}{4}`), and numbers in double braces (`\frac{{1}}{{2}}`) are LaTeX grouping, not placeholders. A Regular exercise that still has `{{name}}` placeholders is left out until it is fixed in the admin panel.
+
+## Challenge and AHA
+
+Same content shape, answer forms and opaque option keys as the lesson flow. Grading is on the server. An attempt is carried by `attemptToken` (signed, valid 24 hours, only for the account that got it): send it with every answer, hint and solution call of that exercise.
+
+| Call | What it does |
+|---|---|
+| `GET /aha` | The newest AHA exercise of the current unit (`GET /me/unit`, any grade). `404 NO_EXERCISE` when there is none. |
+| `POST /challenges` `{lessonId?, microLessonId?, unitId?}` | A random Challenge exercise there (as Rails `challenge_assessment`), in the student's country. `404 NO_EXERCISE` when there is none. |
+| `POST /exercise-attempts/answer` `{attemptToken, answer}` | `{result, steps, attemptToken, correctAnswer?}`. For Tap & Pair and Find the Mistake, send the returned `attemptToken` with the next step. |
+| `POST /exercise-attempts/hint` `{attemptToken}` | `{hint}` with the values of this attempt. |
+| `POST /exercise-attempts/solution` `{attemptToken}` | `{solution, correctAnswer, back?}` (`back`: memory cards). |
+
+Each `GET /aha` or `POST /challenges` starts a new attempt, so a Template gets new values; a Regular exercise is the same each time. `400 ATTEMPT_INVALID`: the token is expired, changed or from another account: get the exercise again.
+XP for Challenge and AHA is not given by these calls yet (Rails gives it on submit); it will be added with the agreed XP events.
+
+## Puzzle Mix
+
+The Challenge exercises (Challenge tick) of one lesson, asked one after another until **5 are answered
+correctly**; then a **Shadow** is claimed, once per lesson. Replaces the old AI/Python generator: a Template
+exercise gets new values for every run, a Regular one is asked exactly as saved. Grading is on the server,
+with the lesson flow's answer forms, opaque option keys and `requestId` retries. Needs DB changes 007 and 008.
+
+Named like the lesson flow (`/lessons/{lessonId}/sessions`, `/lesson-sessions/{sessionId}/...`).
+
+| Call | What it does |
+|---|---|
+| `GET /puzzle-mix/lessons?unitId=` | The unit's lessons (unit from `GET /curriculum`): Challenge exercises (`available`), Shadow already earned, run in progress |
+| `POST /puzzle-mix/{lessonId}/sessions` `{restart?}` | Resumes the run of this lesson (200), or starts one (201): up to 10 questions, shuffled and frozen. One run at a time: another lesson's run is ended (`replaced`) |
+| `GET /puzzle-mix-sessions/current` | The latest run (any status), or `null` (as Rails `current_session`) |
+| `GET /puzzle-mix-sessions/{sessionId}` | A run with its questions (`questions[].exerciseId`) and progress |
+| `POST /puzzle-mix-sessions/{sessionId}/exercises/{exerciseId}/answer` `{requestId, answer, timeSpentSeconds?}` | Check an answer: `correct`, `wrong` (Retry), `step_correct` |
+| `.../exercises/{exerciseId}/hint`, `.../solution`, `.../skip` `{requestId, timeSpentSeconds?}` | After a wrong answer only |
+| `POST /puzzle-mix-sessions/{sessionId}/exit` | Leave early; XP earned stays, no Shadow |
+| `POST /puzzle-mix-sessions/{sessionId}/shadow` | After a completed run: the next Shadow (or 50 XP when all are unlocked). `409 SHADOW_ALREADY_UNLOCKED` for a lesson already rewarded |
+
+As in the lesson flow, a question is named by its `exerciseId`: each exercise is asked at most once per run.
+
+Rules:
+
+- **Questions**: in order: act on `session.nextExerciseId` (another exercise answers `409 NOT_CURRENT_QUESTION`).
+  Up to 10 per run, each exercise once (a Template with values drawn for the run). A lesson with fewer usable
+  exercises gives a shorter run: with 3, the run has 3 questions and `targetCorrect` becomes 3. Memory
+  cards and AHA exercises are not used. No Challenge exercise: `422 PUZZLE_NOT_AVAILABLE`.
+- **End**: the run completes by itself at `targetCorrect` correct answers (`status: completed`). When every
+  question is finished without them, it ends as `exited` with `endedReason: out_of_questions` (the app's
+  "Incomplete" screen). `progress.stillPossible: false` says early that 5 can no longer be reached.
+- **XP**: 10 for a correct first answer, 5 after a wrong answer (with or without Hint), 0 for Solution and Skip.
+  Awarded as Rails competitions (`competition_question_correct_*`, `competition_type: puzzle_mix`), booster and
+  shield included (`xpCredited`).
+- **Time**: no time limit and no timeout. The count-up clock is the app's; send `timeSpentSeconds` with each
+  call (300 counted at most per call). `session.timeSpentSeconds` lets the app resume its clock.
+- **Resume**: a run in progress is kept until it ends, is exited or replaced, whatever the time.
+- **Shadow**: once per lesson per user, however many times the lesson is completed (`session.shadow.canClaim`).
 
 ## Tokens
 
