@@ -7,7 +7,8 @@ import { usesTemplate } from './exercise-mode';
 import { analysePaste } from './paste-analysis';
 import { ExerciseWriter } from './exercise-writer';
 import { IMPORT_TYPES, ImportQuestion, importProblems, toQuestion } from './import';
-import { templatize } from './templatize';
+import { claudeConfigured } from '../admin/latex/claude';
+import { badness, checkTemplateDraft, needsRetry, retryNote, TemplateItem } from './template-import';
 import { brief, parseRequest, summary, templatesOf } from './requests';
 import { MAX_COUNT, QuestionTemplate, TemplateError, TemplateGroup, TemplateVariable, checkTemplate, describeVariables, generate } from './template';
 
@@ -68,14 +69,10 @@ export class GenerateQuestionService {
 
     if (mode === 'template') {
       if (!t.partA) {
-        // Generate template for any other type: Claude reads the questions, then their numbers become variables.
-        const out = await this.writer.read(type, text);
-        const items = out.exercises.map((x) => {
-          const r = templatize(toQuestion(type, x));
-          return { kind: 'exercise', mode: 'template', question: r.question, variables: r.variables, problems: [...importProblems(type, r.question), ...r.problems] };
-        });
-        if (!items.length) throw new BadRequestException({ message: `No ${t.name} question found in the text`, problems: out.skipped.map((s) => `${s.text}: ${s.reason}`) });
-        return { data: { source: 'claude', items, skipped: out.skipped, analysis } };
+        // Generate template for any other type: Claude writes each question as a template, checked here.
+        const r = await this.readTemplates(type, text);
+        if (!r.items.length) throw new BadRequestException({ message: `No ${t.name} question found in the text`, problems: r.skipped.map((s) => `${s.text}: ${s.reason}`) });
+        return { data: { source: 'claude', items: r.items, skipped: r.skipped, analysis } };
       }
       if (lines.length > 200) throw new BadRequestException('Paste at most 200 examples at once');
       let r;
@@ -85,14 +82,15 @@ export class GenerateQuestionService {
         if (!(e instanceof TemplateError)) throw e;
         r = { templates: [], skipped: lines.map((l: string) => ({ example: l, problem: e.message })) };
       }
-      return {
-        data: {
-          source: 'template',
-          items: r.templates.map((d) => ({ kind: 'template', partAType: t.partA, ...summary(d, 3) })),
-          skipped: r.skipped.map((x) => ({ text: x.example, reason: templateSkipReason(x.problem), line: lines.indexOf(x.example) + 1 })),
-          analysis,
-        },
-      };
+      const items: Row[] = r.templates.map((d) => ({ kind: 'template', partAType: t.partA, ...summary(d, 3) }));
+      let skipped: Row[] = r.skipped.map((x) => ({ text: x.example, reason: templateSkipReason(x.problem), line: lines.indexOf(x.example) + 1 }));
+      // Lines that are not plain arithmetic (word problems, written options...): Claude writes their template.
+      if (skipped.length && claudeConfigured()) {
+        const c = await this.readTemplates(type, skipped.map((x) => x.text).join('\n'));
+        items.push(...c.items);
+        skipped = c.skipped.map((x) => ({ ...x, line: lines.indexOf(x.text) + 1 || undefined }));
+      }
+      return { data: { source: r.templates.length ? 'template' : 'claude', items, skipped, analysis } };
     }
 
     if (!mode && t.partA && body?.generate !== false && lines.length <= 200) {
@@ -113,6 +111,26 @@ export class GenerateQuestionService {
     });
     if (!items.length) throw new BadRequestException({ message: `No ${t.name} question found in the text`, problems: out.skipped.map((s) => `${s.text}: ${s.reason}`) });
     return { data: { source: 'claude', items, skipped: out.skipped, analysis } };
+  }
+
+  /**
+   * Claude writes each pasted question as a template; each one is checked (template-import.ts). When any
+   * fails, Claude gets the problems back once; per question the better of the two answers is kept.
+   */
+  private async readTemplates(type: number, text: string) {
+    const out = await this.writer.readTemplates(type, text);
+    let items = out.exercises.map((d) => checkTemplateDraft(type, d));
+    if (items.some(needsRetry)) {
+      const again = await this.writer.readTemplates(type, text, { previous: out, problems: retryNote(items) }).catch(() => null);
+      const next = again?.exercises.map((d) => checkTemplateDraft(type, d)) ?? [];
+      const total = (xs: TemplateItem[]) => xs.reduce((n, x) => n + badness(x), 0);
+      if (next.length === items.length) items = items.map((it, i) => (badness(next[i]) <= badness(it) ? next[i] : it));
+      else if (next.length && total(next) < total(items)) items = next;
+    }
+    return {
+      items: items.map((it) => ({ kind: 'exercise', mode: 'template', question: it.question, variables: it.variables, problems: it.problems, warnings: it.warnings })),
+      skipped: out.skipped,
+    };
   }
 
   /** Suggestions for pasted text only (types with Regular or Template per line); nothing is read by Claude. */

@@ -198,7 +198,7 @@ export interface ImportQuestion {
 }
 export interface ImportSample { question: string; questionBody: string | null; answer: string }
 export type ImportItem =
-  | { kind: 'exercise'; question: ImportQuestion; problems: string[]; mode?: 'template'; variables?: Array<{ name: string; min: number | null; max: number | null; formula: string | null }> }
+  | { kind: 'exercise'; question: ImportQuestion; problems: string[]; warnings?: string[]; mode?: 'template'; variables?: Array<{ name: string; min: number | null; max: number | null; formula: string | null }> }
   | { kind: 'template'; partAType: string; type: string; pattern: string; examples: string[]; variables: string[]; questions: ImportSample[] };
 export type ImportMode = 'regular' | 'template';
 export interface PasteSuggestion { type: number; mode: ImportMode; reason: string }
