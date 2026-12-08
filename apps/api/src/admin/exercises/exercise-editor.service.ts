@@ -34,6 +34,11 @@ export interface ExerciseInput {
   question: {
     id?: number | null;
     questionType: number;
+    /**
+     * "Generate question" tick: 'template' gives new numbers each time from the question's variables
+     * (generateQuestion), 'regular' is a fixed question. Null keeps the current one ('regular' for a new question).
+     */
+    questionbankType: QuestionbankType | null;
     question: string;
     questionBody: string | null;
     hint: string;
@@ -41,6 +46,9 @@ export interface ExerciseInput {
     groups: GroupInput[];
   };
 }
+
+export const QUESTIONBANK_TYPES = ['regular', 'template'] as const;
+export type QuestionbankType = (typeof QUESTIONBANK_TYPES)[number];
 
 /** category_type values (Rails enum `exercise challenge both`). */
 export const CATEGORY_TYPES = [0, 1, 2];
@@ -77,6 +85,8 @@ export class ExerciseEditorService {
     if (idOf(q.id) !== null && Number.isNaN(idOf(q.id))) problems.push('Invalid question');
     const categoryType = categoryTypeOf(body?.categoryType);
     if (Number.isNaN(categoryType)) problems.push('Tick Exercise, Challenge or both');
+    const questionbankType = q.questionbankType == null || q.questionbankType === '' ? null : String(q.questionbankType);
+    if (questionbankType !== null && !(QUESTIONBANK_TYPES as readonly string[]).includes(questionbankType)) problems.push('Generate question must be on or off');
     const groups: GroupInput[] = (Array.isArray(q.groups) ? q.groups : []).map((g: Row) => ({
       id: idOf(g?.id),
       shapeType: g?.shapeType ? String(g.shapeType) : null,
@@ -98,7 +108,7 @@ export class ExerciseEditorService {
       });
     });
     if (problems.length) throw new BadRequestException({ message: problems.join('. '), problems });
-    return { name, isAha: !!body?.isAha, categoryType: body?.isAha ? 0 : categoryType, question: { id: idOf(q.id), questionType, question, questionBody: text(q.questionBody) || null, hint, solution, groups } };
+    return { name, isAha: !!body?.isAha, categoryType: body?.isAha ? 0 : categoryType, question: { id: idOf(q.id), questionType, questionbankType: questionbankType as QuestionbankType | null, question, questionBody: text(q.questionBody) || null, hint, solution, groups } };
   }
 
   async save(exerciseId: number, body: Record<string, any>) {
@@ -126,16 +136,17 @@ export class ExerciseEditorService {
       let questionId = q.id;
       if (questionId != null) {
         const n = await tx.$executeRawUnsafe(
-          `UPDATE bx_block_assessmenttest_questionbanks SET question_type = $1, question = $2, question_body = $3, hint = $4, solution = $5, updated_at = now()
+          `UPDATE bx_block_assessmenttest_questionbanks SET question_type = $1, question = $2, question_body = $3, hint = $4, solution = $5,
+             questionbank_type = COALESCE($8::varchar, questionbank_type), updated_at = now()
            WHERE id = $6 AND assessment_id = $7`,
-          q.questionType, q.question, q.questionBody, q.hint, q.solution, questionId, exerciseId,
+          q.questionType, q.question, q.questionBody, q.hint, q.solution, questionId, exerciseId, q.questionbankType,
         );
         if (!n) throw new BadRequestException('This question belongs to another exercise');
       } else {
         const [row] = await tx.$queryRawUnsafe<Row[]>(
           `INSERT INTO bx_block_assessmenttest_questionbanks (assessment_id, question_type, questionbank_type, question, question_body, hint, solution, created_at, updated_at)
-           VALUES ($1, $2, 'regular', $3, $4, $5, $6, now(), now()) RETURNING id`,
-          exerciseId, q.questionType, q.question, q.questionBody, q.hint, q.solution,
+           VALUES ($1, $2, COALESCE($7::varchar, 'regular'), $3, $4, $5, $6, now(), now()) RETURNING id`,
+          exerciseId, q.questionType, q.question, q.questionBody, q.hint, q.solution, q.questionbankType,
         );
         questionId = Number(row.id);
       }

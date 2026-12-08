@@ -59,6 +59,8 @@ export interface Draft {
   /** "Exercise" and "Challenge" ticks: together they are the exercise's category_type (see flagsOf). */
   isExercise: boolean;
   isChallenge: boolean;
+  /** "Generate question" tick: the question is a template (questionbank_type 'template') and gets new numbers each time. */
+  generate: boolean;
   questionId?: number;
   questionType: number;
   question: string;
@@ -116,6 +118,7 @@ export function draftOf(exercise: Exercise, question: Question | undefined, fall
   return {
     name: exercise.name ?? '',
     ...flagsOf(exercise.categoryType, exercise.isAha),
+    generate: question?.questionbankType === 'template',
     questionId: question?.id,
     questionType: question?.questionType ?? fallbackType,
     question: question?.question ?? '',
@@ -133,6 +136,7 @@ export const bodyOf = (d: Draft) => ({
   question: {
     id: d.questionId ?? null,
     questionType: d.questionType,
+    questionbankType: d.generate ? 'template' : 'regular',
     question: d.question,
     questionBody: d.questionBody || null,
     hint: d.hint,

@@ -1,11 +1,11 @@
 import { Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Typography } from '@mui/material';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useNotify } from 'react-admin';
-import { ApiError } from '../api';
+import { apiFetch, ApiError } from '../api';
 import { AnswersEditor } from './AnswersEditor';
 import { ExercisePhone, PhoneContent } from './ExercisePhone';
 import {
-  blankCount, bodyOf, DGroup, Draft, draftOf, FLAG_LABELS, flagLock, Flags, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
+  blankCount, bodyOf, DGroup, Draft, draftOf, flagLock, Flags, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
 } from './exerciseModel';
 import { ChipTone, ContentField, FormRow, LangCode, Segmented, Shown, StatusChip, X } from './exerciseUi';
 import { shortCode } from './MicroLessonWorkspace';
@@ -22,9 +22,10 @@ type Props = {
 };
 
 /**
- * The screen that opens when an exercise is clicked on the micro lesson page (design board 3):
- * name, type and the AHA / Challenge / Exercise ticks in the header, language tabs, the content fields of its type with a mobile
- * preview, and the checks it must pass before saving (board 4).
+ * The screen that opens when an exercise is clicked on the micro lesson page: on the left the phone
+ * preview with the language pills above it (RO, HU, DE, GB...), on the right "Edit exercise N" with
+ * its type, Delete and Close, the Name, the "Use as" ticks (Exercise, Challenge, AHA, Generate question)
+ * and the content fields of its type, with the checks it must pass before saving.
  */
 export function ExerciseEditor(props: Props) {
   const { ws, language, original, isOriginal } = props;
@@ -34,12 +35,10 @@ export function ExerciseEditor(props: Props) {
   if (!exercise) return null;
   const question = exercise.questions[Math.min(qIdx, Math.max(0, exercise.questions.length - 1))];
 
-  const shell = (header: ReactNode, body: ReactNode) => (
-    <Box component="section" aria-label={`Exercise ${index + 1}`} sx={{ bgcolor: '#fff', borderTop: `1px solid ${X.blueLine}`, borderBottom: `1px solid ${X.line}` }}>
-      {header}
-      <Tabs {...props} />
+  const shell: Shell = (head, body, phone) => (
+    <Box component="section" aria-label={`Exercise ${index + 1}`} sx={{ bgcolor: '#fff', borderTop: `1px solid ${X.blueLine}`, borderBottom: `1px solid ${X.line}`, ...EDITOR_SX }}>
       {exercise.questions.length > 1 && (
-        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', px: '20px', pt: 1.5, flexWrap: 'wrap', fontSize: 13 }}>
+        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', px: 3, pt: 2, flexWrap: 'wrap', fontSize: 13 }}>
           <Box component="span" sx={{ color: X.muted }}>This exercise has {exercise.questions.length} questions:</Box>
           {exercise.questions.map((q, i) => (
             <Box key={q.id} component="button" type="button" onClick={() => setQIdx(i)} aria-pressed={i === qIdx}
@@ -49,7 +48,13 @@ export function ExerciseEditor(props: Props) {
           ))}
         </Box>
       )}
-      {body}
+      <Box sx={{ p: '22px 24px 26px', display: 'flex', flexWrap: 'wrap', gap: '36px', alignItems: 'flex-start' }}>
+        {phone}
+        <Box sx={{ flex: '1 1 440px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2.25 }}>
+          {head}
+          {body}
+        </Box>
+      </Box>
     </Box>
   );
 
@@ -60,48 +65,75 @@ export function ExerciseEditor(props: Props) {
   );
 }
 
+type Shell = (head: ReactNode, body: ReactNode, phone: ReactNode) => JSX.Element;
 type Inner = Props & {
   exercise: Workspace['exercises'][number]; question: Workspace['exercises'][number]['questions'][number] | undefined; index: number;
-  shell: (header: ReactNode, body: ReactNode) => JSX.Element;
+  shell: Shell;
 };
 
-/* ------------------------------------------------------------------ header + tabs */
+/** Field labels and section titles of the editor in the design's small caps ("NAME", "OPTIONS · SELECT THE CORRECT ONE"). */
+const caps = { textTransform: 'uppercase', letterSpacing: '0.06em', fontSize: 13, fontWeight: 700, color: X.muted } as const;
+const EDITOR_SX = { '& .xf-label': caps, '& .xf-note': { ...caps, ml: '-4px', '&::before': { content: '"· "' } } };
 
-function Header(props: { index: number; nameLabel: string; name: string; onName?: (v: string) => void; questionType: number | null; flags: Flags; onFlags?: (v: Flags) => void; badge?: ReactNode; onDelete?: () => void; onClose: () => void }) {
+/* ------------------------------------------------------------------ header: title, Name, Use as */
+
+const USE_AS: Array<[keyof Flags | 'generate', string, string]> = [
+  ['isExercise', 'Exercise', 'Students get it in the lesson.'],
+  ['isChallenge', 'Challenge', 'The app can pick it for challenges.'],
+  ['isAha', 'AHA', 'An AHA moment: neither an exercise nor a challenge.'],
+  ['generate', 'Generate question', 'New numbers each time: the question\'s variables in double braces ({{a}}) get new values for every student.'],
+];
+
+function Header(props: {
+  title: ReactNode; nameLabel: string; name: string; onName?: (v: string) => void; nameNote?: ReactNode; questionType: number | null;
+  flags: Flags; onFlags?: (v: Flags) => void; generate: boolean; onGenerate?: (v: boolean) => void; badge?: ReactNode; onDelete?: () => void; onClose: () => void;
+}) {
   const t = props.questionType == null ? null : typeOf(props.questionType);
   return (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, px: '20px', py: 1.5, bgcolor: X.blueSoft, borderBottom: `1px solid ${X.blueLine}`, flexWrap: 'wrap' }}>
-      <Box component="span" sx={{ color: X.blueDark, fontWeight: 600 }}>{props.index + 1}.</Box>
-      <Box component="label" sx={{ display: 'flex', alignItems: 'center', gap: 1, fontSize: 12, color: X.muted, flex: '0 1 auto', minWidth: 0 }}>
-        {props.nameLabel}
-        <input type="text" value={props.name} readOnly={!props.onName} onChange={(e) => props.onName?.(e.target.value)}
-          style={{ height: 34, width: 'min(380px, 60vw)', border: `1px solid ${X.blueLine}`, borderRadius: 8, padding: '0 10px', font: '600 15px Inter, sans-serif', color: X.text, background: '#fff' }} />
+    <>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, flexWrap: 'wrap' }}>
+        <Typography component="h3" sx={{ m: 0, fontSize: 24, fontWeight: 700, color: X.text, mr: 0.5 }}>{props.title}</Typography>
+        {props.badge}
+        <Box sx={{ flex: 1 }} />
+        {t && <Box component="span" sx={{ px: 1.75, py: '6px', borderRadius: 999, bgcolor: '#F0F1F3', color: '#3C4250', fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap' }}>{t.name}</Box>}
+        {props.onDelete && (
+          <Box component="button" type="button" onClick={props.onDelete}
+            sx={{ height: 34, px: 1.75, border: '1px solid #F0C2BE', borderRadius: '8px', bgcolor: '#fff', color: '#B3261E', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>Delete</Box>
+        )}
+        <Box component="button" type="button" onClick={props.onClose}
+          sx={{ height: 34, px: 2, border: 0, borderRadius: '8px', bgcolor: X.blue, color: '#fff', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>Close</Box>
       </Box>
-      {t && (
-        <Box component="span" sx={{ display: 'flex', alignItems: 'center', gap: '6px', px: 1.25, py: '5px', borderRadius: '8px', bgcolor: '#fff', border: `1px solid ${X.blueLine}`, color: X.blueDark, fontWeight: 600, fontSize: 13 }}>
-          <Box component="span" sx={{ width: 20, height: 20, borderRadius: '5px', bgcolor: X.blue, color: '#fff', fontSize: 11, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{t.n}</Box>
-          {t.name}
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <Box component="label" htmlFor="ex-name" className="xf-label">{props.nameLabel}</Box>
+        <input id="ex-name" type="text" value={props.name} readOnly={!props.onName} onChange={(e) => props.onName?.(e.target.value)}
+          style={{ height: 48, border: `1px solid ${X.field}`, borderRadius: 10, padding: '0 16px', font: '500 17px Inter, sans-serif', color: X.text, background: props.onName ? '#fff' : X.soft }} />
+        {props.nameNote}
+      </Box>
+      <Box role="group" aria-labelledby="ex-use-as" sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <Box id="ex-use-as" component="span" className="xf-label">Use as</Box>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+          {USE_AS.map(([key, label, help]) => {
+            const isGen = key === 'generate';
+            const on = isGen ? props.generate : props.flags[key];
+            const lock = isGen ? null : flagLock(props.flags, key);
+            const disabled = isGen ? !props.onGenerate : !props.onFlags || !!lock;
+            return (
+              <Box key={key} component="label" title={lock ?? help}
+                sx={{
+                  display: 'flex', alignItems: 'center', gap: 1, height: 44, px: 1.5, borderRadius: '10px', fontSize: 15, whiteSpace: 'nowrap',
+                  border: `1.5px solid ${on ? X.blue : X.line}`, bgcolor: on ? X.blueSoft : '#fff', color: disabled && !on ? X.muted : X.text,
+                  cursor: disabled ? 'default' : 'pointer',
+                }}>
+                <input type="checkbox" checked={on} disabled={disabled}
+                  onChange={(e) => (isGen ? props.onGenerate?.(e.target.checked) : props.onFlags?.(withFlag(props.flags, key, e.target.checked)))}
+                  style={{ width: 18, height: 18, margin: 0, accentColor: X.blue }} />
+                {label}
+              </Box>
+            );
+          })}
         </Box>
-      )}
-      {FLAG_LABELS.map(([key, label]) => {
-        const lock = flagLock(props.flags, key);
-        return (
-          <Box key={key} component="label" title={lock ?? undefined}
-            sx={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 13, whiteSpace: 'nowrap', color: lock && !props.flags[key] ? X.muted : undefined }}>
-            <input type="checkbox" checked={props.flags[key]} disabled={!props.onFlags || !!lock}
-              onChange={(e) => props.onFlags?.(withFlag(props.flags, key, e.target.checked))} style={{ width: 16, height: 16, accentColor: X.blue }} />{label}
-          </Box>
-        );
-      })}
-      {props.badge}
-      <Box sx={{ flex: 1 }} />
-      {props.onDelete && (
-        <Box component="button" type="button" onClick={props.onDelete}
-          sx={{ height: 32, px: 1.5, border: '1px solid #F0C2BE', borderRadius: '8px', bgcolor: '#fff', color: '#B3261E', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>Delete</Box>
-      )}
-      <Box component="button" type="button" onClick={props.onClose}
-        sx={{ height: 32, px: 1.75, border: 0, borderRadius: '8px', bgcolor: X.blue, color: '#fff', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>Close</Box>
-    </Box>
+      </Box>
+    </>
   );
 }
 
@@ -111,7 +143,8 @@ function exerciseFilter(e: Workspace['exercises'][number]) {
   return (t: ItemType, id: number) => (t === 'exercise' && id === e.id) || (t === 'question' && q.has(id)) || (t === 'option' && o.has(id));
 }
 
-function Tabs(props: Props) {
+/** The language pills above the phone (original first), with the picked language's state and "Translate missing with AI". */
+function LangPills(props: Props) {
   const { ws, language, original } = props;
   const notify = useNotify();
   const [busy, setBusy] = useState(false);
@@ -119,10 +152,12 @@ function Tabs(props: Props) {
   const others = ws.languages.filter((l) => l.id !== original?.id);
   const list = [...(original ? [original] : []), ...others];
   if (!list.length) return null;
-  const isOriginal = !language || language.id === original?.id;
+  const current = list.find((l) => l.id === (language?.id ?? original?.id)) ?? list[0];
+  const isOriginal = current.id === original?.id;
+  const stateOf = (l: Language) => (l.id === original?.id ? 'Original' : statusOf(summarize(ws, l.id, exerciseFilter(exercise))).label);
+  const warn = (label: string) => /missing|Not translated|Outdated/.test(label);
 
   const translateMissing = async () => {
-    if (!language) return;
     setBusy(true);
     try {
       const only: string[] = [`exercise:${exercise.id}:name`];
@@ -130,9 +165,9 @@ function Tabs(props: Props) {
         for (const { field } of QUESTION_FIELDS) if (q[field]?.trim()) only.push(`question:${q.id}:${field}`);
         for (const o of q.options) only.push(`option:${o.id}:option`);
       }
-      const [r] = await translateLesson(ws.lesson.id, { languageIds: [language.id], include: { text: false, exercises: true }, replaceEdited: false, onlyMissing: true, only });
+      const [r] = await translateLesson(ws.lesson.id, { languageIds: [current.id], include: { text: false, exercises: true }, replaceEdited: false, onlyMissing: true, only });
       if (r?.error) notify(r.error, { type: 'error' });
-      else notify(`${r?.translated ?? 0} texts of this exercise translated into ${language.name}`, { type: 'info' });
+      else notify(`${r?.translated ?? 0} texts of this exercise translated into ${current.name}`, { type: 'info' });
       await props.onSaved();
     } catch (e) {
       notify((e as Error).message, { type: 'error' });
@@ -141,60 +176,64 @@ function Tabs(props: Props) {
     }
   };
 
+  const state = stateOf(current);
   return (
-    <Box role="tablist" aria-label="Language" sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'stretch', borderBottom: `1px solid ${X.line}` }}>
-      {list.map((l) => {
-        const on = l.id === (language?.id ?? original?.id);
-        const isOrig = l.id === original?.id;
-        const st = isOrig ? null : statusOf(summarize(ws, l.id, exerciseFilter(exercise)));
-        const sub = isOrig ? 'Exercise written in this language' : st!.label === 'Not translated' ? 'Not translated' : st!.label;
-        return (
-          <Box key={l.id} component="button" type="button" role="tab" aria-selected={on} onClick={() => props.onLanguage(l.id)}
-            sx={{
-              border: 0, borderBottom: `3px solid ${on ? X.blue : 'transparent'}`, bgcolor: on ? '#F5F9FF' : 'transparent', color: on ? '#0D47A1' : X.text,
-              px: 2.5, py: 1.25, minWidth: 150, textAlign: 'left', display: 'flex', flexDirection: 'column', gap: '2px', cursor: 'pointer', font: 'inherit',
-            }}>
-            <Box component="span" sx={{ display: 'flex', gap: 1, alignItems: 'center', fontSize: 15, fontWeight: 500 }}>
-              <LangCode>{shortCode(l)}</LangCode>{l.name}
-              {isOrig && <Box component="span" sx={{ fontSize: 11, px: '7px', py: '1px', borderRadius: 999, bgcolor: X.blue, color: '#fff' }}>Original</Box>}
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+      <Box role="tablist" aria-label="Language" sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+        {list.map((l) => {
+          const on = l.id === current.id;
+          const st = stateOf(l);
+          return (
+            <Box key={l.id} component="button" type="button" role="tab" aria-selected={on} title={`${l.name} · ${st}`} onClick={() => props.onLanguage(l.id)}
+              sx={{
+                position: 'relative', height: 38, minWidth: 56, px: 1.75, borderRadius: 999, cursor: 'pointer', font: '700 15px Inter, sans-serif',
+                border: `1.5px solid ${on ? X.text : X.line}`, bgcolor: on ? X.text : '#fff', color: on ? '#fff' : X.text,
+              }}>
+              {shortCode(l)}
+              {l.id !== original?.id && (
+                <Box component="span" aria-hidden sx={{ position: 'absolute', top: 2, right: 4, width: 8, height: 8, borderRadius: '50%', border: '1.5px solid #fff', bgcolor: warn(st) ? '#E8710A' : '#1E7D4F' }} />
+              )}
             </Box>
-            <Box component="span" sx={{ fontSize: 12, color: /missing|Not translated|Outdated/.test(sub) ? '#A33B00' : X.muted }}>{sub}</Box>
-          </Box>
-        );
-      })}
-      <Box sx={{ flex: 1 }} />
-      {!isOriginal && props.canEdit && ws.aiConfigured && (
-        <Box sx={{ display: 'flex', alignItems: 'center', px: 2 }}>
-          <Box component="button" type="button" onClick={translateMissing} disabled={busy}
-            sx={{ height: 34, px: 1.75, border: `1px solid ${X.blueLine}`, borderRadius: '8px', bgcolor: '#fff', color: X.blue, fontWeight: 600, fontSize: 13, cursor: 'pointer', display: 'flex', gap: 1, alignItems: 'center' }}>
-            {busy && <CircularProgress size={14} />}Translate missing with AI
-          </Box>
-        </Box>
-      )}
-    </Box>
-  );
-}
-
-function Columns({ left, right }: { left: ReactNode; right: ReactNode }) {
-  return (
-    <Box sx={{ p: '18px 20px 22px', display: 'flex', flexWrap: 'wrap', gap: '28px', alignItems: 'flex-start' }}>
-      <Box sx={{ flex: '999 1 600px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>{left}</Box>
-      {right}
-    </Box>
-  );
-}
-
-function ContentHeading({ chip, original, intro }: { chip: string; original: boolean; intro: string }) {
-  return (
-    <>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-        <Typography component="h3" sx={{ m: 0, fontSize: 18, fontWeight: 600 }}>Content</Typography>
-        <Box component="span" sx={{ fontSize: 12, px: '9px', py: '2px', borderRadius: 999, fontWeight: 600, ...(original ? { bgcolor: X.blue, color: '#fff' } : { bgcolor: X.blueSoft, color: X.blueDark }) }}>{chip}</Box>
+          );
+        })}
       </Box>
-      <Box component="p" sx={{ m: '-6px 0 0', fontSize: 13, color: X.muted }}>{intro}</Box>
-    </>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', fontSize: 12.5, color: X.muted, minHeight: 30 }}>
+        <span>{current.name} · <Box component="span" sx={{ color: warn(state) ? '#A33B00' : isOriginal ? X.blueDark : X.muted, fontWeight: 600 }}>{isOriginal ? 'original' : state}</Box></span>
+        {!isOriginal && props.canEdit && ws.aiConfigured && (
+          <Box component="button" type="button" onClick={translateMissing} disabled={busy}
+            sx={{ height: 28, px: 1.25, border: `1px solid ${X.blueLine}`, borderRadius: '8px', bgcolor: '#fff', color: X.blue, fontWeight: 600, fontSize: 12, cursor: 'pointer', display: 'flex', gap: 0.75, alignItems: 'center' }}>
+            {busy && <CircularProgress size={12} />}Translate missing with AI
+          </Box>
+        )}
+      </Box>
+    </Box>
   );
 }
+
+/** The grey note under Use as: how the fields work. */
+function InfoBox({ children }: { children: ReactNode }) {
+  return <Box sx={{ bgcolor: '#F7F7F5', borderRadius: '10px', p: '12px 16px', fontSize: 14, lineHeight: 1.5, color: '#3C4250' }}>{children}</Box>;
+}
+
+/** Generate question: the exercise's saved variables and one sample of values, for the note and the phone preview. */
+type Sample = { variables: string[]; values: Record<string, number | string>; problems: string[] };
+function useSample(exerciseId: number, on: boolean, saved: boolean, version: unknown): Sample | null {
+  const [sample, setSample] = useState<Sample | null>(null);
+  useEffect(() => {
+    if (!on || !saved) { setSample(null); return; }
+    let live = true;
+    Promise.all([
+      apiFetch<{ data: { variables: string[]; problems: string[] } }>(`/workspace/exercises/${exerciseId}/template`),
+      apiFetch<{ data: { questions: Array<{ values?: Record<string, number | string> }> } }>(`/workspace/exercises/${exerciseId}/questions?count=1&seed=1`).catch(() => null),
+    ]).then(([t, q]) => {
+      if (live) setSample({ variables: t.data.variables ?? [], problems: t.data.problems ?? [], values: q?.data.questions?.[0]?.values ?? {} });
+    }).catch(() => live && setSample({ variables: [], problems: [], values: {} }));
+    return () => { live = false; };
+  }, [exerciseId, on, saved, version]);
+  return sample;
+}
+const VAR = /\{\{\s*([A-Za-z_]\w*)\s*\}\}/g;
+const withValues = (s: string, values: Record<string, number | string>) => s.replace(VAR, (m, k: string) => (k in values ? String(values[k]) : m));
 
 function SaveBar({ note, children }: { note: ReactNode; children: ReactNode }) {
   return (
@@ -249,6 +288,9 @@ function OriginalEditor(props: Inner) {
   const origName = original?.name ?? 'the original language';
   const origCode = original ? shortCode(original) : '';
   const set = (next: Draft) => { setD(next); setServerProblems([]); };
+  const sample = useSample(exercise.id, d.generate, !!question, question);
+  const sampleText = sample && Object.keys(sample.values).length ? Object.entries(sample.values).map(([k, x]) => `${k} = ${x}`).join(', ') : 'none';
+  const noVariables = !question || (sample != null && sample.variables.length === 0);
 
   const save = async () => {
     setBusy('save');
@@ -282,8 +324,9 @@ function OriginalEditor(props: Inner) {
   const close = () => (dirty ? setConfirm('close') : props.onClose());
 
   const header = (
-    <Header index={props.index} nameLabel="Name" name={d.name} onName={readOnly ? undefined : (v) => set({ ...d, name: v })} questionType={picked == null ? null : d.questionType}
+    <Header title={`Edit exercise ${props.index + 1}`} nameLabel="Name" name={d.name} onName={readOnly ? undefined : (v) => set({ ...d, name: v })} questionType={picked == null ? null : d.questionType}
       flags={{ isAha: d.isAha, isExercise: d.isExercise, isChallenge: d.isChallenge }} onFlags={readOnly ? undefined : (v) => set({ ...d, ...v })}
+      generate={d.generate} onGenerate={readOnly ? undefined : (v) => set({ ...d, generate: v })}
       badge={dirty ? <StatusChip tone="New">Not saved</StatusChip> : undefined}
       onDelete={canEdit ? () => setConfirm('delete') : undefined} onClose={close} />
   );
@@ -291,7 +334,7 @@ function OriginalEditor(props: Inner) {
   // No question yet: choose its type first (design board 2).
   if (picked == null) {
     return props.shell(header, (
-      <Box sx={{ p: '18px 20px 22px', display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
         <Typography sx={{ fontWeight: 600, fontSize: 18 }}>Pick the exercise type</Typography>
         <Typography sx={{ fontSize: 13, color: X.muted, mt: '-6px' }}>The type sets which answer fields the editor shows, and can't be changed later without clearing the answers.</Typography>
         <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 1.25 }}>
@@ -308,14 +351,30 @@ function OriginalEditor(props: Inner) {
           ))}
         </Box>
       </Box>
-    ));
+    ), null);
   }
 
   const isBlank = t!.n === 7;
   const left = (
     <>
-      <ContentHeading chip={`Original · ${origName}`} original
-        intro="Copy and paste into each field on its own. Use LaTeX to turn maths in pasted text into LaTeX in that field. The phone on the right updates as you type." />
+      <InfoBox>
+        Fields are LaTeX. Text goes in {'\\text{...}'}. Paste into each field on its own; the LaTeX button turns maths in pasted text into LaTeX.
+        {d.generate && (
+          <> Variables in double braces (e.g. {'{{n}}'}) get new values each time; the preview uses sample values ({sampleText}).</>
+        )}
+      </InfoBox>
+      {d.generate && noVariables && (
+        <Box role="status" sx={{ border: `1px solid ${X.warnLine}`, bgcolor: X.warnBg, color: X.warnText, borderRadius: '10px', p: '10px 14px', fontSize: 13 }}>
+          {question
+            ? <>This exercise has no variables yet, so students get the same question each time. Add them in <a href={`#/question_banks/${question.id}/show`} style={{ color: 'inherit', fontWeight: 600 }}>Question bank · Variables</a>.</>
+            : 'Save the exercise first, then add its variables so the question gets new numbers each time.'}
+        </Box>
+      )}
+      {d.generate && sample && sample.problems.length > 0 && (
+        <Box role="status" sx={{ border: `1px solid ${X.warnLine}`, bgcolor: X.warnBg, color: X.warnText, borderRadius: '10px', p: '10px 14px', fontSize: 13 }}>
+          {sample.problems.join(' ')}
+        </Box>
+      )}
       {isBlank ? (
         <>
           <FormRow label="Mode">
@@ -333,7 +392,7 @@ function OriginalEditor(props: Inner) {
         </>
       ) : (
         <>
-          <ContentField id="q" label={t!.n === 4 ? 'Question (front of the card)' : 'Question'} rows={2} value={d.question} readOnly={readOnly}
+          <ContentField id="q" displayShown label={t!.n === 4 ? 'Question (front of the card)' : 'Question'} rows={2} value={d.question} readOnly={readOnly}
             onChange={(v) => set({ ...d, question: v })} placeholder={`Paste or type the ${origName} question`} error={!d.question.trim() ? 'Question is required.' : null} />
           {(base.questionBody || t!.n === 1) && (
             <ContentField id="qb" label={t!.n === 1 ? 'Instruction (optional)' : 'Question body'} rows={2} value={d.questionBody} readOnly={readOnly} onChange={(v) => set({ ...d, questionBody: v })} />
@@ -366,15 +425,17 @@ function OriginalEditor(props: Inner) {
     </>
   );
 
-  const content: PhoneContent = { ...d, fallback: {} };
+  const v = d.generate && sample ? sample.values : null;
+  const sub = (x: string) => (v ? withValues(x, v) : x);
+  const content: PhoneContent = {
+    ...d, question: sub(d.question), questionBody: sub(d.questionBody), hint: sub(d.hint), solution: sub(d.solution),
+    groups: d.groups.map((g) => ({ ...g, options: g.options.map((o) => ({ ...o, option: sub(o.option) })) })), fallback: {},
+  };
   const missingGap = isBlank && blankCount(d.questionBody) > 0 && Array.from({ length: blankCount(d.questionBody) }, (_, k) => k + 1).some((b) => !(d.groups[0]?.options ?? []).some((o) => o.sequenceNumber === b));
 
   return props.shell(header, (
     <>
-      <Columns left={left} right={
-        <ExercisePhone content={content} langCode={origCode} langName={origName} originalName={origName} index={props.index + 1} total={props.ws.exercises.length}
-          warning={missingGap ? "Students can't finish this: a gap has no tile." : null} />
-      } />
+      {left}
       <Dialog open={confirm === 'delete'} onClose={() => setConfirm(null)} aria-labelledby="del-title">
         <DialogTitle id="del-title">Delete this exercise?</DialogTitle>
         <DialogContent>
@@ -394,6 +455,9 @@ function OriginalEditor(props: Inner) {
         </DialogActions>
       </Dialog>
     </>
+  ), (
+    <ExercisePhone content={content} langCode={origCode} langName={origName} originalName={origName} index={props.index + 1} total={props.ws.exercises.length}
+      top={<LangPills {...props} />} warning={missingGap ? "Students can't finish this: a gap has no tile." : null} />
   ));
 }
 
@@ -493,12 +557,12 @@ function TranslationEditor(props: Inner) {
     }
   };
 
-  const field = (key: Key, label: string, rows = 2, opts?: { mono?: boolean; single?: boolean }) => {
+  const field = (key: Key, label: string, rows = 2, opts?: { mono?: boolean; single?: boolean; display?: boolean }) => {
     const f = fields.find((x) => x.key === key);
     if (!f) return null;
     const formulas = isFormulaOnly(f.source);
     return (
-      <ContentField key={key} id={key} label={label} rows={rows} mono={opts?.mono} single={opts?.single} chip={formulas ? 'Formulas' : chipOf(f)}
+      <ContentField key={key} id={key} label={label} rows={rows} mono={opts?.mono} single={opts?.single} displayShown={opts?.display} chip={formulas ? 'Formulas' : chipOf(f)}
         value={formulas && !draft[key] ? f.source : draft[key] ?? ''} readOnly={!canEdit || formulas}
         onChange={formulas ? undefined : (v) => setDraft((x) => ({ ...x, [key]: v }))}
         placeholder={`Paste or type the ${lang.name} ${label.toLowerCase()}`} original={formulas ? null : { code: origCode, text: f.source }} />
@@ -534,25 +598,27 @@ function TranslationEditor(props: Inner) {
 
   const nameKey = `exercise:${exercise.id}:name`;
   const header = (
-    <Header index={props.index} nameLabel={`Name · ${lang.name}`} name={draft[nameKey] ?? ''} onName={canEdit ? (v) => setDraft((x) => ({ ...x, [nameKey]: v })) : undefined}
-      questionType={question?.questionType ?? null} flags={flagsOf(exercise.categoryType, exercise.isAha)}
-      badge={<Box component="span" sx={{ fontSize: 12, color: X.muted }}><LangCode small>{origCode}</LangCode> {exercise.name}</Box>}
+    <Header title={`Translate exercise ${props.index + 1}`} nameLabel={`Name · ${lang.name}`} name={draft[nameKey] ?? ''} onName={canEdit ? (v) => setDraft((x) => ({ ...x, [nameKey]: v })) : undefined}
+      nameNote={<Box component="span" sx={{ fontSize: 12, color: X.muted, display: 'flex', gap: '6px', alignItems: 'center' }}><LangCode small>{origCode}</LangCode>{exercise.name}</Box>}
+      questionType={question?.questionType ?? null} flags={flagsOf(exercise.categoryType, exercise.isAha)} generate={question?.questionbankType === 'template'}
+      badge={changed.length ? <StatusChip tone="New">Not saved</StatusChip> : undefined}
       onClose={props.onClose} />
   );
 
   const left = (
     <>
-      <ContentHeading chip={`Translation · ${lang.name}`} original={false}
-        intro={`Type or paste the ${lang.name} text into each field. The ${origName} original is shown under it. Correct answers and formulas stay the same in every language.`} />
+      <InfoBox>
+        Type or paste the {lang.name} text into each field. The {origName} original is shown under it. Correct answers, formulas and the Use as ticks stay the same in every language.
+      </InfoBox>
       {!question && <Box sx={{ color: X.muted, fontSize: 13 }}>This exercise has no question yet. Add it in {origName} first.</Box>}
       {question && (
         <>
-          {field(qKey, t.n === 7 ? 'Instruction' : 'Question')}
+          {field(qKey, t.n === 7 ? 'Instruction' : 'Question', 2, { display: t.n !== 7 })}
           {field(`question:${question.id}:questionBody`, t.n === 7 ? 'Statement with blanks' : 'Question body')}
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
             <Box sx={{ display: 'flex', alignItems: 'baseline', gap: '10px' }}>
-              <Box component="span" sx={{ fontWeight: 600 }}>Answers</Box>
-              <Box component="span" sx={{ fontSize: 12, color: X.muted }}>
+              <Box component="span" className="xf-label" sx={{ fontWeight: 600 }}>Options</Box>
+              <Box component="span" className="xf-note" sx={{ fontSize: 12, color: X.muted }}>
                 {translatable.length ? `Only words need ${lang.name}; formulas stay the same in every language` : 'Formulas only: same in every language'}
               </Box>
             </Box>
@@ -595,8 +661,9 @@ function TranslationEditor(props: Inner) {
   );
 
   return props.shell(header, (
-    <Columns left={left} right={
-      <ExercisePhone content={content} langCode={shortCode(lang)} langName={lang.name} originalName={origName} index={props.index + 1} total={ws.exercises.length} />
-    } />
+    <>{left}</>
+  ), (
+    <ExercisePhone content={content} langCode={shortCode(lang)} langName={lang.name} originalName={origName} index={props.index + 1} total={ws.exercises.length}
+      top={<LangPills {...props} />} />
   ));
 }
