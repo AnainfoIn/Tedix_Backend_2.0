@@ -6,7 +6,7 @@ import { ApiError } from '../api';
 import { AnswersEditor } from './AnswersEditor';
 import { ExercisePhone, PhoneContent } from './ExercisePhone';
 import {
-  blankCount, bodyOf, DGroup, Draft, draftOf, FLAG_LABELS, Flags, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
+  blankCount, bodyOf, DGroup, Draft, draftOf, DVar, FLAG_LABELS, Flags, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
 } from './exerciseModel';
 import { ChipTone, ContentField, FormRow, LangCode, Segmented, Shown, StatusChip, X } from './exerciseUi';
 import { shortCode } from './MicroLessonWorkspace';
@@ -23,6 +23,8 @@ type Props = {
   initialType?: number;
   /** Regular or Template picked in "Add exercise". */
   initialMode?: 'regular' | 'template';
+  /** Question and variables written in Add exercise's Generate template. */
+  initialTemplate?: { question: string; variables: DVar[] };
   /** Variables picked in "Add exercise" for a new Template. */
 };
 
@@ -266,8 +268,9 @@ function OriginalEditor(props: Inner) {
   const base = useMemo(() => {
     const draft = draftOf(exercise, question);
     return initialType == null ? draft : { ...draft, questionType: initialType, groups: starter(initialType), mode: props.initialMode === 'template' && initialType !== 13 ? ('template' as const) : ('regular' as const),
- };
-  }, [exercise, question, initialType, props.initialMode]);
+
+      ...(props.initialMode === 'template' && initialType !== 13 && props.initialTemplate ? { question: props.initialTemplate.question, variables: props.initialTemplate.variables } : {}) };
+  }, [exercise, question, initialType, props.initialMode, props.initialTemplate]);
   // Seed of the Template samples and of the phone preview ("New samples" changes it).
   const [seed, setSeed] = useState(1);
   const [d, setD] = useState<Draft>(base);
