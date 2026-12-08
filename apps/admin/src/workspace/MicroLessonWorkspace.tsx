@@ -12,7 +12,7 @@ import { ApiError, apiFetch } from '../api';
 import { AddExerciseDialog } from './AddExerciseDialog';
 import { ExerciseEditor } from './ExerciseEditor';
 import { modeTagOf } from './TemplatePanel';
-import { DVar, flagsOf, TYPES, typeOf } from './exerciseModel';
+import { flagsOf, TYPES, typeOf } from './exerciseModel';
 import { FilesPane } from './FilesPane';
 import { TextPane } from './TextPane';
 import { TranslateDialog } from './TranslateDialog';
@@ -381,7 +381,7 @@ function ExerciseList(props: {
   const [dragId, setDragId] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
   // Exercise just made with "Add exercise": its editor opens with the type picked there.
-  const [created, setCreated] = useState<{ id: number; questionType: number; mode: 'regular' | 'template'; variables?: DVar[] } | null>(null);
+  const [created, setCreated] = useState<{ id: number; questionType: number; mode: 'regular' | 'template' } | null>(null);
   useEffect(() => setOrder(ws.exercises.map((e) => e.id)), [ws.exercises]);
 
   const byId = new Map(ws.exercises.map((e) => [e.id, e]));
@@ -453,7 +453,7 @@ function ExerciseList(props: {
             if (props.open === e.id) {
               return (
                 <ExerciseEditor key={e.id} ws={ws} exerciseId={e.id} language={language} original={props.original} isOriginal={isOriginal} canEdit={props.canEdit}
-                  initialType={created?.id === e.id ? created.questionType : undefined} initialMode={created?.id === e.id ? created.mode : undefined} initialVariables={created?.id === e.id ? created.variables : undefined}
+                  initialType={created?.id === e.id ? created.questionType : undefined} initialMode={created?.id === e.id ? created.mode : undefined}
                   onSaved={props.onSaved} onClose={() => props.onOpen(null)} onLanguage={props.onLanguage} />
               );
             }
@@ -496,8 +496,8 @@ function ExerciseList(props: {
       {adding && (
         <AddExerciseDialog microLessonId={record.id} microLessonName={ws.lesson.name} names={ws.exercises.map((e) => e.name ?? '')}
           onClose={() => setAdding(false)}
-          onCreated={async (id, questionType, mode, variables) => {
-            setCreated({ id, questionType, mode, variables });
+          onCreated={async (id, questionType, mode) => {
+            setCreated({ id, questionType, mode });
             setFilter('all');
             await props.onSaved();
             setAdding(false);

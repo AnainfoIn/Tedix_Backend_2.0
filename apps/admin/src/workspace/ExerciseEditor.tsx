@@ -6,7 +6,7 @@ import { ApiError } from '../api';
 import { AnswersEditor } from './AnswersEditor';
 import { ExercisePhone, PhoneContent } from './ExercisePhone';
 import {
-  blankCount, bodyOf, DGroup, Draft, draftOf, DVar, FLAG_LABELS, Flags, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
+  blankCount, bodyOf, DGroup, Draft, draftOf, FLAG_LABELS, Flags, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
 } from './exerciseModel';
 import { ChipTone, ContentField, FormRow, LangCode, Segmented, Shown, StatusChip, X } from './exerciseUi';
 import { shortCode } from './MicroLessonWorkspace';
@@ -24,7 +24,6 @@ type Props = {
   /** Regular or Template picked in "Add exercise". */
   initialMode?: 'regular' | 'template';
   /** Variables picked in "Add exercise" for a new Template. */
-  initialVariables?: DVar[];
 };
 
 /**
@@ -268,8 +267,8 @@ function OriginalEditor(props: Inner) {
   const base = useMemo(() => {
     const draft = draftOf(exercise, question);
     return initialType == null ? draft : { ...draft, questionType: initialType, groups: starter(initialType), mode: props.initialMode === 'template' && initialType !== 13 ? ('template' as const) : ('regular' as const),
-      ...(props.initialMode === 'template' && props.initialVariables?.length ? { variables: props.initialVariables, generateQuestion: true } : {}) };
-  }, [exercise, question, initialType, props.initialMode, props.initialVariables]);
+      ...(props.initialMode === 'template' && initialType !== 13 ? { generateQuestion: true } : {}) };
+  }, [exercise, question, initialType, props.initialMode]);
   // Seed of the Template samples and of the phone preview ("New samples" changes it).
   const [seed, setSeed] = useState(1);
   const [d, setD] = useState<Draft>(base);

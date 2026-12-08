@@ -2,9 +2,8 @@ import { Box, CircularProgress, Dialog, Typography } from '@mui/material';
 import { useEffect, useState } from 'react';
 import { canBeTemplate } from '../../../api/src/generate-question/exercise-mode';
 import { ApiError } from '../api';
-import { categoryTypeOf, DEFAULT_FLAGS, DVar, FLAG_LABELS, GENERATE_NEEDS_TEMPLATE, newKey, TYPES, withFlag } from './exerciseModel';
+import { categoryTypeOf, DEFAULT_FLAGS, FLAG_LABELS, GENERATE_NEEDS_TEMPLATE, TYPES, withFlag } from './exerciseModel';
 
-const varCell = { height: 30, border: '1px solid #C5CAD3', borderRadius: 6, padding: '0 8px', font: '400 13px Inter, sans-serif', width: '100%', boxSizing: 'border-box' as const };
 import { Segmented, Shown, X } from './exerciseUi';
 import { analysePaste, createExercise, ImportItem, ImportMode, ImportPreview, ImportQuestion, PasteAnalysis, previewImport, saveImport } from './types';
 
@@ -68,7 +67,7 @@ export function suggestName(names: string[]): string {
  */
 export function AddExerciseDialog(props: {
   microLessonId: number; microLessonName: string; names: string[];
-  onClose: () => void; onCreated: (id: number, questionType: number, mode: ImportMode, variables?: DVar[]) => Promise<void> | void;
+  onClose: () => void; onCreated: (id: number, questionType: number, mode: ImportMode) => Promise<void> | void;
 }) {
   const [name, setName] = useState(() => suggestName(props.names));
   // AHA, Challenge and Exercise ticks: Challenge and Exercise ticked by default; AHA clears both.
@@ -84,7 +83,6 @@ export function AddExerciseDialog(props: {
   // Regular or Template. Not chosen yet: Template for pasted sums of the types read from examples, else Regular.
   const [modeChoice, setModeChoice] = useState<ImportMode | null>(null);
   /** Template variables picked here (name, min, max); the editor opens with them. */
-  const [vars, setVars] = useState<DVar[]>(() => [{ key: newKey(), name: 'a', min: '1', max: '10', formula: '' }]);
   const [analysis, setAnalysis] = useState<PasteAnalysis | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [keep, setKeep] = useState<boolean[]>([]);
@@ -178,7 +176,7 @@ export function AddExerciseDialog(props: {
     setError(null);
     try {
       const { data } = await createExercise({ microLessonId: props.microLessonId, name, isAha, categoryType, isExercise: flags.isExercise, isChallenge: flags.isChallenge, generateQuestion: mode === 'template' });
-      await props.onCreated(data.id, type.legacy[0], mode, mode === 'template' ? vars.filter((v) => v.name.trim()) : undefined);
+      await props.onCreated(data.id, type.legacy[0], mode);
     } catch (e) {
       const body = e instanceof ApiError ? (e.body as { problems?: string[] } | null) : null;
       setError(body?.problems?.join('. ') ?? (e as Error).message);
@@ -272,42 +270,10 @@ export function AddExerciseDialog(props: {
           </Box>
           <Box component="span" sx={{ fontSize: 12.5, color: X.muted, flex: '1 1 300px' }}>
             {templateNote ?? (mode === 'template'
-              ? pasting ? 'Plain sums like 2+3=5 become a Template with new numbers each time. Lines that are not plain sums are listed, never guessed.' : 'The editor opens with variables: write {{a}} where a value goes.'
+              ? pasting ? 'Plain sums like 2+3=5 become a Template with new numbers each time. Lines that are not plain sums are listed, never guessed.' : 'In the editor, write {{a}}, {{b}}... in the question: each one becomes a variable there, with its min and max.'
               : 'Shown to students exactly as saved.')}
           </Box>
         </Box>
-        {mode === 'template' && !pasting && (
-          <Box role="table" aria-label="Variables" sx={{ border: `1px solid ${X.blueLine}`, bgcolor: '#F7FAFF', borderRadius: '10px', p: '10px 12px', display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1, flexWrap: 'wrap' }}>
-              <Box sx={{ fontSize: 13, fontWeight: 600 }}>Variables</Box>
-              <Box component="span" sx={{ fontSize: 12, color: X.muted }}>Each gets a new value between min and max every time. Write {'{{a}}'} in the question where it goes.</Box>
-            </Box>
-            <Box sx={{ display: 'grid', gridTemplateColumns: '110px 90px 90px 30px', gap: '6px 8px', alignItems: 'center', fontSize: 12 }}>
-              {['Name', 'Min', 'Max', ''].map((h) => <Box key={h} role="columnheader" sx={{ color: X.muted, fontWeight: 600 }}>{h}</Box>)}
-              {vars.map((v, i) => (
-                <Box role="row" key={v.key} sx={{ display: 'contents' }}>
-                  <input aria-label={`Variable ${i + 1} name`} style={varCell} value={v.name} disabled={busy}
-                    onChange={(e) => setVars(vars.map((x) => (x.key === v.key ? { ...x, name: e.target.value.replace(/[^A-Za-z0-9_]/g, '') } : x)))} />
-                  <input aria-label={`${v.name || `Variable ${i + 1}`} min`} style={varCell} inputMode="decimal" value={v.min} disabled={busy}
-                    onChange={(e) => setVars(vars.map((x) => (x.key === v.key ? { ...x, min: e.target.value } : x)))} />
-                  <input aria-label={`${v.name || `Variable ${i + 1}`} max`} style={varCell} inputMode="decimal" value={v.max} disabled={busy}
-                    onChange={(e) => setVars(vars.map((x) => (x.key === v.key ? { ...x, max: e.target.value } : x)))} />
-                  <Box component="button" type="button" aria-label={`Remove ${v.name || `variable ${i + 1}`}`} disabled={busy} onClick={() => setVars(vars.filter((x) => x.key !== v.key))}
-                    sx={{ width: 28, height: 28, border: 0, bgcolor: 'transparent', color: X.muted, cursor: 'pointer', borderRadius: '6px', '&:hover': { color: X.red } }}>✕</Box>
-                </Box>
-              ))}
-            </Box>
-            <Box component="button" type="button" disabled={busy}
-              onClick={() => {
-                const taken = new Set(vars.map((v) => v.name));
-                const n = 'abcdefghijkmnpqrstuvwxyz'.split('').find((c) => !taken.has(c)) ?? `v${vars.length + 1}`;
-                setVars([...vars, { key: newKey(), name: n, min: '1', max: '10', formula: '' }]);
-              }}
-              sx={{ alignSelf: 'flex-start', height: 28, px: 1.25, border: `1px solid ${X.blueLine}`, borderRadius: '7px', bgcolor: '#fff', color: X.blue, fontWeight: 600, fontSize: 12.5, cursor: 'pointer' }}>
-              + Add variable
-            </Box>
-          </Box>
-        )}
         <Box component="label" htmlFor="paste-questions" sx={{ fontSize: 13, fontWeight: 600 }}>
           Paste questions with their answers <Box component="span" sx={{ fontWeight: 400, color: X.muted }}>(optional: one exercise is made for each question, as {type.name})</Box>
         </Box>
