@@ -52,7 +52,7 @@ const common = {
   solution: z.string().describe('The worked solution with the answer'),
 };
 
-const ANSWERS: Record<number, z.ZodRawShape> = {
+export const ANSWERS: Record<number, z.ZodRawShape> = {
   1: { pairs: z.array(z.object({ a: z.string(), b: z.string() })).describe('Each pair of cards that belong together') },
   2: { options: z.array(z.string()).describe('The options in order'), correct: z.number().int().describe('0-based index of the one correct option') },
   3: { options: z.array(z.object({ text: z.string(), correct: z.boolean() })) },
