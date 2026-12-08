@@ -1,6 +1,6 @@
 import { Box, CircularProgress, Dialog, Typography } from '@mui/material';
 import { useEffect, useMemo, useState } from 'react';
-import { canBeTemplate } from '../../../api/src/generate-question/exercise-mode';
+import { canBeTemplate, samplesOf } from '../../../api/src/generate-question/exercise-mode';
 import { placeholdersIn } from '../../../api/src/generate-question/template';
 import { ApiError } from '../api';
 import { categoryTypeOf, DEFAULT_FLAGS, DVar, FLAG_LABELS, newKey, TYPES, withFlag } from './exerciseModel';
@@ -96,13 +96,11 @@ export function AddExerciseDialog(props: {
   const tplNames = useMemo(() => [...new Set(placeholdersIn(tplQ).filter((p) => !p.latexArgument || /[A-Za-z_]/.test(p.inner)).flatMap((p) => p.names))], [tplQ]);
   const tplVars: DVar[] = tplNames.map((n) => ({ key: newKey(), name: n, min: ranges[n]?.min ?? '1', max: ranges[n]?.max ?? '10', formula: '' }));
   const setRange = (n: string, k: 'min' | 'max', v: string) => setRanges({ ...ranges, [n]: { min: ranges[n]?.min ?? '1', max: ranges[n]?.max ?? '10', [k]: v } });
-  const templateOk = canBeTemplate(type.legacy[0] ?? 0) && (!pasting || TEMPLATE_TYPES.includes(picked));
+  const templateOk = canBeTemplate(type.legacy[0] ?? 0);
   const mode: ImportMode = !templateOk ? 'regular' : modeChoice ?? (pasting ? 'template' : 'regular');
   const templateNote = !canBeTemplate(type.legacy[0] ?? 0)
     ? `${type.name} can only be Regular.`
-    : pasting && !TEMPLATE_TYPES.includes(picked)
-      ? `Pasted ${type.name} questions are read as Regular. To make one a Template, add its variables in the editor.`
-      : null;
+    : pasting ? 'Turns each pasted question into a template: its numbers become variables with a min and max.' : null;
 
   // Suggestions for what was pasted (type, Regular or Template), read by the API without Claude.
   useEffect(() => {
@@ -319,7 +317,9 @@ export function AddExerciseDialog(props: {
         {preview && (
           <Box role="list" aria-label="Questions read" sx={{ display: 'flex', flexDirection: 'column', gap: 1, maxHeight: 340, overflow: 'auto', border: `1px solid ${X.line}`, borderRadius: '10px', p: 1.25 }}>
             <Box sx={{ fontSize: 12, color: X.muted }}>
-              {mode === 'template'
+              {mode === 'template' && preview.source === 'claude'
+                ? <Box component="span"><Box component="strong" sx={{ color: '#6A1B9A', fontSize: 14 }}>Generate template</Box>: the numbers of each question became variables ({'{{a}}'}, {'{{b}}'}...) and the answers follow from them. Check each one; min, max and answers can be changed in the editor.</Box>
+                : mode === 'template'
                 ? `Read as Template: each gives new numbers every time a student gets it. ${preview.skipped.length ? `${preview.skipped.length} line${preview.skipped.length === 1 ? '' : 's'} could not be read as a Template (below).` : ''}`
                 : 'Read as Regular by Claude: shown to students exactly as saved. Check each one; you can edit them in the editor after saving.'}
             </Box>
@@ -340,6 +340,19 @@ export function AddExerciseDialog(props: {
                     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', color: '#1E7D4F' }}>
                       Answer: {answerOf(it.question).map((a, k) => <Shown key={k} value={a} size={13} />)}
                     </Box>
+                    {it.variables && (
+                      <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', font: "500 12.5px 'JetBrains Mono', monospace", color: '#6A1B9A' }}>
+                        Variables: {it.variables.map((v) => <span key={v.name}>{`{{${v.name}}}`} {v.min}–{v.max}</span>)}
+                      </Box>
+                    )}
+                    {it.variables && (() => {
+                      try {
+                        const [s] = samplesOf(it.question as never, it.variables.map((v) => ({ ...v, formula: v.formula ?? null })) as never, 1, i + 1);
+                        return s && <Box sx={{ color: X.muted, display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>Example: <Shown value={s.questionBody ?? s.question} size={13} /> → <Shown value={s.answer} size={13} /></Box>;
+                      } catch {
+                        return null;
+                      }
+                    })()}
                     {!!it.problems.length && <Box sx={{ color: '#B3261E', fontSize: 12 }}>To fix before it can be saved: {it.problems.join('; ')}</Box>}
                   </Box>
                 )}
@@ -393,7 +406,7 @@ export function AddExerciseDialog(props: {
               disabled={busy || name.trim().length < 2 || !templateOk || (tplOpen && !pasting && !tplVars.length)}
               title={templateNote ?? 'Opens the template editor: write {{a}}, {{b}}... and set each variable\'s min and max'}
               sx={{ ...BTN, bgcolor: '#6A1B9A', color: '#fff' }}>
-              {busy && modeChoice === 'template' && <CircularProgress size={14} sx={{ color: '#fff' }} />}{tplOpen && !pasting ? 'Create Template exercise' : 'Template type'}
+              {busy && modeChoice === 'template' && <CircularProgress size={14} sx={{ color: '#fff' }} />}{busy && pasting && modeChoice === 'template' ? 'Generating…' : tplOpen && !pasting ? 'Create Template exercise' : 'Generate template'}
             </Box>
           </>
         )}

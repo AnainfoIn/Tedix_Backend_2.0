@@ -7,6 +7,7 @@ import { usesTemplate } from './exercise-mode';
 import { analysePaste } from './paste-analysis';
 import { ExerciseWriter } from './exercise-writer';
 import { IMPORT_TYPES, ImportQuestion, importProblems, toQuestion } from './import';
+import { templatize } from './templatize';
 import { brief, parseRequest, summary, templatesOf } from './requests';
 import { MAX_COUNT, QuestionTemplate, TemplateError, TemplateGroup, TemplateVariable, checkTemplate, describeVariables, generate } from './template';
 
@@ -67,7 +68,14 @@ export class GenerateQuestionService {
 
     if (mode === 'template') {
       if (!t.partA) {
-        throw new BadRequestException(`${t.name} cannot be read from examples. Create it as Regular, or create it and define its variables in the editor.`);
+        // Generate template for any other type: Claude reads the questions, then their numbers become variables.
+        const out = await this.writer.read(type, text);
+        const items = out.exercises.map((x) => {
+          const r = templatize(toQuestion(type, x));
+          return { kind: 'exercise', mode: 'template', question: r.question, variables: r.variables, problems: [...importProblems(type, r.question), ...r.problems] };
+        });
+        if (!items.length) throw new BadRequestException({ message: `No ${t.name} question found in the text`, problems: out.skipped.map((s) => `${s.text}: ${s.reason}`) });
+        return { data: { source: 'claude', items, skipped: out.skipped, analysis } };
       }
       if (lines.length > 200) throw new BadRequestException('Paste at most 200 examples at once');
       let r;
@@ -145,12 +153,13 @@ export class GenerateQuestionService {
         const name = await this.freeName(microLessonId, wanted);
         const id = (await this.editor.create({ microLessonId, name, isAha, categoryType, ...ticks })).data.id;
         try {
-          await this.editor.save(id, { name, isAha, question: { ...q, id: null, groups: (q.groups ?? []).map((g) => ({ ...g, id: null, options: g.options.map((o) => ({ ...o, id: null })) })) } });
+          const template = item?.mode === 'template' && Array.isArray(item?.variables) ? { questionbankType: 'template', variables: item.variables } : {};
+          await this.editor.save(id, { name, isAha, ...template, question: { ...q, id: null, groups: (q.groups ?? []).map((g) => ({ ...g, id: null, options: g.options.map((o) => ({ ...o, id: null })) })) } });
         } catch (e) {
           await this.editor.remove(id).catch(() => undefined);
           throw e;
         }
-        created.push({ exerciseId: id, name, kind: 'exercise' });
+        created.push({ exerciseId: id, name, kind: item?.mode === 'template' ? 'template' : 'exercise' });
       } catch (e) {
         const res = (e as { response?: { message?: string; problems?: string[] } }).response;
         failed.push({ index: i, name: wanted, problems: res?.problems ?? [res?.message ?? (e as Error).message] });
