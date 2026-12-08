@@ -55,7 +55,7 @@ const curriculumSchema = z.object({
 
 /**
  * The curriculum tree, for navigating from grade to unit and for the Materials section. Starting a
- * lesson: POST /lessons/{lessonId}/sessions (App - Lesson Sessions).
+ * lesson: POST /lessons/{lessonId}/sessions (App - Lesson).
  */
 @AppApiController('curriculum', APP_TAGS.curriculum)
 @AppAuth()

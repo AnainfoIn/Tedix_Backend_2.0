@@ -1,4 +1,6 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { samePlaceholders } from '../../generate-question/exercise-mode';
+import { placeholdersIn } from '../../generate-question/template';
 import { createHash } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { hasDbChange } from '../../common/db-changes';
@@ -310,6 +312,13 @@ export class TranslationsService implements OnModuleInit {
         )
       : [];
 
+    const variables = questionIds.length
+      ? await this.prisma.$queryRawUnsafe<Row[]>(
+          'SELECT questionbank_id, name, value_type, min_val, max_val, formula FROM bx_block_assessmenttest_variables WHERE questionbank_id = ANY($1::bigint[]) ORDER BY id',
+          questionIds,
+        )
+      : [];
+
     const languages = await this.languages();
     const originalLanguageId = await this.originalLanguageId(microLessonId, languages);
 
@@ -357,6 +366,16 @@ export class TranslationsService implements OnModuleInit {
               questionBody: q.question_body,
               hint: q.hint,
               solution: q.solution,
+              // Template variables (kept on a Regular question too, so switching back restores them).
+              variables: variables
+                .filter((v) => Number(v.questionbank_id) === Number(q.id))
+                .map((v) => ({
+                  name: String(v.name).trim(),
+                  type: v.value_type === 'float' ? 'float' : 'integer',
+                  min: v.min_val == null ? null : Number(v.min_val),
+                  max: v.max_val == null ? null : Number(v.max_val),
+                  formula: v.formula?.trim() ? String(v.formula).trim() : null,
+                })),
               options: options
                 .filter((o) => Number(o.questionbank_id) === Number(q.id))
                 .map((o) => ({ id: Number(o.id), groupId: Number(o.group_id), option: o.option, isCorrect: !!o.is_correct, sequenceNumber: o.sequence_number, shapeType: o.shape_type ?? null })),
@@ -601,6 +620,14 @@ export class TranslationsService implements OnModuleInit {
     }
     const status = STATUSES.includes(input.status as Status) ? (input.status as Status) : 'edited';
     const original = await this.currentValue(itemType, itemId, field);
+    // Template values are filled the same in every language: a translation keeps the original's {{placeholders}}.
+    if ((itemType === 'question' || itemType === 'option') && !samePlaceholders(original, value)) {
+      const want = placeholdersIn(original).map((p) => p.whole);
+      const message = want.length
+        ? `Keep the placeholders of the original in the translation: ${want.join(', ')}`
+        : 'The original has no {{placeholders}}: remove them from the translation';
+      throw new BadRequestException({ message, problems: [message] });
+    }
     await this.upsert(itemType, itemId, field, languageId, value, status, hashOf(original), by);
     return { data: { saved: true } };
   }

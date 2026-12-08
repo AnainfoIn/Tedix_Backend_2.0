@@ -13,7 +13,8 @@ const seedOf = (seed?: string) => (seed == null || seed === '' || !Number.isInte
  *   POST question-templates/preview    examples -> templates with sample questions (saves nothing)
  *   POST question-templates/generate   examples or template -> N questions with answers (saves nothing)
  *   POST question-templates            examples -> template exercises of a micro lesson (or into one exercise)
- *   POST question-templates/import/preview  pasted questions + type -> exercises to review (Part A or Claude)
+ *   POST question-templates/import/analyse  pasted text -> suggested types with Regular or Template, per line
+ *   POST question-templates/import/preview  pasted questions + type (+ mode) -> exercises to review (Part A or Claude)
  *   POST question-templates/import          saves the reviewed items into the micro lesson
  *
  * Part B, serve them:
@@ -42,6 +43,12 @@ export class GenerateQuestionController {
   @RequirePermission('read', 'micro_lessons')
   generate(@Body() body: Record<string, any>) {
     return this.service.generateFrom(body ?? {});
+  }
+
+  @Post('question-templates/import/analyse')
+  @RequirePermission('manage', 'micro_lessons')
+  analyse(@Body() body: Record<string, any>) {
+    return this.service.analyse(body ?? {});
   }
 
   @Post('question-templates/import/preview')

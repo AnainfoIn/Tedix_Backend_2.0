@@ -1,3 +1,5 @@
+import { ExerciseMode, ExerciseTexts, modeOf } from '../../../api/src/generate-question/exercise-mode';
+import { TemplateVariable } from '../../../api/src/generate-question/template';
 import { Exercise, Question } from './types';
 
 /**
@@ -59,8 +61,6 @@ export interface Draft {
   /** "Exercise" and "Challenge" ticks: together they are the exercise's category_type (see flagsOf). */
   isExercise: boolean;
   isChallenge: boolean;
-  /** "Generate question" tick: the question is a template (questionbank_type 'template') and gets new numbers each time. */
-  generate: boolean;
   questionId?: number;
   questionType: number;
   question: string;
@@ -68,6 +68,20 @@ export interface Draft {
   hint: string;
   solution: string;
   groups: DGroup[];
+  /** Regular: served exactly as saved. Template: new values from the variables every time it is served. */
+  mode: ExerciseMode;
+  variables: DVar[];
+  /** Template -> Regular with "Delete the variables" ticked. */
+  deleteVariables?: boolean;
+}
+
+/** A variable row of the editor; min, max and formula are kept as typed. */
+export interface DVar {
+  key: string;
+  name: string;
+  min: string;
+  max: string;
+  formula: string;
 }
 
 /**
@@ -118,7 +132,6 @@ export function draftOf(exercise: Exercise, question: Question | undefined, fall
   return {
     name: exercise.name ?? '',
     ...flagsOf(exercise.categoryType, exercise.isAha),
-    generate: question?.questionbankType === 'template',
     questionId: question?.id,
     questionType: question?.questionType ?? fallbackType,
     question: question?.question ?? '',
@@ -126,8 +139,41 @@ export function draftOf(exercise: Exercise, question: Question | undefined, fall
     hint: question?.hint ?? '',
     solution: question?.solution ?? '',
     groups,
+    mode: modeOf(question?.questionbankType),
+    variables: (question?.variables ?? []).map((v) => ({
+      key: newKey(), name: v.name, min: v.min == null ? '' : String(v.min), max: v.max == null ? '' : String(v.max), formula: v.formula ?? '',
+    })),
   };
 }
+
+const num = (s: string) => (s.trim() === '' ? null : Number(s));
+/** The draft's variables as the template code reads them. */
+export const variablesOf = (d: Draft): TemplateVariable[] =>
+  d.variables.map((v) => ({ name: v.name.trim(), min: num(v.min), max: num(v.max), formula: v.formula.trim() || null }));
+
+/** The draft in the shape the shared Regular / Template rules (exercise-mode.ts) read. */
+export const textsOf = (d: Draft): ExerciseTexts => ({
+  questionType: d.questionType,
+  question: d.question,
+  questionBody: d.questionBody || null,
+  hint: d.hint,
+  solution: d.solution,
+  groups: d.groups.map((g) => ({ options: g.options.map((o) => ({ option: o.option, isCorrect: o.isCorrect, sequenceNumber: o.sequenceNumber })) })),
+});
+
+/** Puts texts (a filled template, or a proposed one) back into the draft, keeping ids and keys. */
+export const withTexts = (d: Draft, t: ExerciseTexts): Draft => ({
+  ...d,
+  question: t.question,
+  questionBody: t.questionBody ?? '',
+  hint: t.hint,
+  solution: t.solution,
+  // Same shape keeps every id; a proposal with more or fewer options reuses the ids it can.
+  groups: t.groups.map((tg, gi) => ({
+    ...(d.groups[gi] ?? group()),
+    options: tg.options.map((to, oi) => ({ ...(d.groups[gi]?.options[oi] ?? opt()), option: to.option, isCorrect: to.isCorrect, sequenceNumber: to.sequenceNumber ?? null })),
+  })),
+});
 
 export const bodyOf = (d: Draft) => ({
   name: d.name,
@@ -136,7 +182,6 @@ export const bodyOf = (d: Draft) => ({
   question: {
     id: d.questionId ?? null,
     questionType: d.questionType,
-    questionbankType: d.generate ? 'template' : 'regular',
     question: d.question,
     questionBody: d.questionBody || null,
     hint: d.hint,
@@ -147,6 +192,10 @@ export const bodyOf = (d: Draft) => ({
       options: g.options.map((o) => ({ id: o.id ?? null, option: o.option, isCorrect: o.isCorrect, sequenceNumber: o.sequenceNumber })),
     })),
   },
+  questionbankType: d.mode,
+  // A Template saves its variables; a Regular exercise keeps them (to switch back) unless deleted.
+  ...(d.mode === 'template' ? { variables: variablesOf(d) } : {}),
+  ...(d.mode === 'regular' && d.deleteVariables ? { deleteVariables: true } : {}),
 });
 
 /** All options of the draft in one list (single-group types). */

@@ -8,6 +8,9 @@ export const XP_KEYS = {
   correctFirstAttempt: 'lesson_question_correct_first_attempt',
   correctAfterRetry: 'lesson_question_correct_after_retry',
   microLessonSummaryViewed: 'lesson_ml_summary_viewed',
+  // Competitions (Rails realigned Puzzle Mix to these keys, metadata competition_type: puzzle_mix): 10 and 5 XP.
+  competitionCorrectFirstAttempt: 'competition_question_correct_first_attempt',
+  competitionCorrectAfterRetry: 'competition_question_correct_after_retry',
 } as const;
 
 export interface XpAward {

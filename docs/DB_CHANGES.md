@@ -24,6 +24,8 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 005 | Question template links (generateQuestion) | not applied yet (tested locally only) | not applied yet |
 | 006 | App auth tokens (app sign-in sessions, verification and reset links) | not applied yet (tested locally only) | not applied yet |
 | 007 | Lesson flow: frozen content versions, one row per exercise per session | not applied yet | not applied yet |
+| 008 | Puzzle Mix: frozen questions per run (needs 007) | not applied yet | not applied yet |
+| 009 | Regular/Template flags (data only) | not applied yet | not applied yet |
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
@@ -420,6 +422,99 @@ Sessions already created stay in `lesson_sessions` and `lesson_attempts`; open o
 
 Unit tests only so far (grading of every type, what the app sees, hashing). Before Dev: on a copy of the
 database, check-before, up, refused second run, verify, a full lesson through the API, down, up again.
+
+---
+
+## 008 Puzzle Mix (frozen questions, backend grading)
+
+Needed by the 2.0 Puzzle Mix (`/api/v1/puzzle-mix/...`). **Needs 007** (`content_versions`). `-- @kind additive`:
+a new table, nullable columns and indexes only; no existing row is changed or deleted.
+
+### What `up.sql` does
+
+| Object | Purpose |
+| --- | --- |
+| `puzzle_mix_session_items` | One row per question of a run (10 at most): position, exercise, frozen content version, seed and generated Template values, state, attempts, retry count (counted by the server), hint used, step progress, final answer, XP, the Rails `puzzle_mix_attempts` row, time spent, the last `requestId` and its response. Unique per (session, position) and per (session, exercise): each exercise is asked at most once per run, so the API names a question by its exercise id. Deleted with its session (cascade); its link to `puzzle_mix_attempts` is cleared when Rails deletes the attempt |
+| Indexes | the two unique constraints, `index_puzzle_mix_session_items_on_version` and `index_puzzle_mix_session_items_on_attempt` (partial, for ON DELETE SET NULL) |
+| `puzzle_mix_sessions.flow_version`, `language_id`, `last_activity_at`, `ended_reason`, `target_correct`, `question_count` | 2 = created by the 2.0 API, run language, last activity, why it ended, correct answers needed (5), questions in the run. Nullable, no default; Rails ignores them |
+
+Rails keeps reading `puzzle_mix_sessions` and `puzzle_mix_attempts` as before (Shadows, analytics, monthly
+winners, profile report): the 2.0 API writes one `puzzle_mix_attempts` row per finished question in the Rails
+format, and `shadow_unlocked` as Rails does.
+
+### Order of steps
+
+As 007 (same owner question: `ALTER TABLE puzzle_mix_sessions` needs its owner). After 007:
+
+```sh
+psql "$DATABASE_URL" -f db/changes/008-puzzle-mix/check-before.sql
+( echo "SET ROLE rails;"; cat db/changes/008-puzzle-mix/up.sql ) | sudo -u postgres psql -p 5433 -d tedix_prod_local -v ON_ERROR_STOP=1
+sudo -u postgres psql -p 5433 -d tedix_prod_local -v ON_ERROR_STOP=1 <<'SQL'
+GRANT SELECT, INSERT, UPDATE, DELETE ON puzzle_mix_session_items TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE puzzle_mix_session_items_id_seq TO tedix;
+SQL
+psql "$DATABASE_URL" -f db/changes/008-puzzle-mix/verify.sql
+```
+
+When the API user owns the tables (`can_alter_puzzle_mix_sessions = t`), run `up.sql` directly as it. Each
+`api_can_*` column of check-before that is `f` needs a grant from the owner (e.g. `GRANT INSERT, UPDATE ON
+puzzle_mix_sessions, puzzle_mix_attempts TO tedix;`, `GRANT INSERT ON account_shadows TO tedix;`, plus `USAGE`
+on their `_id_seq`). check-before also lists the two XP events Puzzle Mix awards
+(`competition_question_correct_first_attempt` 10, `competition_question_correct_after_retry` 5): both must exist.
+
+No API restart is needed: Puzzle Mix answers 503 `NEEDS_DB_CHANGE` until the table exists.
+
+### Undo
+
+`down.sql`, run like `up.sql`, drops the table and the six columns. Runs already created stay in the Rails
+tables; open ones can no longer be resumed.
+
+### How it was tested
+
+Unit tests only so far (`puzzle-mix.spec.ts`: question plan, the full run against a fake database, XP,
+Shadow once per lesson). Before Dev: on a copy of the database, check-before, up, refused second run, verify,
+a full run through the API, down, up again.
+
+---
+
+## 009 Regular/Template flags (data only)
+
+`-- @kind data`: changes `questionbank_type` of some questions; no Rails table changes shape. Independent of
+001 to 008 (works on the original tables and through the 001 views, whose trigger writes `exercises`).
+Apply it **with the Regular/Template release** (the 2.0 rule: only a Template with variables generates new values).
+
+| Group | Change | Why |
+| --- | --- | --- |
+| Regular questions with variables **and** `{{placeholders}}` | `regular` → `template` | Old templates saved as Regular. Under the 2.0 rule they would be left out of Challenge and Puzzle Mix; as Templates they generate again |
+| "Template" questions with **no** variables and **no** `{{placeholders}}` | `template` → `regular` | They never change and are already served as saved, but the admin editor treats them as broken templates and refuses to save edits |
+
+Only `questionbank_type` changes (`updated_at` and every other column stay as they are). `up.sql` records the
+previous value of every changed row in `db_change_009_questionbank_types`; `down.sql` puts it back (only where the
+admin has not changed it since) and drops that table. A second `up.sql` is refused.
+
+Audit of the local prod copy (`before-006.dump`, 2026-12-04; every question with variables or placeholders run
+through the 2.0 generator): 31 to Template (30 then generate; 1, question 903, still cannot until its formula is
+fixed, and shows as "Template needs fixing"), 293 to Regular. After it, 1,171 Templates with variables (1,136
+generate; 35 cannot and are skipped until fixed in the admin panel) and 4 questions with `{{placeholders}}` left
+out until fixed. The list of questions to fix by hand is outside the repo (template audit CSV).
+
+### Order of steps
+
+```sh
+psql "$DATABASE_URL" -f db/changes/009-template-flags/check-before.sql    # preview: to_template, to_regular
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/changes/009-template-flags/up.sql
+psql "$DATABASE_URL" -f db/changes/009-template-flags/verify.sql          # both counts 0
+```
+
+Run as a user that can update the questions and create a table in `public` (the API user on Hetzner Dev; on the
+local copy the owner `rails`, as for 007). Take a backup first.
+
+### How it was tested
+
+On a restore of `before-006.dump` in a throwaway Postgres, on the original tables and again after applying 001
+(views and trigger, changes land in `exercises`): check-before (31, 293), up, refused second run, verify (0, 0),
+every column except `questionbank_type` identical while applied, down, and an md5 of all question rows (and of
+`exercises`) identical to before. Both lists re-derived independently (Python, raw rows): same rows.
 
 ---
 

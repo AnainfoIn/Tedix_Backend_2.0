@@ -75,6 +75,41 @@ export class TemplateError extends Error {
 const NAME_OK = /^[A-Za-z0-9_]+$/;
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PLACEHOLDER = /\{\{\s*([^{}]+?)\s*\}\}/g;
+
+/**
+ * LaTeX and placeholders. In LaTeX `{{2}}` or `x^{{2}}` is only grouping, so a `{{...}}` counts as a
+ * placeholder only when it names a variable (it has a letter); numbers alone are left as LaTeX.
+ * A value filled in as a LaTeX command's argument, a superscript or a subscript gets its own braces:
+ * `\frac{{a}}{{b}}` with a = 12 gives `\frac{12}{4}`, never `\frac124` (which LaTeX reads as 1/2 then 4).
+ */
+/** LaTeX commands whose arguments a value can fill, with how many arguments they take. */
+const LATEX_ARGS: Record<string, number> = {
+  frac: 2, dfrac: 2, tfrac: 2, cfrac: 2, binom: 2, dbinom: 2, tbinom: 2,
+  sqrt: 1, overline: 1, underline: 1, bar: 1, hat: 1, vec: 1, boxed: 1, text: 1, textbf: 1, textit: 1, mathrm: 1, mathbf: 1, mathit: 1, operatorname: 1,
+};
+const LATEX_TAIL = /\\([A-Za-z]+)\*?(?:\[[^\]]*\])?((?:\{\{[^{}]*\}\}|\{[^{}]*\})*)\s*$/;
+/** True when a value placed right after `before` is a LaTeX argument: after ^ or _, or an argument \frac or \sqrt still waits for. */
+export function isLatexArgument(before: string): boolean {
+  if (/[\^_]\s*$/.test(before)) return true;
+  const m = LATEX_TAIL.exec(before);
+  if (!m || !(m[1] in LATEX_ARGS)) return false;
+  const done = (m[2].match(/\{\{[^{}]*\}\}|\{[^{}]*\}/g) ?? []).length;
+  return done < LATEX_ARGS[m[1]];
+}
+/** Identifiers a placeholder's expression uses (function names excluded); empty for LaTeX grouping such as {{2}}. */
+export const identifiersOf = (inner: string): string[] =>
+  [...new Set(inner.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [])].filter((n) => !FUNCTION_NAMES.includes(n));
+/** Every {{...}} of a text that names something, with where it is. */
+export function placeholdersIn(text: string | null | undefined): Array<{ whole: string; inner: string; names: string[]; offset: number; latexArgument: boolean }> {
+  const s = String(text ?? '');
+  const out: Array<{ whole: string; inner: string; names: string[]; offset: number; latexArgument: boolean }> = [];
+  for (const m of s.matchAll(PLACEHOLDER)) {
+    const names = identifiersOf(m[1]);
+    if (!names.length) continue;
+    out.push({ whole: m[0], inner: m[1].trim(), names, offset: m.index ?? 0, latexArgument: isLatexArgument(s.slice(0, m.index ?? 0)) });
+  }
+  return out;
+}
 const MAX_RANGE = 1e9;
 const FLOAT_DECIMALS = 2;
 
@@ -216,6 +251,8 @@ export function compile(t: QuestionTemplate, strict = true): Compiled {
     let used = 0;
     for (const s of texts) {
       for (const [, inner] of String(s ?? '').matchAll(PLACEHOLDER)) {
+        // Numbers only ({{2}}): LaTeX grouping, not a placeholder.
+        if (!identifiersOf(inner).length) continue;
         if (names.has(inner)) {
           used++;
           continue;
@@ -252,6 +289,8 @@ export function fill(text: string, values: Record<string, number>, c?: Pick<Comp
     }
     if (!Number.isFinite(value)) return whole;
     const shown = formatNumber(value, dec);
+    // A LaTeX argument (\frac{..}, x^{..}, the second {..} of \frac): its own group, so 12 stays 12.
+    if (isLatexArgument(text.slice(0, offset))) return `{${shown}}`;
     const before = text.slice(0, offset).trimEnd();
     return value < 0 && /([-+*/^]|\\times|\\cdot|\\div)$/.test(before) ? `(${shown})` : shown;
   });
@@ -344,6 +383,8 @@ export interface GenerateOptions {
   first?: Record<string, number>;
   /** false for existing exercises: placeholders are not checked. */
   strict?: boolean;
+  /** Options of a group must differ (always on when strict; the student app turns it on for every template). */
+  distinct?: boolean;
 }
 export interface GenerateResult {
   variants: Variant[];
@@ -369,7 +410,7 @@ export function generate(t: QuestionTemplate, opts: GenerateOptions = {}): Gener
   const add = (values: Record<string, number>) => {
     const variant = render(t, values, random, c);
     // Options of one group must differ, or the student could not tell them apart.
-    if (c.strict && variant.groups.some((g) => new Set(g.options.map((o) => o.option)).size < g.options.length)) return;
+    if ((c.strict || opts.distinct) && variant.groups.some((g) => new Set(g.options.map((o) => o.option)).size < g.options.length)) return;
     const key = JSON.stringify([variant.question, variant.questionBody, variant.groups.map((g) => g.options.map((o) => o.option).sort())]);
     if (seen.has(key)) return;
     seen.add(key);

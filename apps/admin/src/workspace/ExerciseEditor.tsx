@@ -1,7 +1,8 @@
 import { Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Typography } from '@mui/material';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useNotify } from 'react-admin';
-import { apiFetch, ApiError } from '../api';
+import { canBeTemplate, ExerciseMode, REGULAR_ONLY_REASON } from '../../../api/src/generate-question/exercise-mode';
+import { ApiError } from '../api';
 import { AnswersEditor } from './AnswersEditor';
 import { ExercisePhone, PhoneContent } from './ExercisePhone';
 import {
@@ -9,6 +10,7 @@ import {
 } from './exerciseModel';
 import { ChipTone, ContentField, FormRow, LangCode, Segmented, Shown, StatusChip, X } from './exerciseUi';
 import { shortCode } from './MicroLessonWorkspace';
+import { modeCheckOf, previewOf, TemplatePanel } from './TemplatePanel';
 import {
   deleteExercise, indexTranslations, ItemType, Language, QUESTION_FIELDS, saveExercise, saveTranslation, Status, statusOf, summarize,
   translateLesson, Workspace,
@@ -19,6 +21,8 @@ type Props = {
   onSaved: () => Promise<void> | void; onClose: () => void; onLanguage: (id: number) => void;
   /** Type picked in "Add exercise" for an exercise that has no question yet. */
   initialType?: number;
+  /** Regular or Template picked in "Add exercise". */
+  initialMode?: 'regular' | 'template';
 };
 
 /**
@@ -86,7 +90,7 @@ const USE_AS: Array<[keyof Flags | 'generate', string, string]> = [
 
 function Header(props: {
   title: ReactNode; nameLabel: string; name: string; onName?: (v: string) => void; nameNote?: ReactNode; questionType: number | null;
-  flags: Flags; onFlags?: (v: Flags) => void; generate: boolean; onGenerate?: (v: boolean) => void; badge?: ReactNode; onDelete?: () => void; onClose: () => void;
+  flags: Flags; onFlags?: (v: Flags) => void; generate: boolean; generateLock?: string | null; onGenerate?: (v: boolean) => void; badge?: ReactNode; onDelete?: () => void; onClose: () => void;
 }) {
   const t = props.questionType == null ? null : typeOf(props.questionType);
   return (
@@ -115,8 +119,8 @@ function Header(props: {
           {USE_AS.map(([key, label, help]) => {
             const isGen = key === 'generate';
             const on = isGen ? props.generate : props.flags[key];
-            const lock = isGen ? null : flagLock(props.flags, key);
-            const disabled = isGen ? !props.onGenerate : !props.onFlags || !!lock;
+            const lock = isGen ? (props.generateLock ?? null) : flagLock(props.flags, key);
+            const disabled = isGen ? !props.onGenerate || (!!lock && !on) : !props.onFlags || !!lock;
             return (
               <Box key={key} component="label" title={lock ?? help}
                 sx={{
@@ -215,26 +219,6 @@ function InfoBox({ children }: { children: ReactNode }) {
   return <Box sx={{ bgcolor: '#F7F7F5', borderRadius: '10px', p: '12px 16px', fontSize: 14, lineHeight: 1.5, color: '#3C4250' }}>{children}</Box>;
 }
 
-/** Generate question: the exercise's saved variables and one sample of values, for the note and the phone preview. */
-type Sample = { variables: string[]; values: Record<string, number | string>; problems: string[] };
-function useSample(exerciseId: number, on: boolean, saved: boolean, version: unknown): Sample | null {
-  const [sample, setSample] = useState<Sample | null>(null);
-  useEffect(() => {
-    if (!on || !saved) { setSample(null); return; }
-    let live = true;
-    Promise.all([
-      apiFetch<{ data: { variables: string[]; problems: string[] } }>(`/workspace/exercises/${exerciseId}/template`),
-      apiFetch<{ data: { questions: Array<{ values?: Record<string, number | string> }> } }>(`/workspace/exercises/${exerciseId}/questions?count=1&seed=1`).catch(() => null),
-    ]).then(([t, q]) => {
-      if (live) setSample({ variables: t.data.variables ?? [], problems: t.data.problems ?? [], values: q?.data.questions?.[0]?.values ?? {} });
-    }).catch(() => live && setSample({ variables: [], problems: [], values: {} }));
-    return () => { live = false; };
-  }, [exerciseId, on, saved, version]);
-  return sample;
-}
-const VAR = /\{\{\s*([A-Za-z_]\w*)\s*\}\}/g;
-const withValues = (s: string, values: Record<string, number | string>) => s.replace(VAR, (m, k: string) => (k in values ? String(values[k]) : m));
-
 function SaveBar({ note, children }: { note: ReactNode; children: ReactNode }) {
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', gap: '10px', pt: 1.5, borderTop: `1px solid ${X.line}`, flexWrap: 'wrap' }}>
@@ -273,8 +257,12 @@ function OriginalEditor(props: Inner) {
   const initialType = question ? undefined : props.initialType;
   const base = useMemo(() => {
     const draft = draftOf(exercise, question);
-    return initialType == null ? draft : { ...draft, questionType: initialType, groups: starter(initialType) };
-  }, [exercise, question, initialType]);
+    return initialType == null ? draft : { ...draft, questionType: initialType, groups: starter(initialType), mode: props.initialMode === 'template' && initialType !== 13 ? ('template' as const) : ('regular' as const) };
+  }, [exercise, question, initialType, props.initialMode]);
+  // Seed of the Template samples and of the phone preview ("New samples" changes it).
+  const [seed, setSeed] = useState(1);
+  /** The Generate question tick asks the Template panel to switch (it shows the conversion dialogs when values must be chosen). */
+  const [modeRequest, setModeRequest] = useState<{ mode: ExerciseMode; n: number } | null>(null);
   const [d, setD] = useState<Draft>(base);
   const [picked, setPicked] = useState<number | null>(question ? question.questionType : initialType ?? null);
   const [busy, setBusy] = useState<null | 'save' | 'delete'>(null);
@@ -283,14 +271,12 @@ function OriginalEditor(props: Inner) {
   useEffect(() => setD(base), [base]);
   const readOnly = !canEdit;
   const dirty = !sameDraft(d, base);
-  const problems = picked == null ? [] : problemsOf(d);
+  const modeCheck = useMemo(() => modeCheckOf(d), [d]);
+  const problems = picked == null ? [] : [...problemsOf(d), ...modeCheck.problems];
   const t = picked == null ? null : typeOf(d.questionType);
   const origName = original?.name ?? 'the original language';
   const origCode = original ? shortCode(original) : '';
   const set = (next: Draft) => { setD(next); setServerProblems([]); };
-  const sample = useSample(exercise.id, d.generate, !!question, question);
-  const sampleText = sample && Object.keys(sample.values).length ? Object.entries(sample.values).map(([k, x]) => `${k} = ${x}`).join(', ') : 'none';
-  const noVariables = !question || (sample != null && sample.variables.length === 0);
 
   const save = async () => {
     setBusy('save');
@@ -326,7 +312,8 @@ function OriginalEditor(props: Inner) {
   const header = (
     <Header title={`Edit exercise ${props.index + 1}`} nameLabel="Name" name={d.name} onName={readOnly ? undefined : (v) => set({ ...d, name: v })} questionType={picked == null ? null : d.questionType}
       flags={{ isAha: d.isAha, isExercise: d.isExercise, isChallenge: d.isChallenge }} onFlags={readOnly ? undefined : (v) => set({ ...d, ...v })}
-      generate={d.generate} onGenerate={readOnly ? undefined : (v) => set({ ...d, generate: v })}
+      generate={d.mode === 'template'} generateLock={canBeTemplate(d.questionType) ? null : REGULAR_ONLY_REASON}
+      onGenerate={readOnly ? undefined : (v) => setModeRequest((r) => ({ mode: v ? 'template' : 'regular', n: (r?.n ?? 0) + 1 }))}
       badge={dirty ? <StatusChip tone="New">Not saved</StatusChip> : undefined}
       onDelete={canEdit ? () => setConfirm('delete') : undefined} onClose={close} />
   );
@@ -359,22 +346,11 @@ function OriginalEditor(props: Inner) {
     <>
       <InfoBox>
         Fields are LaTeX. Text goes in {'\\text{...}'}. Paste into each field on its own; the LaTeX button turns maths in pasted text into LaTeX.
-        {d.generate && (
-          <> Variables in double braces (e.g. {'{{n}}'}) get new values each time; the preview uses sample values ({sampleText}).</>
+        {d.mode === 'template' && (
+          <> Variables in double braces (e.g. {'{{n}}'}) get new values each time; the phone shows a sample.</>
         )}
       </InfoBox>
-      {d.generate && noVariables && (
-        <Box role="status" sx={{ border: `1px solid ${X.warnLine}`, bgcolor: X.warnBg, color: X.warnText, borderRadius: '10px', p: '10px 14px', fontSize: 13 }}>
-          {question
-            ? <>This exercise has no variables yet, so students get the same question each time. Add them in <a href={`#/question_banks/${question.id}/show`} style={{ color: 'inherit', fontWeight: 600 }}>Question bank · Variables</a>.</>
-            : 'Save the exercise first, then add its variables so the question gets new numbers each time.'}
-        </Box>
-      )}
-      {d.generate && sample && sample.problems.length > 0 && (
-        <Box role="status" sx={{ border: `1px solid ${X.warnLine}`, bgcolor: X.warnBg, color: X.warnText, borderRadius: '10px', p: '10px 14px', fontSize: 13 }}>
-          {sample.problems.join(' ')}
-        </Box>
-      )}
+      <TemplatePanel d={d} set={set} readOnly={readOnly} seed={seed} onSeed={() => setSeed((x) => x + 1)} hideSwitch request={modeRequest} />
       {isBlank ? (
         <>
           <FormRow label="Mode">
@@ -425,12 +401,8 @@ function OriginalEditor(props: Inner) {
     </>
   );
 
-  const v = d.generate && sample ? sample.values : null;
-  const sub = (x: string) => (v ? withValues(x, v) : x);
-  const content: PhoneContent = {
-    ...d, question: sub(d.question), questionBody: sub(d.questionBody), hint: sub(d.hint), solution: sub(d.solution),
-    groups: d.groups.map((g) => ({ ...g, options: g.options.map((o) => ({ ...o, option: sub(o.option) })) })), fallback: {},
-  };
+  // A Template is previewed with a sample (new values), a Regular exercise exactly as it will be saved.
+  const content: PhoneContent = { ...previewOf(d, seed), fallback: {} };
   const missingGap = isBlank && blankCount(d.questionBody) > 0 && Array.from({ length: blankCount(d.questionBody) }, (_, k) => k + 1).some((b) => !(d.groups[0]?.options ?? []).some((o) => o.sequenceNumber === b));
 
   return props.shell(header, (
