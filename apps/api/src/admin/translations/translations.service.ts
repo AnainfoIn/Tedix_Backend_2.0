@@ -299,7 +299,7 @@ export class TranslationsService implements OnModuleInit {
     const exerciseIds = exercises.map((e) => e.id);
     // The Use as ticks; an exercise saved before they were kept apart reads them from category_type / is_aha.
     const flagRows = exerciseIds.length
-      ? await this.prisma.$queryRawUnsafe<Row[]>('SELECT exercise_id, is_exercise, is_challenge, generate_question FROM admin_exercise_flags WHERE exercise_id = ANY($1::bigint[])', exerciseIds)
+      ? await this.prisma.$queryRawUnsafe<Row[]>('SELECT exercise_id, is_exercise, is_challenge FROM admin_exercise_flags WHERE exercise_id = ANY($1::bigint[])', exerciseIds)
           .catch(() => [] as Row[])
       : [];
     const flagsById = new Map(flagRows.map((r) => [Number(r.exercise_id), r]));
@@ -363,11 +363,11 @@ export class TranslationsService implements OnModuleInit {
           isAha: e.is_aha,
           ...(() => {
             const f = flagsById.get(Number(e.id));
-            if (f) return { isExercise: !!f.is_exercise, isChallenge: !!f.is_challenge, generateQuestion: !!f.generate_question };
+            if (f) return { isExercise: !!f.is_exercise, isChallenge: !!f.is_challenge };
             const ct = Number(e.category_type);
             return e.is_aha
-              ? { isExercise: false, isChallenge: false, generateQuestion: false }
-              : { isExercise: ct !== 1, isChallenge: ct === 1 || ct === 2, generateQuestion: false };
+              ? { isExercise: false, isChallenge: false }
+              : { isExercise: ct !== 1, isChallenge: ct === 1 || ct === 2 };
           })(),
           position: e.position == null ? null : Number(e.position),
           needsReview: !!e.needs_review,

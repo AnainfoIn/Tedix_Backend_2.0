@@ -2,7 +2,7 @@ import { Box, CircularProgress, Dialog, Typography } from '@mui/material';
 import { useEffect, useState } from 'react';
 import { canBeTemplate } from '../../../api/src/generate-question/exercise-mode';
 import { ApiError } from '../api';
-import { categoryTypeOf, DEFAULT_FLAGS, FLAG_LABELS, GENERATE_NEEDS_TEMPLATE, TYPES, withFlag } from './exerciseModel';
+import { categoryTypeOf, DEFAULT_FLAGS, FLAG_LABELS, TYPES, withFlag } from './exerciseModel';
 
 import { Segmented, Shown, X } from './exerciseUi';
 import { analysePaste, createExercise, ImportItem, ImportMode, ImportPreview, ImportQuestion, PasteAnalysis, previewImport, saveImport } from './types';
@@ -133,7 +133,7 @@ export function AddExerciseDialog(props: {
         used.push(n);
         return { ...it, name: n };
       });
-      const r = await saveImport({ microLessonId: props.microLessonId, isAha, categoryType, isExercise: flags.isExercise, isChallenge: flags.isChallenge, generateQuestion: mode === 'template', items });
+      const r = await saveImport({ microLessonId: props.microLessonId, isAha, categoryType, isExercise: flags.isExercise, isChallenge: flags.isChallenge, items });
       const first = firstMade ?? r.created[0]?.exerciseId ?? null;
       if (!r.failed.length && first != null) {
         await props.onCreated(first, type.legacy[0], mode);
@@ -175,7 +175,7 @@ export function AddExerciseDialog(props: {
     setBusy(true);
     setError(null);
     try {
-      const { data } = await createExercise({ microLessonId: props.microLessonId, name, isAha, categoryType, isExercise: flags.isExercise, isChallenge: flags.isChallenge, generateQuestion: mode === 'template' });
+      const { data } = await createExercise({ microLessonId: props.microLessonId, name, isAha, categoryType, isExercise: flags.isExercise, isChallenge: flags.isChallenge });
       await props.onCreated(data.id, type.legacy[0], mode);
     } catch (e) {
       const body = e instanceof ApiError ? (e.body as { problems?: string[] } | null) : null;
@@ -206,19 +206,10 @@ export function AddExerciseDialog(props: {
         </Box>
         <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 2.5, rowGap: 1, fontSize: 14, pt: { xs: 0, sm: '22px' } }}>
           {FLAG_LABELS.map(([key, label]) => {
-            // Generate question is the Template choice: ticking it makes a Template (variables with min and max),
-            // and Regular leaves it unticked.
-            const isGen = key === 'generateQuestion';
-            const on = isGen ? mode === 'template' : flags[key];
-            const off = isGen && !templateOk;
             return (
-              <Box key={key} component="label" title={off ? templateNote ?? GENERATE_NEEDS_TEMPLATE : undefined}
-                sx={{ display: 'flex', alignItems: 'center', gap: 1.25, color: off ? X.muted : undefined }}>
-                <input type="checkbox" checked={on} disabled={off || busy}
-                  onChange={(e) => {
-                    if (isGen) { setModeChoice(e.target.checked ? 'template' : 'regular'); setPreview(null); setError(null); }
-                    else setFlags(withFlag(flags, key, e.target.checked));
-                  }}
+              <Box key={key} component="label" sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+                <input type="checkbox" checked={flags[key]} disabled={busy}
+                  onChange={(e) => setFlags(withFlag(flags, key, e.target.checked))}
                   style={{ width: 18, height: 18, accentColor: X.blue }} />{label}
               </Box>
             );
@@ -226,6 +217,19 @@ export function AddExerciseDialog(props: {
         </Box>
       </Box>
 
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', p: '14px 24px 0' }}>
+        <Box sx={{ fontSize: 13, fontWeight: 600 }}>Question type</Box>
+        <Box sx={{ width: 240 }}>
+          <Segmented label="Regular or Template" value={mode} maxWidth={240}
+            options={[['regular', 'Regular', busy], ['template', 'Template', busy || !templateOk]]}
+            onChange={(v) => { setModeChoice(v); setPreview(null); setError(null); }} />
+        </Box>
+        <Box component="span" sx={{ fontSize: 12.5, color: X.muted, flex: '1 1 300px' }}>
+          {templateNote ?? (mode === 'template'
+            ? pasting ? 'Plain sums like 2+3=5 become a Template with new numbers each time. Lines that are not plain sums are listed, never guessed.' : 'In the editor, write {{a}}, {{b}}... in the question: each one becomes a variable there, with its min and max.'
+            : 'Shown to students exactly as saved.')}
+        </Box>
+      </Box>
       <Box role="radiogroup" aria-label="Exercise type"
         sx={{ p: '18px 24px', display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))', md: 'repeat(3, minmax(0, 1fr))' }, gap: 1.5 }}>
         {TYPES.map((t) => {
@@ -261,19 +265,6 @@ export function AddExerciseDialog(props: {
       </Box>
 
       <Box sx={{ p: '0 24px 18px', display: 'flex', flexDirection: 'column', gap: 1 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap', pb: 0.5 }}>
-          <Box sx={{ fontSize: 13, fontWeight: 600 }}>Question type</Box>
-          <Box sx={{ width: 240 }}>
-            <Segmented label="Regular or Template" value={mode} maxWidth={240}
-              options={[['regular', 'Regular', busy], ['template', 'Template', busy || !templateOk]]}
-              onChange={(v) => { setModeChoice(v); setPreview(null); setError(null); }} />
-          </Box>
-          <Box component="span" sx={{ fontSize: 12.5, color: X.muted, flex: '1 1 300px' }}>
-            {templateNote ?? (mode === 'template'
-              ? pasting ? 'Plain sums like 2+3=5 become a Template with new numbers each time. Lines that are not plain sums are listed, never guessed.' : 'In the editor, write {{a}}, {{b}}... in the question: each one becomes a variable there, with its min and max.'
-              : 'Shown to students exactly as saved.')}
-          </Box>
-        </Box>
         <Box component="label" htmlFor="paste-questions" sx={{ fontSize: 13, fontWeight: 600 }}>
           Paste questions with their answers <Box component="span" sx={{ fontWeight: 400, color: X.muted }}>(optional: one exercise is made for each question, as {type.name})</Box>
         </Box>

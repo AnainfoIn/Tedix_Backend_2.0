@@ -129,7 +129,7 @@ export class GenerateQuestionService {
     const isAha = !!body?.isAha;
     const categoryType = body?.categoryType;
     // The Use as ticks of the Add exercise dialog, passed on to each exercise created.
-    const ticks = { isExercise: body?.isExercise, isChallenge: body?.isChallenge, generateQuestion: body?.generateQuestion };
+    const ticks = { isExercise: body?.isExercise, isChallenge: body?.isChallenge };
     const created: Row[] = [];
     const failed: Row[] = [];
     for (const [i, item] of items.entries()) {
@@ -209,7 +209,7 @@ export class GenerateQuestionService {
         exerciseName = await this.freeName(microLessonId!, name ? (templates.length > 1 ? `${name} (${i + 1})` : name) : `${d.typeName}: ${d.pattern}`);
         id = (await this.editor.create({
           microLessonId, name: exerciseName, isAha, categoryType: body?.categoryType,
-          isExercise: body?.isExercise, isChallenge: body?.isChallenge, generateQuestion: body?.generateQuestion,
+          isExercise: body?.isExercise, isChallenge: body?.isChallenge,
         })).data.id;
       }
       // The editor saves the question, its answer options with the {{placeholders}} as written, the

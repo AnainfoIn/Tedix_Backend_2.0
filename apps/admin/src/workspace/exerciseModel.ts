@@ -61,8 +61,6 @@ export interface Draft {
   /** "Exercise" and "Challenge" ticks, each on its own; together they also set category_type (see categoryTypeOf). */
   isExercise: boolean;
   isChallenge: boolean;
-  /** "Generate question" tick: the same as Template (variables with min and max give new questions); Regular is unticked. */
-  generateQuestion: boolean;
   questionId?: number;
   questionType: number;
   question: string;
@@ -92,21 +90,17 @@ export interface DVar {
  * Exercise and Challenge also set the exercise's category_type, which the app reads (Rails enum:
  * 0 exercise, 1 challenge, 2 both): Challenge alone 1, both 2, otherwise 0.
  */
-export type Flags = { isExercise: boolean; isChallenge: boolean; isAha: boolean; generateQuestion: boolean };
-export const FLAG_LABELS: Array<[keyof Flags, string]> = [['isExercise', 'Exercise'], ['isChallenge', 'Challenge'], ['isAha', 'AHA'], ['generateQuestion', 'Generate question']];
-export const DEFAULT_FLAGS: Flags = { isExercise: false, isChallenge: false, isAha: false, generateQuestion: false };
+export type Flags = { isExercise: boolean; isChallenge: boolean; isAha: boolean };
+export const FLAG_LABELS: Array<[keyof Flags, string]> = [['isExercise', 'Exercise'], ['isChallenge', 'Challenge'], ['isAha', 'AHA']];
+export const DEFAULT_FLAGS: Flags = { isExercise: false, isChallenge: false, isAha: false };
 
 /** The ticks of a saved exercise (the API reads old exercises' ticks from category_type and is_aha). */
-export const flagsOf = (e: Pick<Exercise, 'isExercise' | 'isChallenge' | 'isAha' | 'generateQuestion' | 'categoryType'>): Flags => ({
+export const flagsOf = (e: Pick<Exercise, 'isExercise' | 'isChallenge' | 'isAha' | 'categoryType'>): Flags => ({
   isExercise: e.isExercise ?? (!e.isAha && e.categoryType !== 1),
   isChallenge: e.isChallenge ?? (!e.isAha && (e.categoryType === 1 || e.categoryType === 2)),
   isAha: !!e.isAha,
-  generateQuestion: !!e.generateQuestion,
 });
 export const categoryTypeOf = (f: Pick<Flags, 'isExercise' | 'isChallenge'>) => (f.isChallenge ? (f.isExercise ? 2 : 1) : 0);
-
-/** Why Generate question can't be ticked: the type can't be a Template. */
-export const GENERATE_NEEDS_TEMPLATE = 'This exercise type can only be Regular, so it cannot generate questions.';
 
 /** The flags after ticking or unticking one of them: only that one changes. */
 export const withFlag = (f: Flags, key: keyof Flags, on: boolean): Flags => ({ ...f, [key]: on });
@@ -129,7 +123,6 @@ export function draftOf(exercise: Exercise, question: Question | undefined, fall
   return {
     name: exercise.name ?? '',
     ...flagsOf(exercise),
-    generateQuestion: modeOf(question?.questionbankType) === 'template',
     questionId: question?.id,
     questionType: question?.questionType ?? fallbackType,
     question: question?.question ?? '',
@@ -178,7 +171,6 @@ export const bodyOf = (d: Draft) => ({
   isAha: d.isAha,
   isExercise: d.isExercise,
   isChallenge: d.isChallenge,
-  generateQuestion: d.mode === 'template',
   categoryType: categoryTypeOf(d),
   question: {
     id: d.questionId ?? null,

@@ -53,7 +53,6 @@ export interface Exercise {
   /** "Use as" ticks, each on its own (see flagsOf in exerciseModel). */
   isExercise?: boolean;
   isChallenge?: boolean;
-  generateQuestion?: boolean;
   /** Order in the micro lesson (DB change 003; null before it). */
   position?: number | null;
   /** "Check type" tag: old data whose type needs a check; saving in the editor clears it. */
@@ -96,7 +95,7 @@ export const saveTranslation = (body: { itemType: ItemType; itemId: number; fiel
 export const saveExercise = (id: number, body: unknown) =>
   apiFetch<{ data: { saved: boolean } }>(`/workspace/exercises/${id}`, { method: 'PUT', body: JSON.stringify(body) });
 
-export const createExercise = (body: { microLessonId: number; name: string; isAha: boolean; categoryType?: number; isExercise?: boolean; isChallenge?: boolean; generateQuestion?: boolean }) =>
+export const createExercise = (body: { microLessonId: number; name: string; isAha: boolean; categoryType?: number; isExercise?: boolean; isChallenge?: boolean }) =>
   apiFetch<{ data: { id: number; name: string } }>('/workspace/exercises', { method: 'POST', body: JSON.stringify(body) });
 
 export const deleteExercise = (id: number) => apiFetch(`/workspace/exercises/${id}`, { method: 'DELETE' });
@@ -217,7 +216,7 @@ export interface ImportPreview {
 export const previewImport = (body: { type: number; text: string; mode: ImportMode }) =>
   apiFetch<{ data: ImportPreview }>('/workspace/question-templates/import/preview', { method: 'POST', body: JSON.stringify(body) }).then((r) => r.data);
 
-export const saveImport = (body: { microLessonId: number; isAha: boolean; categoryType?: number; isExercise?: boolean; isChallenge?: boolean; generateQuestion?: boolean; items: Array<ImportItem & { name: string }> }) =>
+export const saveImport = (body: { microLessonId: number; isAha: boolean; categoryType?: number; isExercise?: boolean; isChallenge?: boolean; items: Array<ImportItem & { name: string }> }) =>
   apiFetch<{ data: { created: Array<{ exerciseId: number; name: string; kind: string }>; failed: Array<{ index: number; name: string; problems: string[] }> } }>(
     '/workspace/question-templates/import', { method: 'POST', body: JSON.stringify(body) },
   ).then((r) => r.data);

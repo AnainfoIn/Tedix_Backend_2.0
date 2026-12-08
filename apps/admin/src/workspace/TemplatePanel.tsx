@@ -88,7 +88,7 @@ export function TemplatePanel({ d, set, readOnly, seed, onSeed, hideSwitch, requ
     return [...new Set(fields.flatMap((f) => placeholdersIn(f).filter((p) => !p.latexArgument || /[A-Za-z_]/.test(p.inner)).flatMap((p) => p.names)))];
   }, [texts]);
   useEffect(() => {
-    if (!hideSwitch || readOnly || d.mode !== 'template') return;
+    if (readOnly || d.mode !== 'template') return;
     const have = new Set(d.variables.map((v) => v.name.trim()));
     const missing = wanted.filter((n) => !have.has(n));
     const stale = d.variables.filter((v) => auto.current.has(v.key) && !wanted.includes(v.name.trim()) && v.min === '1' && v.max === '10' && !v.formula.trim());
@@ -97,7 +97,7 @@ export function TemplatePanel({ d, set, readOnly, seed, onSeed, hideSwitch, requ
     added.forEach((v) => auto.current.add(v.key));
     set({ ...d, variables: [...d.variables.filter((v) => !stale.includes(v)), ...added] });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wanted, hideSwitch, readOnly, d.mode, d.variables]);
+  }, [wanted, readOnly, d.mode, d.variables]);
 
   if (hideSwitch && d.mode !== 'template') {
     return (

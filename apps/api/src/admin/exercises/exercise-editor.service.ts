@@ -61,25 +61,23 @@ export interface ExerciseInput {
 export interface ExerciseFlags {
   isExercise: boolean;
   isChallenge: boolean;
-  generateQuestion: boolean;
 }
 
 /**
- * The Exercise, Challenge and Generate question ticks (AHA is is_aha). Kept apart from category_type, which
+ * The Exercise and Challenge ticks (AHA is is_aha). Kept apart from category_type, which
  * cannot say "neither" and is what the app reads; created by the API like the other admin_* tables.
  */
 export const FLAGS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS admin_exercise_flags (
   exercise_id bigint PRIMARY KEY,
   is_exercise boolean NOT NULL DEFAULT false,
   is_challenge boolean NOT NULL DEFAULT false,
-  generate_question boolean NOT NULL DEFAULT false,
   updated_at timestamp(6) NOT NULL DEFAULT now()
 )`;
 
 /** The ticks from a body, or null when it sends none of them. */
 export function flagsOf(body: Record<string, any>): ExerciseFlags | null {
-  if (body == null || !['isExercise', 'isChallenge', 'generateQuestion'].some((k) => typeof body[k] === 'boolean')) return null;
-  return { isExercise: body.isExercise === true, isChallenge: body.isChallenge === true, generateQuestion: body.generateQuestion === true };
+  if (body == null || !['isExercise', 'isChallenge'].some((k) => typeof body[k] === 'boolean')) return null;
+  return { isExercise: body.isExercise === true, isChallenge: body.isChallenge === true };
 }
 
 /** category_type for the ticks: Challenge alone 1, Challenge and Exercise 2, otherwise 0 (the Rails default). */
@@ -152,8 +150,7 @@ export class ExerciseEditorService {
       name,
       isAha: !!body?.isAha,
       categoryType,
-      // Generate question is the Template choice: it follows Regular / Template when that is sent.
-      flags: flags && mode ? { ...flags, generateQuestion: mode === 'template' } : flags,
+      flags,
       question: { id: idOf(q.id), questionType, question, questionBody: text(q.questionBody) || null, hint, solution, groups },
       mode,
       variables,
@@ -207,10 +204,10 @@ export class ExerciseEditorService {
     this.flagsTable ??= this.prisma.$executeRawUnsafe(FLAGS_TABLE_SQL).catch((e) => { this.flagsTable = null; throw e; });
     await this.flagsTable;
     await db.$executeRawUnsafe(
-      `INSERT INTO admin_exercise_flags (exercise_id, is_exercise, is_challenge, generate_question, updated_at) VALUES ($1, $2, $3, $4, now())
+      `INSERT INTO admin_exercise_flags (exercise_id, is_exercise, is_challenge, updated_at) VALUES ($1, $2, $3, now())
        ON CONFLICT (exercise_id) DO UPDATE SET is_exercise = EXCLUDED.is_exercise, is_challenge = EXCLUDED.is_challenge,
-         generate_question = EXCLUDED.generate_question, updated_at = now()`,
-      exerciseId, f.isExercise, f.isChallenge, f.generateQuestion,
+         updated_at = now()`,
+      exerciseId, f.isExercise, f.isChallenge,
     );
   }
 
