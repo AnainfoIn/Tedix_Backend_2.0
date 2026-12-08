@@ -1,12 +1,12 @@
 import { Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Typography } from '@mui/material';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useNotify } from 'react-admin';
-import { canBeTemplate, ExerciseMode } from '../../../api/src/generate-question/exercise-mode';
+import { ExerciseMode } from '../../../api/src/generate-question/exercise-mode';
 import { ApiError } from '../api';
 import { AnswersEditor } from './AnswersEditor';
 import { ExercisePhone, PhoneContent } from './ExercisePhone';
 import {
-  blankCount, bodyOf, DGroup, Draft, draftOf, FLAG_LABELS, Flags, flagsOf, GENERATE_NEEDS_TEMPLATE, newKey, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
+  blankCount, bodyOf, DGroup, Draft, draftOf, DVar, FLAG_LABELS, Flags, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
 } from './exerciseModel';
 import { ChipTone, ContentField, FormRow, LangCode, Segmented, Shown, StatusChip, X } from './exerciseUi';
 import { shortCode } from './MicroLessonWorkspace';
@@ -23,6 +23,8 @@ type Props = {
   initialType?: number;
   /** Regular or Template picked in "Add exercise". */
   initialMode?: 'regular' | 'template';
+  /** Variables picked in "Add exercise" for a new Template. */
+  initialVariables?: DVar[];
 };
 
 /**
@@ -90,7 +92,7 @@ const USE_AS_HELP: Record<keyof Flags, string> = {
 
 function Header(props: {
   title: ReactNode; nameLabel: string; name: string; onName?: (v: string) => void; nameNote?: ReactNode; questionType: number | null;
-  flags: Flags; onFlags?: (v: Flags) => void; generateOff?: boolean; badge?: ReactNode; onDelete?: () => void; onClose: () => void;
+  flags: Flags; onFlags?: (v: Flags) => void; questionMode?: ExerciseMode; badge?: ReactNode; onDelete?: () => void; onClose: () => void;
 }) {
   const t = props.questionType == null ? null : typeOf(props.questionType);
   return (
@@ -99,7 +101,6 @@ function Header(props: {
         <Typography component="h3" sx={{ m: 0, fontSize: 24, fontWeight: 700, color: X.text, mr: 0.5 }}>{props.title}</Typography>
         {props.badge}
         <Box sx={{ flex: 1 }} />
-        {t && <Box component="span" sx={{ px: 1.75, py: '6px', borderRadius: 999, bgcolor: '#F0F1F3', color: '#3C4250', fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap' }}>{t.name}</Box>}
         {props.onDelete && (
           <Box component="button" type="button" onClick={props.onDelete}
             sx={{ height: 34, px: 1.75, border: '1px solid #F0C2BE', borderRadius: '8px', bgcolor: '#fff', color: '#B3261E', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>Delete</Box>
@@ -107,6 +108,17 @@ function Header(props: {
         <Box component="button" type="button" onClick={props.onClose}
           sx={{ height: 34, px: 2, border: 0, borderRadius: '8px', bgcolor: X.blue, color: '#fff', fontWeight: 600, fontSize: 13, cursor: 'pointer' }}>Close</Box>
       </Box>
+      {(t || props.questionMode) && (
+        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: -1 }}>
+          {t && <Box component="span" sx={{ px: 1.75, py: '6px', borderRadius: 999, bgcolor: '#F0F1F3', color: '#3C4250', fontWeight: 600, fontSize: 14, whiteSpace: 'nowrap' }}>{t.name}</Box>}
+          {props.questionMode && (
+          <Box component="span" title={props.questionMode === 'template' ? 'New values from its variables every time a student gets it' : 'Shown to students exactly as saved'}
+            sx={{ px: 1.5, py: '6px', borderRadius: 999, fontWeight: 600, fontSize: 13.5, whiteSpace: 'nowrap', ...(props.questionMode === 'template' ? { bgcolor: '#F3E8FD', color: '#6A1B9A' } : { bgcolor: '#F0F1F3', color: '#3C4250' }) }}>
+            Question type: {props.questionMode === 'template' ? 'Template' : 'Regular'}
+          </Box>
+        )}
+        </Box>
+      )}
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         <Box component="label" htmlFor="ex-name" className="xf-label">{props.nameLabel}</Box>
         <input id="ex-name" type="text" value={props.name} readOnly={!props.onName} onChange={(e) => props.onName?.(e.target.value)}
@@ -116,12 +128,11 @@ function Header(props: {
       <Box role="group" aria-labelledby="ex-use-as" sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         <Box id="ex-use-as" component="span" className="xf-label">Use as</Box>
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-          {FLAG_LABELS.map(([key, label]) => {
-            const off = key === 'generateQuestion' && !!props.generateOff;
+          {FLAG_LABELS.filter(([key]) => key !== 'generateQuestion').map(([key, label]) => {
             const on = props.flags[key];
-            const disabled = !props.onFlags || off;
+            const disabled = !props.onFlags;
             return (
-              <Box key={key} component="label" title={off ? GENERATE_NEEDS_TEMPLATE : USE_AS_HELP[key]}
+              <Box key={key} component="label" title={USE_AS_HELP[key]}
                 sx={{
                   display: 'flex', alignItems: 'center', gap: 1, height: 44, px: 1.5, borderRadius: '10px', fontSize: 15, whiteSpace: 'nowrap',
                   border: `1.5px solid ${on ? X.blue : X.line}`, bgcolor: on ? X.blueSoft : '#fff', color: disabled && !on ? X.muted : X.text,
@@ -256,8 +267,9 @@ function OriginalEditor(props: Inner) {
   const initialType = question ? undefined : props.initialType;
   const base = useMemo(() => {
     const draft = draftOf(exercise, question);
-    return initialType == null ? draft : { ...draft, questionType: initialType, groups: starter(initialType), mode: props.initialMode === 'template' && initialType !== 13 ? ('template' as const) : ('regular' as const) };
-  }, [exercise, question, initialType, props.initialMode]);
+    return initialType == null ? draft : { ...draft, questionType: initialType, groups: starter(initialType), mode: props.initialMode === 'template' && initialType !== 13 ? ('template' as const) : ('regular' as const),
+      ...(props.initialMode === 'template' && props.initialVariables?.length ? { variables: props.initialVariables, generateQuestion: true } : {}) };
+  }, [exercise, question, initialType, props.initialMode, props.initialVariables]);
   // Seed of the Template samples and of the phone preview ("New samples" changes it).
   const [seed, setSeed] = useState(1);
   const [d, setD] = useState<Draft>(base);
@@ -275,15 +287,7 @@ function OriginalEditor(props: Inner) {
   const origCode = original ? shortCode(original) : '';
   // Generate question follows Regular / Template: only a Template (variables with min and max) generates questions.
   const set = (next: Draft) => { setD({ ...next, generateQuestion: next.mode === 'template' }); setServerProblems([]); };
-  /** The Generate question tick: on makes a Template, with a first variable to fill in (min and max); off goes back to Regular. */
-  const [modeRequest, setModeRequest] = useState<{ mode: ExerciseMode; n: number } | null>(null);
-  const tickGenerate = (on: boolean) => {
-    if (on && !d.variables.length) {
-      set({ ...d, mode: 'template', deleteVariables: false, variables: [{ key: newKey(), name: 'a', min: '1', max: '10', formula: '' }] });
-      return;
-    }
-    setModeRequest((r) => ({ mode: on ? 'template' : 'regular', n: (r?.n ?? 0) + 1 }));
-  };
+
 
   const save = async () => {
     setBusy('save');
@@ -319,8 +323,7 @@ function OriginalEditor(props: Inner) {
   const header = (
     <Header title={`Edit exercise ${props.index + 1}`} nameLabel="Name" name={d.name} onName={readOnly ? undefined : (v) => set({ ...d, name: v })} questionType={picked == null ? null : d.questionType}
       flags={{ isAha: d.isAha, isExercise: d.isExercise, isChallenge: d.isChallenge, generateQuestion: d.mode === 'template' }}
-      onFlags={readOnly ? undefined : (v) => (v.generateQuestion !== (d.mode === 'template') ? tickGenerate(v.generateQuestion) : set({ ...d, ...v }))}
-      generateOff={!canBeTemplate(d.questionType)}
+      onFlags={readOnly ? undefined : (v) => set({ ...d, ...v, generateQuestion: d.mode === 'template' })} questionMode={d.mode}
       badge={dirty ? <StatusChip tone="New">Not saved</StatusChip> : undefined}
       onDelete={canEdit ? () => setConfirm('delete') : undefined} onClose={close} />
   );
@@ -357,7 +360,7 @@ function OriginalEditor(props: Inner) {
           <> Variables in double braces (e.g. {'{{n}}'}) get new values each time; the phone shows a sample.</>
         )}
       </InfoBox>
-      <TemplatePanel d={d} set={set} readOnly={readOnly} seed={seed} onSeed={() => setSeed((x) => x + 1)} hideSwitch request={modeRequest} />
+      <TemplatePanel d={d} set={set} readOnly={readOnly} seed={seed} onSeed={() => setSeed((x) => x + 1)} hideSwitch />
       {isBlank ? (
         <>
           <FormRow label="Mode">
@@ -579,7 +582,7 @@ function TranslationEditor(props: Inner) {
   const header = (
     <Header title={`Translate exercise ${props.index + 1}`} nameLabel={`Name · ${lang.name}`} name={draft[nameKey] ?? ''} onName={canEdit ? (v) => setDraft((x) => ({ ...x, [nameKey]: v })) : undefined}
       nameNote={<Box component="span" sx={{ fontSize: 12, color: X.muted, display: 'flex', gap: '6px', alignItems: 'center' }}><LangCode small>{origCode}</LangCode>{exercise.name}</Box>}
-      questionType={question?.questionType ?? null} flags={{ ...flagsOf(exercise), generateQuestion: question?.questionbankType === 'template' }}
+      questionType={question?.questionType ?? null} flags={{ ...flagsOf(exercise), generateQuestion: question?.questionbankType === 'template' }} questionMode={question ? (question.questionbankType === 'template' ? 'template' : 'regular') : undefined}
       badge={changed.length ? <StatusChip tone="New">Not saved</StatusChip> : undefined}
       onClose={props.onClose} />
   );
