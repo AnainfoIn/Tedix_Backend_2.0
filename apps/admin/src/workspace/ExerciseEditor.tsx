@@ -1,12 +1,11 @@
 import { Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Typography } from '@mui/material';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useNotify } from 'react-admin';
-import { canBeTemplate, ExerciseMode, REGULAR_ONLY_REASON } from '../../../api/src/generate-question/exercise-mode';
 import { ApiError } from '../api';
 import { AnswersEditor } from './AnswersEditor';
 import { ExercisePhone, PhoneContent } from './ExercisePhone';
 import {
-  blankCount, bodyOf, DGroup, Draft, draftOf, flagLock, Flags, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
+  blankCount, bodyOf, DGroup, Draft, draftOf, FLAG_LABELS, Flags, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
 } from './exerciseModel';
 import { ChipTone, ContentField, FormRow, LangCode, Segmented, Shown, StatusChip, X } from './exerciseUi';
 import { shortCode } from './MicroLessonWorkspace';
@@ -81,16 +80,16 @@ const EDITOR_SX = { '& .xf-label': caps, '& .xf-note': { ...caps, ml: '-4px', '&
 
 /* ------------------------------------------------------------------ header: title, Name, Use as */
 
-const USE_AS: Array<[keyof Flags | 'generate', string, string]> = [
-  ['isExercise', 'Exercise', 'Students get it in the lesson.'],
-  ['isChallenge', 'Challenge', 'The app can pick it for challenges.'],
-  ['isAha', 'AHA', 'An AHA moment: neither an exercise nor a challenge.'],
-  ['generate', 'Generate question', 'New numbers each time: the question\'s variables in double braces ({{a}}) get new values for every student.'],
-];
+const USE_AS_HELP: Record<keyof Flags, string> = {
+  isExercise: 'Students get it in the lesson.',
+  isChallenge: 'The app can pick it for challenges.',
+  isAha: 'An AHA moment.',
+  generateQuestion: 'Marks the exercise for generateQuestion. It does not make it a Template.',
+};
 
 function Header(props: {
   title: ReactNode; nameLabel: string; name: string; onName?: (v: string) => void; nameNote?: ReactNode; questionType: number | null;
-  flags: Flags; onFlags?: (v: Flags) => void; generate: boolean; generateLock?: string | null; onGenerate?: (v: boolean) => void; badge?: ReactNode; onDelete?: () => void; onClose: () => void;
+  flags: Flags; onFlags?: (v: Flags) => void; badge?: ReactNode; onDelete?: () => void; onClose: () => void;
 }) {
   const t = props.questionType == null ? null : typeOf(props.questionType);
   return (
@@ -116,20 +115,18 @@ function Header(props: {
       <Box role="group" aria-labelledby="ex-use-as" sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         <Box id="ex-use-as" component="span" className="xf-label">Use as</Box>
         <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-          {USE_AS.map(([key, label, help]) => {
-            const isGen = key === 'generate';
-            const on = isGen ? props.generate : props.flags[key];
-            const lock = isGen ? (props.generateLock ?? null) : flagLock(props.flags, key);
-            const disabled = isGen ? !props.onGenerate || (!!lock && !on) : !props.onFlags || !!lock;
+          {FLAG_LABELS.map(([key, label]) => {
+            const on = props.flags[key];
+            const disabled = !props.onFlags;
             return (
-              <Box key={key} component="label" title={lock ?? help}
+              <Box key={key} component="label" title={USE_AS_HELP[key]}
                 sx={{
                   display: 'flex', alignItems: 'center', gap: 1, height: 44, px: 1.5, borderRadius: '10px', fontSize: 15, whiteSpace: 'nowrap',
                   border: `1.5px solid ${on ? X.blue : X.line}`, bgcolor: on ? X.blueSoft : '#fff', color: disabled && !on ? X.muted : X.text,
                   cursor: disabled ? 'default' : 'pointer',
                 }}>
                 <input type="checkbox" checked={on} disabled={disabled}
-                  onChange={(e) => (isGen ? props.onGenerate?.(e.target.checked) : props.onFlags?.(withFlag(props.flags, key, e.target.checked)))}
+                  onChange={(e) => props.onFlags?.(withFlag(props.flags, key, e.target.checked))}
                   style={{ width: 18, height: 18, margin: 0, accentColor: X.blue }} />
                 {label}
               </Box>
@@ -261,8 +258,6 @@ function OriginalEditor(props: Inner) {
   }, [exercise, question, initialType, props.initialMode]);
   // Seed of the Template samples and of the phone preview ("New samples" changes it).
   const [seed, setSeed] = useState(1);
-  /** The Generate question tick asks the Template panel to switch (it shows the conversion dialogs when values must be chosen). */
-  const [modeRequest, setModeRequest] = useState<{ mode: ExerciseMode; n: number } | null>(null);
   const [d, setD] = useState<Draft>(base);
   const [picked, setPicked] = useState<number | null>(question ? question.questionType : initialType ?? null);
   const [busy, setBusy] = useState<null | 'save' | 'delete'>(null);
@@ -311,9 +306,7 @@ function OriginalEditor(props: Inner) {
 
   const header = (
     <Header title={`Edit exercise ${props.index + 1}`} nameLabel="Name" name={d.name} onName={readOnly ? undefined : (v) => set({ ...d, name: v })} questionType={picked == null ? null : d.questionType}
-      flags={{ isAha: d.isAha, isExercise: d.isExercise, isChallenge: d.isChallenge }} onFlags={readOnly ? undefined : (v) => set({ ...d, ...v })}
-      generate={d.mode === 'template'} generateLock={canBeTemplate(d.questionType) ? null : REGULAR_ONLY_REASON}
-      onGenerate={readOnly ? undefined : (v) => setModeRequest((r) => ({ mode: v ? 'template' : 'regular', n: (r?.n ?? 0) + 1 }))}
+      flags={{ isAha: d.isAha, isExercise: d.isExercise, isChallenge: d.isChallenge, generateQuestion: d.generateQuestion }} onFlags={readOnly ? undefined : (v) => set({ ...d, ...v })}
       badge={dirty ? <StatusChip tone="New">Not saved</StatusChip> : undefined}
       onDelete={canEdit ? () => setConfirm('delete') : undefined} onClose={close} />
   );
@@ -350,7 +343,7 @@ function OriginalEditor(props: Inner) {
           <> Variables in double braces (e.g. {'{{n}}'}) get new values each time; the phone shows a sample.</>
         )}
       </InfoBox>
-      <TemplatePanel d={d} set={set} readOnly={readOnly} seed={seed} onSeed={() => setSeed((x) => x + 1)} hideSwitch request={modeRequest} />
+      <TemplatePanel d={d} set={set} readOnly={readOnly} seed={seed} onSeed={() => setSeed((x) => x + 1)} />
       {isBlank ? (
         <>
           <FormRow label="Mode">
@@ -572,7 +565,7 @@ function TranslationEditor(props: Inner) {
   const header = (
     <Header title={`Translate exercise ${props.index + 1}`} nameLabel={`Name · ${lang.name}`} name={draft[nameKey] ?? ''} onName={canEdit ? (v) => setDraft((x) => ({ ...x, [nameKey]: v })) : undefined}
       nameNote={<Box component="span" sx={{ fontSize: 12, color: X.muted, display: 'flex', gap: '6px', alignItems: 'center' }}><LangCode small>{origCode}</LangCode>{exercise.name}</Box>}
-      questionType={question?.questionType ?? null} flags={flagsOf(exercise.categoryType, exercise.isAha)} generate={question?.questionbankType === 'template'}
+      questionType={question?.questionType ?? null} flags={flagsOf(exercise)}
       badge={changed.length ? <StatusChip tone="New">Not saved</StatusChip> : undefined}
       onClose={props.onClose} />
   );

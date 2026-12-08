@@ -29,10 +29,15 @@ export interface ExerciseInput {
   name: string;
   isAha: boolean;
   /**
-   * Exercise / Challenge ticks (Rails enum: 0 exercise, 1 challenge, 2 both). Null keeps the current one.
-   * An AHA exercise is neither and is saved as 0, so the app never picks it as a challenge.
+   * category_type (Rails enum: 0 exercise, 1 challenge, 2 both). Null keeps the current one. With the
+   * Exercise / Challenge ticks it follows them (Challenge alone 1, both 2, otherwise 0).
    */
   categoryType: number | null;
+  /**
+   * The editor's "Use as" ticks, each on its own (none is ticked by default and none clears another).
+   * Null when the body does not send them: the stored ticks stay as they are.
+   */
+  flags: ExerciseFlags | null;
   question: {
     id?: number | null;
     questionType: number;
@@ -52,6 +57,33 @@ export interface ExerciseInput {
   /** Regular only: also delete the variable rows (kept by default so switching back restores them). */
   deleteVariables: boolean;
 }
+
+export interface ExerciseFlags {
+  isExercise: boolean;
+  isChallenge: boolean;
+  generateQuestion: boolean;
+}
+
+/**
+ * The Exercise, Challenge and Generate question ticks (AHA is is_aha). Kept apart from category_type, which
+ * cannot say "neither" and is what the app reads; created by the API like the other admin_* tables.
+ */
+export const FLAGS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS admin_exercise_flags (
+  exercise_id bigint PRIMARY KEY,
+  is_exercise boolean NOT NULL DEFAULT false,
+  is_challenge boolean NOT NULL DEFAULT false,
+  generate_question boolean NOT NULL DEFAULT false,
+  updated_at timestamp(6) NOT NULL DEFAULT now()
+)`;
+
+/** The ticks from a body, or null when it sends none of them. */
+export function flagsOf(body: Record<string, any>): ExerciseFlags | null {
+  if (body == null || !['isExercise', 'isChallenge', 'generateQuestion'].some((k) => typeof body[k] === 'boolean')) return null;
+  return { isExercise: body.isExercise === true, isChallenge: body.isChallenge === true, generateQuestion: body.generateQuestion === true };
+}
+
+/** category_type for the ticks: Challenge alone 1, Challenge and Exercise 2, otherwise 0 (the Rails default). */
+export const categoryTypeOfFlags = (f: ExerciseFlags) => (f.isChallenge ? (f.isExercise ? 2 : 1) : 0);
 
 /** category_type values (Rails enum `exercise challenge both`). */
 export const CATEGORY_TYPES = [0, 1, 2];
@@ -86,8 +118,9 @@ export class ExerciseEditorService {
     if (!hint) problems.push('Hint is required');
     if (!solution) problems.push('Solution is required');
     if (idOf(q.id) !== null && Number.isNaN(idOf(q.id))) problems.push('Invalid question');
-    const categoryType = categoryTypeOf(body?.categoryType);
-    if (Number.isNaN(categoryType)) problems.push('Tick Exercise, Challenge or both');
+    const flags = flagsOf(body);
+    const categoryType = flags ? categoryTypeOfFlags(flags) : categoryTypeOf(body?.categoryType);
+    if (Number.isNaN(categoryType)) problems.push('Invalid Exercise / Challenge value');
     const groups: GroupInput[] = (Array.isArray(q.groups) ? q.groups : []).map((g: Row) => ({
       id: idOf(g?.id),
       shapeType: g?.shapeType ? String(g.shapeType) : null,
@@ -118,7 +151,8 @@ export class ExerciseEditorService {
     return {
       name,
       isAha: !!body?.isAha,
-      categoryType: body?.isAha ? 0 : categoryType,
+      categoryType,
+      flags,
       question: { id: idOf(q.id), questionType, question, questionBody: text(q.questionBody) || null, hint, solution, groups },
       mode,
       variables,
@@ -165,6 +199,20 @@ export class ExerciseEditorService {
     }
   }
 
+  private flagsTable: Promise<unknown> | null = null;
+
+  /** Stores the Use as ticks of an exercise (the table is created on first use). */
+  private async writeFlags(db: Pick<PrismaService, '$executeRawUnsafe'>, exerciseId: number, f: ExerciseFlags) {
+    this.flagsTable ??= this.prisma.$executeRawUnsafe(FLAGS_TABLE_SQL).catch((e) => { this.flagsTable = null; throw e; });
+    await this.flagsTable;
+    await db.$executeRawUnsafe(
+      `INSERT INTO admin_exercise_flags (exercise_id, is_exercise, is_challenge, generate_question, updated_at) VALUES ($1, $2, $3, $4, now())
+       ON CONFLICT (exercise_id) DO UPDATE SET is_exercise = EXCLUDED.is_exercise, is_challenge = EXCLUDED.is_challenge,
+         generate_question = EXCLUDED.generate_question, updated_at = now()`,
+      exerciseId, f.isExercise, f.isChallenge, f.generateQuestion,
+    );
+  }
+
   async save(exerciseId: number, body: Record<string, any>) {
     const input = ExerciseEditorService.parse(body);
     const [exercise] = await this.prisma.$queryRawUnsafe<Row[]>('SELECT id, micro_lesson_id FROM bx_block_assessmenttest_assessments WHERE id = $1', exerciseId);
@@ -195,6 +243,7 @@ export class ExerciseEditorService {
         'UPDATE bx_block_assessmenttest_assessments SET name = $1, is_aha = $2, category_type = COALESCE($3::int, category_type), updated_at = now() WHERE id = $4',
         input.name, input.isAha, input.categoryType, exerciseId,
       );
+      if (input.flags) await this.writeFlags(tx, exerciseId, input.flags);
 
       let questionId = q.id;
       if (questionId != null) {
@@ -282,8 +331,9 @@ export class ExerciseEditorService {
     const problems: string[] = [];
     if (name.length < 2) problems.push('Name needs at least 2 characters');
     if (name.length > 100) problems.push('Name can have at most 100 characters');
-    const categoryType = categoryTypeOf(body?.categoryType);
-    if (Number.isNaN(categoryType)) problems.push('Tick Exercise, Challenge or both');
+    const flags = flagsOf(body);
+    const categoryType = flags ? categoryTypeOfFlags(flags) : categoryTypeOf(body?.categoryType);
+    if (Number.isNaN(categoryType)) problems.push('Invalid Exercise / Challenge value');
     if (problems.length) throw new BadRequestException({ message: problems.join('. '), problems });
     const [ml] = await this.prisma.$queryRawUnsafe<Row[]>(
       `SELECT ${HIERARCHY.join(', ')} FROM bx_block_profile_micro_lessons WHERE id = $1`,
@@ -301,10 +351,11 @@ export class ExerciseEditorService {
        VALUES ($1, $2, $3, $4, ${HIERARCHY.map((_, i) => `$${i + 5}`).join(', ')}, now(), now()) RETURNING id`,
       microLessonId,
       name,
-      body?.isAha ? 0 : (categoryType ?? 0),
+      categoryType ?? 0,
       !!body?.isAha,
       ...HIERARCHY.map((c) => ml[c] ?? null),
     );
+    if (flags) await this.writeFlags(this.prisma, Number(row.id), flags);
     return { data: { id: Number(row.id), name } };
   }
 

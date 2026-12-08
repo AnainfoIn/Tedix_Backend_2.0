@@ -12,7 +12,7 @@ import { ApiError, apiFetch } from '../api';
 import { AddExerciseDialog } from './AddExerciseDialog';
 import { ExerciseEditor } from './ExerciseEditor';
 import { modeTagOf } from './TemplatePanel';
-import { TYPES, typeOf } from './exerciseModel';
+import { flagsOf, TYPES, typeOf } from './exerciseModel';
 import { FilesPane } from './FilesPane';
 import { TextPane } from './TextPane';
 import { TranslateDialog } from './TranslateDialog';
@@ -476,8 +476,9 @@ function ExerciseList(props: {
                   <Typography sx={{ fontSize: 13.5 }} noWrap>{ty ? ty.name : '—'}</Typography>
                 </Stack>
                 <Stack direction="row" spacing={0.75} useFlexGap flexWrap="wrap">
-                  {e.isAha && <Chip size="small" label="AHA" sx={tag('#E8F0FE', '#174AA6')} />}
-                  {!e.isAha && (e.categoryType === 1 || e.categoryType === 2) && <Chip size="small" label={e.categoryType === 2 ? 'Challenge + Exercise' : 'Challenge'} sx={tag('#E6F4EA', '#1E6B3A')} />}
+                  {flagsOf(e).isAha && <Chip size="small" label="AHA" sx={tag('#E8F0FE', '#174AA6')} />}
+                  {flagsOf(e).isChallenge && <Chip size="small" label={flagsOf(e).isExercise ? 'Challenge + Exercise' : 'Challenge'} sx={tag('#E6F4EA', '#1E6B3A')} />}
+                  {flagsOf(e).generateQuestion && <Chip size="small" label="Generate question" sx={tag('#FFF4E5', '#8A4B00')} />}
                   {modeTags.slice(0, 1).map((m) => <Chip key={m.label} size="small" label={m.label} title={m.title} sx={m.problem ? tag('#FDECEA', '#A42A1F') : tag('#F3E5F5', '#6A1B9A')} />)}
                   {e.needsReview && <Chip size="small" label="Check type" title={e.reviewNote ?? undefined} sx={tag('#FFF4E0', '#8A4B00')} />}
                 </Stack>

@@ -2,7 +2,7 @@ import { Box, CircularProgress, Dialog, Typography } from '@mui/material';
 import { useEffect, useState } from 'react';
 import { canBeTemplate } from '../../../api/src/generate-question/exercise-mode';
 import { ApiError } from '../api';
-import { categoryTypeOf, DEFAULT_FLAGS, FLAG_LABELS, flagLock, TYPES, withFlag } from './exerciseModel';
+import { categoryTypeOf, DEFAULT_FLAGS, FLAG_LABELS, TYPES, withFlag } from './exerciseModel';
 import { Segmented, Shown, X } from './exerciseUi';
 import { analysePaste, createExercise, ImportItem, ImportMode, ImportPreview, ImportQuestion, PasteAnalysis, previewImport, saveImport } from './types';
 
@@ -131,7 +131,7 @@ export function AddExerciseDialog(props: {
         used.push(n);
         return { ...it, name: n };
       });
-      const r = await saveImport({ microLessonId: props.microLessonId, isAha, categoryType, items });
+      const r = await saveImport({ microLessonId: props.microLessonId, isAha, categoryType, isExercise: flags.isExercise, isChallenge: flags.isChallenge, generateQuestion: flags.generateQuestion, items });
       const first = firstMade ?? r.created[0]?.exerciseId ?? null;
       if (!r.failed.length && first != null) {
         await props.onCreated(first, type.legacy[0], mode);
@@ -173,7 +173,7 @@ export function AddExerciseDialog(props: {
     setBusy(true);
     setError(null);
     try {
-      const { data } = await createExercise({ microLessonId: props.microLessonId, name, isAha, categoryType });
+      const { data } = await createExercise({ microLessonId: props.microLessonId, name, isAha, categoryType, isExercise: flags.isExercise, isChallenge: flags.isChallenge, generateQuestion: flags.generateQuestion });
       await props.onCreated(data.id, type.legacy[0], mode);
     } catch (e) {
       const body = e instanceof ApiError ? (e.body as { problems?: string[] } | null) : null;
@@ -203,16 +203,12 @@ export function AddExerciseDialog(props: {
             style={{ height: 38, border: '1px solid #C5CAD3', borderRadius: 8, padding: '0 12px', font: '400 14px Inter, sans-serif', color: X.text }} />
         </Box>
         <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', columnGap: 2.5, rowGap: 1, fontSize: 14, pt: { xs: 0, sm: '22px' } }}>
-          {FLAG_LABELS.map(([key, label]) => {
-            const lock = flagLock(flags, key);
-            return (
-              <Box key={key} component="label" title={lock ?? undefined}
-                sx={{ display: 'flex', alignItems: 'center', gap: 1.25, color: lock && !flags[key] ? X.muted : undefined }}>
-                <input type="checkbox" checked={flags[key]} disabled={!!lock} onChange={(e) => setFlags(withFlag(flags, key, e.target.checked))}
-                  style={{ width: 18, height: 18, accentColor: X.blue }} />{label}
-              </Box>
-            );
-          })}
+          {FLAG_LABELS.map(([key, label]) => (
+            <Box key={key} component="label" sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+              <input type="checkbox" checked={flags[key]} onChange={(e) => setFlags(withFlag(flags, key, e.target.checked))}
+                style={{ width: 18, height: 18, accentColor: X.blue }} />{label}
+            </Box>
+          ))}
         </Box>
       </Box>
 

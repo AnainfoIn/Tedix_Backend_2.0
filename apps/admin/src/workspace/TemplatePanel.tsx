@@ -1,5 +1,5 @@
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Typography } from '@mui/material';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   canBeTemplate, checkExercise, ExerciseMode, ExerciseTexts, fixedValues, ModeCheck, modeOf, proposeTemplate, REGULAR_ONLY_REASON, samplesOf, usedVariables,
 } from '../../../api/src/generate-question/exercise-mode';
@@ -30,13 +30,7 @@ const small = { height: 30, px: 1.25, border: `1px solid ${X.blueLine}`, borderR
  * rendered with KaTeX like the fields. Switching shows the conversion dialogs (boards "ToRegular" and "ToTemplate").
  * LaTeX is never rewritten here: numbers in double braces (\frac{{1}}{{2}}) stay LaTeX grouping.
  */
-export function TemplatePanel({ d, set, readOnly, seed, onSeed, hideSwitch, request }: {
-  d: Draft; set: (d: Draft) => void; readOnly: boolean; seed: number; onSeed: () => void;
-  /** The editor's "Generate question" tick switches instead of the Regular / Template control; a Regular exercise then shows no panel. */
-  hideSwitch?: boolean;
-  /** A switch asked from outside (the Generate question tick): applied once per new `n`. */
-  request?: { mode: ExerciseMode; n: number } | null;
-}) {
+export function TemplatePanel({ d, set, readOnly, seed, onSeed }: { d: Draft; set: (d: Draft) => void; readOnly: boolean; seed: number; onSeed: () => void }) {
   const [dialog, setDialog] = useState<null | 'toRegular' | 'toTemplate'>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const allowed = canBeTemplate(d.questionType);
@@ -63,13 +57,6 @@ export function TemplatePanel({ d, set, readOnly, seed, onSeed, hideSwitch, requ
     }
     return d.variables.length ? set({ ...d, mode: 'template', deleteVariables: false }) : setDialog('toTemplate');
   };
-  const handled = useRef(request?.n ?? 0);
-  useEffect(() => {
-    if (!request || request.n === handled.current) return;
-    handled.current = request.n;
-    if (allowed || request.mode === 'regular') switchTo(request.mode);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [request?.n]);
   const setVar = (key: string, patch: Partial<DVar>) => set({ ...d, variables: d.variables.map((v) => (v.key === key ? { ...v, ...patch } : v)) });
   const copy = (text: string) => {
     void navigator.clipboard?.writeText(text).catch(() => undefined);
@@ -80,28 +67,14 @@ export function TemplatePanel({ d, set, readOnly, seed, onSeed, hideSwitch, requ
     [texts.question, texts.questionBody, texts.hint, texts.solution, ...texts.groups.flatMap((g) => g.options.map((o) => o.option))]
       .reduce((n, f) => n + placeholdersIn(f).filter((p) => p.names.includes(name)).length, 0);
 
-  if (hideSwitch && d.mode !== 'template') {
-    return (
-      <>
-        {dialog === 'toRegular' && (
-          <ToRegularDialog d={d} randomNames={randomNames} first={samplesOf(texts, vars, 1, seed)[0]?.values ?? {}}
-            onCancel={() => setDialog(null)} onApply={(next) => { setDialog(null); set(next); }} />
-        )}
-        {dialog === 'toTemplate' && (
-          <ToTemplateDialog d={d} onCancel={() => setDialog(null)} onApply={(next) => { setDialog(null); set(next); }} />
-        )}
-      </>
-    );
-  }
-
   return (
     <Box component="section" aria-label="Regular or Template" sx={{ border: `1px solid ${d.mode === 'template' ? X.blueLine : X.line}`, bgcolor: d.mode === 'template' ? '#F7FAFF' : X.soft, borderRadius: '10px', p: '12px 14px', display: 'flex', flexDirection: 'column', gap: 1.25 }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-        <Box sx={{ fontWeight: 600 }}>{hideSwitch ? 'Variables' : 'Values'}</Box>
-        {!hideSwitch && <Box sx={{ width: 260 }}>
+        <Box sx={{ fontWeight: 600 }}>Values</Box>
+        <Box sx={{ width: 260 }}>
           <Segmented label="Regular or Template" value={d.mode} maxWidth={260}
             options={[['regular', 'Regular', readOnly], ['template', 'Template', readOnly || !allowed]]} onChange={switchTo} />
-        </Box>}
+        </Box>
         <Box component="span" sx={{ fontSize: 12.5, color: X.muted, flex: '1 1 260px' }}>
           {!allowed ? REGULAR_ONLY_REASON
             : d.mode === 'regular' ? 'Students see exactly what is saved, in every lesson, challenge and AHA.'
