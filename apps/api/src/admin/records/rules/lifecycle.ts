@@ -20,6 +20,11 @@ export interface LifecycleOptions {
   activity: Array<{ table: string; column: string }>;
   /** Wording for "live" in the lock message. */
   liveWords?: string;
+  /**
+   * A closed or ended one that nobody took part in (no activity rows) can be edited again like
+   * a draft: new name, content and dates, then published again.
+   */
+  reopenUnplayed?: boolean;
 }
 
 const DRAFT = 0;
@@ -66,8 +71,11 @@ export function lifecycleHooks(o: LifecycleOptions): ResourceHooks {
       const wasStatus = Number(current.status);
       const wasStart = time(current[o.start]);
       const wasEnd = time(current[o.end]);
-      const fullyLocked = wasStatus === CLOSED || (!!wasEnd && wasEnd <= now);
-      const locked = (wasStatus === PUBLISHED && !!wasStart && wasStart <= now) || (await hasActivity(prisma, current.id));
+      const activity = await hasActivity(prisma, current.id);
+      const over = wasStatus === CLOSED || (!!wasEnd && wasEnd <= now);
+      const reopened = !!o.reopenUnplayed && over && !activity;
+      const fullyLocked = over && !reopened;
+      const locked = !reopened && ((wasStatus === PUBLISHED && !!wasStart && wasStart <= now) || activity);
       if (locked) {
         for (const field of o.locked) {
           if (field in input && !same(values[field], current[field])) {

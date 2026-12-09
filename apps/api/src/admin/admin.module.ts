@@ -17,6 +17,8 @@ import { LatexController } from './latex/latex.controller';
 import { LatexService } from './latex/latex.service';
 import { CurriculumController } from './curriculum/curriculum.controller';
 import { CurriculumService } from './curriculum/curriculum.service';
+import { WeeklyChallengeExercisesController } from './weekly-challenges/weekly-challenge-exercises.controller';
+import { WeeklyChallengeExercisesService } from './weekly-challenges/weekly-challenge-exercises.service';
 import { ExerciseEditorController } from './exercises/exercise-editor.controller';
 import { ExerciseEditorService } from './exercises/exercise-editor.service';
 import { TranslationsController } from './translations/translations.controller';
@@ -41,7 +43,7 @@ import { AccountService } from './account/account.service';
 
 /** Admin panel API (replaces ActiveAdmin). Each migrated module adds its admin controllers here. */
 @Module({
-  controllers: [AdminAuthController, AccountController, DashboardController, AnalyticsController, RolesController, AdminUsersController, NotificationsController, LatexController, TranslationsController, PageTranslationsController, ExerciseEditorController, GenerateQuestionController, CurriculumController, TipRewardsController, CampaignRewardsController, MonthlyRewardWinnersController, LanguageUsageController, ...CONTENT_CONTROLLERS, ...RECORD_CONTROLLERS],
-  providers: [AdminTokenService, AdminAuthGuard, AdminAuthService, LoginRateLimiter, RolesService, AdminUsersService, ContentsService, RecordsService, NotificationsService, LatexService, TranslationsService, ExerciseEditorService, GenerateQuestionService, ExerciseWriter, CurriculumService, ContentStatsService, TipRewardsService, RewardClaimsService, LanguageUsageService, PageTranslationsService, AccountService],
+  controllers: [AdminAuthController, AccountController, DashboardController, AnalyticsController, RolesController, AdminUsersController, NotificationsController, LatexController, TranslationsController, PageTranslationsController, ExerciseEditorController, GenerateQuestionController, CurriculumController, WeeklyChallengeExercisesController, TipRewardsController, CampaignRewardsController, MonthlyRewardWinnersController, LanguageUsageController, ...CONTENT_CONTROLLERS, ...RECORD_CONTROLLERS],
+  providers: [AdminTokenService, AdminAuthGuard, AdminAuthService, LoginRateLimiter, RolesService, AdminUsersService, ContentsService, RecordsService, NotificationsService, LatexService, TranslationsService, ExerciseEditorService, GenerateQuestionService, ExerciseWriter, CurriculumService, WeeklyChallengeExercisesService, ContentStatsService, TipRewardsService, RewardClaimsService, LanguageUsageService, PageTranslationsService, AccountService],
 })
 export class AdminModule {}

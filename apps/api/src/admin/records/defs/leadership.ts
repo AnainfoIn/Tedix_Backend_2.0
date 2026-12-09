@@ -164,6 +164,8 @@ export const LEADERSHIP: ResourceDef[] = [
       { name: 'weekEndDate', label: 'End date', type: 'datetime', required: true, filter: true },
       ...CONTENT_REFS,
       { name: 'status', type: 'enum', choices: STATUS_CHOICES, required: true, defaultValue: 0, filter: true },
+      // How many times students played it: 0 means a closed or ended one can still be edited.
+      { name: 'played', label: 'Times played', expr: '(SELECT COUNT(*)::int FROM weekly_challenge_sessions s WHERE s.weekly_challenge_id = t.id)', type: 'integer', form: false, list: false },
       ...timestamps(),
     ],
   },
