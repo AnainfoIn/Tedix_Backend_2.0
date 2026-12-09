@@ -27,6 +27,9 @@ import { ProfileService } from './profile/profile.service';
 import { PuzzleMixController } from './puzzle-mix/puzzle-mix.controller';
 import { PuzzleMixService } from './puzzle-mix/puzzle-mix.service';
 import { PracticeController } from './practice/practice.controller';
+import { ShadowRewardService } from './rewards/shadow-reward.service';
+import { TrainingArenaController } from './training-arena/training-arena.controller';
+import { TrainingArenaService } from './training-arena/training-arena.service';
 import { PracticeService } from './practice/practice.service';
 
 /**
@@ -36,7 +39,7 @@ import { PracticeService } from './practice/practice.service';
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -57,6 +60,8 @@ import { PracticeService } from './practice/practice.service';
     ProfileService,
     PracticeService,
     PuzzleMixService,
+    TrainingArenaService,
+    ShadowRewardService,
     CurriculumService,
   ],
 })

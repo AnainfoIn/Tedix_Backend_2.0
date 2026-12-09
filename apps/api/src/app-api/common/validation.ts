@@ -42,12 +42,28 @@ export class ZodPipe<S extends z.ZodType> implements PipeTransform<unknown, z.ou
 export const ApiJsonBody = (schema: z.ZodType, description?: string) =>
   ApiBody({ required: true, description, schema: jsonSchema(schema, 'input') });
 
-/** Documents the success response: `{ data: <schema> }`. */
-export const ApiData = (status: number, description: string, schema: z.ZodType) =>
+/**
+ * Documents the success response: `{ data: <schema> }`, with an example of `data` when given (the examples of the
+ * exercise flows are checked against their schemas in exercise-session.examples.spec.ts).
+ */
+export const ApiData = (status: number, description: string, schema: z.ZodType, example?: unknown) => {
+  const body = { type: 'object', required: ['data'], properties: { data: jsonSchema(schema, 'output') } };
+  return example === undefined
+    ? ApiResponse({ status, description, schema: body })
+    : ApiResponse({ status, description, content: { 'application/json': { schema: body, example: { data: example } } } });
+};
+
+/** As ApiData, with several named examples (Swagger shows a picker), e.g. the different results of an answer. */
+export const ApiDataExamples = (status: number, description: string, schema: z.ZodType, examples: Record<string, { summary: string; value: unknown }>) =>
   ApiResponse({
     status,
     description,
-    schema: { type: 'object', required: ['data'], properties: { data: jsonSchema(schema, 'output') } },
+    content: {
+      'application/json': {
+        schema: { type: 'object', required: ['data'], properties: { data: jsonSchema(schema, 'output') } },
+        examples: Object.fromEntries(Object.entries(examples).map(([k, e]) => [k, { summary: e.summary, value: { data: e.value } }])),
+      },
+    },
   });
 
 const errorSchema = (codes: ErrorCode[]) => ({
