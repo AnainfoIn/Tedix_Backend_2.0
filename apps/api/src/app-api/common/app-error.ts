@@ -41,9 +41,11 @@ export const ERROR_CODES = {
   NO_EXERCISE: 'No exercise is available here yet',
   ATTEMPT_INVALID: 'This attempt is not valid any more: get the exercise again',
   PUZZLE_NOT_AVAILABLE: 'This lesson has no Challenge exercises for Puzzle Mix yet',
-  NOT_CURRENT_QUESTION: 'Answer the questions in order',
-  SESSION_NOT_COMPLETED: 'Complete the Puzzle Mix first',
+  NOT_CURRENT_EXERCISE: 'Answer the exercises in order',
+  SESSION_NOT_COMPLETED: 'Complete the run first',
   SHADOW_ALREADY_UNLOCKED: 'The Shadow was already earned',
+  SHADOW_NOT_EARNED: 'Not enough correct answers for the Shadow',
+  SESSION_PAUSED: 'The session is paused: open it again (start) to continue',
   REQUEST_ID_REUSED: 'This requestId was already used for a different action',
   INTERNAL_ERROR: 'Something went wrong on our side',
 } as const;

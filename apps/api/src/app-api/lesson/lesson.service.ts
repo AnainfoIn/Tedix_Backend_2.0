@@ -7,7 +7,8 @@ import { APP_ENV } from '../../config/env.module';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
 import { AppError } from '../common/app-error';
-import { SESSION_IDLE_CUTOFF_SQL } from '../common/lesson-session.constants';
+import { exerciseState, progressOf, sessionFields } from '../common/exercise-session';
+import { CLOCK_COLUMNS, creditForCall, creditOnResume } from '../common/session-clock';
 import { XP_KEYS, XpService } from '../xp/xp.service';
 import { ContentVersionsService } from './content-versions.service';
 import { ExerciseContent, generateVariant, isGradable, kindOf, loadLessonContent, MicroLessonContent } from './exercise-content';
@@ -19,13 +20,11 @@ import { ATTEMPT_STATUS, lessonAttemptXpMetadata, railsGrade, SESSION_STATUS, se
 type Tx = Prisma.TransactionClient;
 type Row = Record<string, any>;
 
-/** Time counted per call at most, so a phone left open does not add hours to the lesson minutes. */
-export const MAX_SECONDS_PER_CALL = 600;
 const CLOSED = new Set(['correct', 'solution', 'skipped', 'revealed']);
 const STATUS_NAME = ['started', 'completed', 'exited'] as const;
 const FLOW_VERSION = 2;
 
-export type ExerciseAction = 'answer' | 'hint' | 'solution' | 'skip' | 'reveal';
+export type ExerciseAction = 'answer' | 'hint' | 'solution' | 'skip';
 
 interface SessionRow {
   id: bigint;
@@ -40,7 +39,10 @@ interface SessionRow {
   micro_lesson_versions: Record<string, string> | null;
   summary_video_xp: number | null;
   lesson_total_questions: number | null;
-  idle: boolean;
+  ended_reason: string | null;
+  paused_at: Date | null;
+  /** Seconds since the time mark (last_activity_at), by the database clock (common/session-clock). */
+  gap_seconds: number;
 }
 interface ItemRow {
   id: bigint;
@@ -65,12 +67,12 @@ interface ItemRow {
 }
 
 const SESSION_COLUMNS = Prisma.sql`id, account_id, lesson_id, status, started_at, completed_at, language_id, last_activity_at, flow_version,
-  micro_lesson_versions, summary_video_xp, lesson_total_questions,
-  (status = 0 AND COALESCE(last_activity_at, started_at) < ${SESSION_IDLE_CUTOFF_SQL}) AS idle`;
+  micro_lesson_versions, summary_video_xp, lesson_total_questions, ended_reason, ${CLOCK_COLUMNS}`;
 const ITEM_COLUMNS = Prisma.sql`id, position, micro_lesson_id, exercise_id, content_version_id, seed, generated, gradable, state, attempts, retry_count,
   hint_used, step_progress, final_answer, final_correct, xp_awarded, time_spent_seconds, last_request_id, last_response`;
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
 
+const sessionPaused = () => new AppError(409, 'SESSION_PAUSED', 'This lesson session is paused: open the lesson again (start) to continue.');
 const sessionClosed = (row: SessionRow) =>
   new AppError(409, 'SESSION_CLOSED', row.status === SESSION_STATUS.completed ? 'This lesson session is completed.' : 'This lesson session has ended. Start the lesson again.');
 const notFound = (what: string) => new AppError(404, 'NOT_FOUND', `${what} not found`);
@@ -79,6 +81,10 @@ const notFound = (what: string) => new AppError(404, 'NOT_FOUND', `${what} not f
  * The app lesson flow: sessions with frozen content, backend grading, retries and XP.
  * Every action locks the session row, then the exercise row, and saves the state change, the Rails
  * rows (lesson_attempts, lesson_sessions counters) and the XP award in one transaction.
+ * Time is the server's (common/session-clock), and only exercises are timed, as in Puzzle Mix and Training Arena:
+ * `shown` starts the clock on an exercise, its actions credit the stretch since the last call to it. Theory,
+ * videos and summaries are not timed (opened, summary-viewed and shown move the mark without crediting).
+ * Pause stops the clock and only the start call resumes. A session never expires: it ends by complete, exit or restart.
  */
 @Injectable()
 export class LessonService {
@@ -93,19 +99,23 @@ export class LessonService {
   /** The app's option keys of a session item (option-keys.ts). */
   private keys(i: Pick<ItemRow, 'seed'>, content: ExerciseContent): OptionKeys {
     const secret = this.env.app.jwtSecret;
-    if (!secret) throw new AppError(503, 'SERVICE_NOT_CONFIGURED', 'The lesson flow is not configured on the server (APP_JWT_SECRET).');
+    if (!secret) throw new AppError(503, 'SERVICE_NOT_CONFIGURED', 'The Lesson is not configured on the server (APP_JWT_SECRET).');
     return new OptionKeys(content, secret, i.seed);
   }
 
   private async ready() {
-    if (!(await hasDbChange(this.prisma, 'lessonFlow'))) {
-      throw new AppError(503, 'NEEDS_DB_CHANGE', 'The lesson flow needs database change 007 (content_versions, lesson_session_items).');
+    if (!(await hasDbChange(this.prisma, 'lessonFlow')) || !(await hasDbChange(this.prisma, 'sessionTime'))) {
+      throw new AppError(503, 'NEEDS_DB_CHANGE', 'The Lesson needs database changes 007 and 011 (lesson_session_items, paused_at).');
     }
   }
 
   // ------------------------------------------------------------------ sessions
 
-  /** Resumes the user's active session of this lesson, or starts one with the lesson's content frozen. */
+  /**
+   * Resumes the user's open session of this lesson (paused or not, however long ago), or starts one with the
+   * lesson's content frozen. Resuming clears the pause; the time away is not counted (a session left active
+   * because its pause call never arrived gets LOST_PAUSE_CREDIT_SECONDS of the gap at most, on its next open exercise).
+   */
   async start(accountId: bigint, lessonId: bigint, restart: boolean) {
     await this.ready();
     const { sessionId, resumed } = await this.prisma.$transaction(
@@ -113,14 +123,24 @@ export class LessonService {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`lesson-session:${accountId}:${lessonId}`}))`;
         const open = await tx.$queryRaw<SessionRow[]>`
           SELECT ${SESSION_COLUMNS} FROM lesson_sessions WHERE account_id = ${accountId} AND lesson_id = ${lessonId} AND status = 0 ORDER BY id DESC FOR UPDATE`;
-        const resumable = restart ? undefined : open.find((s) => s.flow_version === FLOW_VERSION && !s.idle);
+        const resumable = restart ? undefined : open.find((s) => s.flow_version === FLOW_VERSION);
         for (const s of open) {
           if (s === resumable) continue;
-          const reason = restart ? 'restarted' : s.flow_version === FLOW_VERSION ? 'expired' : 'replaced';
-          await tx.$executeRaw`UPDATE lesson_sessions SET status = ${SESSION_STATUS.exited}, ended_reason = ${reason}, updated_at = ${NOW} WHERE id = ${s.id}`;
+          const reason = s.flow_version === FLOW_VERSION ? 'restarted' : 'replaced';
+          await tx.$executeRaw`
+            UPDATE lesson_sessions SET status = ${SESSION_STATUS.exited}, ended_reason = ${reason}, completed_at = ${NOW}, paused_at = NULL, updated_at = ${NOW}
+            WHERE id = ${s.id}`;
         }
         if (resumable) {
-          await tx.$executeRaw`UPDATE lesson_sessions SET last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${resumable.id}`;
+          const resumedItems = await this.items(tx, resumable.id);
+          if (resumedItems.length && resumedItems.every((i) => CLOSED.has(i.state))) {
+            // Every exercise finished before completion became automatic: it completes now (the result screen).
+            await this.markCompleted(tx, resumable.id);
+            return { sessionId: resumable.id, resumed: true };
+          }
+          const credit = creditOnResume({ pausedAt: resumable.paused_at, gapSeconds: resumable.gap_seconds });
+          await this.creditNextExercise(tx, resumable.id, credit.seconds);
+          await tx.$executeRaw`UPDATE lesson_sessions SET paused_at = NULL, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${resumable.id}`;
           return { sessionId: resumable.id, resumed: true };
         }
 
@@ -163,11 +183,18 @@ export class LessonService {
     return this.view(accountId, sessionId, resumed);
   }
 
+  /** The user's latest Lesson session (any status), as Puzzle Mix and Training Arena; null when there is none. */
+  async current(accountId: bigint) {
+    await this.ready();
+    const [row] = await this.prisma.$queryRaw<{ id: bigint }[]>`
+      SELECT id FROM lesson_sessions WHERE account_id = ${accountId} AND flow_version = ${FLOW_VERSION} ORDER BY id DESC LIMIT 1`;
+    return row ? this.view(accountId, row.id) : null;
+  }
+
   /** The session with its frozen micro lessons and exercises (public content only) and each exercise's state. */
   async view(accountId: bigint, sessionId: bigint, resumed = false) {
     await this.ready();
-    let session = await this.ownSession(this.prisma, accountId, sessionId);
-    if (session.idle) session = await this.expire(session);
+    const session = await this.ownSession(this.prisma, accountId, sessionId);
     const items = await this.items(this.prisma, sessionId);
     const { contents, microLessons } = await this.contents(session, items);
     const links = await this.links([...contents.values()], microLessons);
@@ -188,45 +215,11 @@ export class LessonService {
     };
   }
 
-  /** Per exercise: the question as seen, the final answer, result, retries, hint, XP and time. */
-  async history(accountId: bigint, sessionId: bigint) {
-    await this.ready();
-    const session = await this.ownSession(this.prisma, accountId, sessionId);
-    const items = await this.items(this.prisma, sessionId);
-    const { contents, microLessons } = await this.contents(session, items);
-    const links = await this.links([...contents.values()], microLessons);
-    return {
-      session: this.summary(session, items, microLessons),
-      exercises: items.map((i) => ({
-        ...this.itemView(i, contents.get(String(i.id))!, links.images, true),
-        microLessonId: Number(i.micro_lesson_id),
-        timeSpentSeconds: i.time_spent_seconds,
-      })),
-    };
-  }
-
-  async complete(accountId: bigint, sessionId: bigint) {
-    await this.ready();
-    return this.prisma.$transaction(async (tx) => {
-      const session = await this.lockSession(tx, accountId, sessionId);
-      if (session.status === SESSION_STATUS.exited) throw sessionClosed(session);
-      const items = await this.items(tx, sessionId);
-      if (session.status === SESSION_STATUS.started) {
-        const open = items.filter((i) => !CLOSED.has(i.state));
-        if (open.length) {
-          throw new AppError(409, 'SESSION_INCOMPLETE', 'Finish every exercise before completing the lesson.', {
-            exercises: open.map((i) => `Exercise ${i.exercise_id} is not finished`),
-          });
-        }
-        await tx.$executeRaw`
-          UPDATE lesson_sessions SET status = ${SESSION_STATUS.completed}, completed_at = ${NOW}, ended_reason = 'completed', last_activity_at = ${NOW}, updated_at = ${NOW}
-          WHERE id = ${sessionId}`;
-      }
-      const done = await this.ownSession(tx, accountId, sessionId);
-      const s = this.summary(done, items, []);
-      const minutes = Math.floor(items.reduce((sum, i) => sum + i.time_spent_seconds, 0) / 60);
-      return { ...s, grade: railsGrade(s.progress.correctFirstTry, done.lesson_total_questions ?? 0), minutes };
-    });
+  /** Completes the session (the Rails status completed counts it for daily goals and the curriculum). */
+  private async markCompleted(tx: Tx, sessionId: bigint) {
+    await tx.$executeRaw`
+      UPDATE lesson_sessions SET status = ${SESSION_STATUS.completed}, completed_at = ${NOW}, ended_reason = 'completed', paused_at = NULL, last_activity_at = ${NOW}, updated_at = ${NOW}
+      WHERE id = ${sessionId} AND status = ${SESSION_STATUS.started}`;
   }
 
   async exit(accountId: bigint, sessionId: bigint) {
@@ -234,8 +227,46 @@ export class LessonService {
     return this.prisma.$transaction(async (tx) => {
       const session = await this.lockSession(tx, accountId, sessionId);
       if (session.status !== SESSION_STATUS.started) throw sessionClosed(session);
-      await tx.$executeRaw`UPDATE lesson_sessions SET status = ${SESSION_STATUS.exited}, ended_reason = 'exited', updated_at = ${NOW} WHERE id = ${sessionId}`;
-      return { id: Number(sessionId), status: 'exited' as const };
+      // Nothing is credited: only exercise actions and pause (naming the exercise on screen) count time.
+      await tx.$executeRaw`
+        UPDATE lesson_sessions SET status = ${SESSION_STATUS.exited}, ended_reason = 'exited', completed_at = ${NOW}, paused_at = NULL, last_activity_at = ${NOW}, updated_at = ${NOW}
+        WHERE id = ${sessionId}`;
+      return this.summary(await this.ownSession(tx, accountId, sessionId), await this.items(tx, sessionId), []);
+    });
+  }
+
+  /**
+   * Pause (the app went to the background, or the student left the lesson screen): on an exercise
+   * (`exerciseId`), the stretch since the last call is credited to it; on theory, a video or the summary
+   * (no `exerciseId`), nothing is credited. Then the clock stops. Never an error for a paused or ended session
+   * (it answers its state), so a background event is always safe to send. Only the start call resumes.
+   */
+  async pause(accountId: bigint, sessionId: bigint, on: { exerciseId?: number } = {}) {
+    await this.ready();
+    return this.prisma.$transaction(async (tx) => {
+      const session = await this.lockSession(tx, accountId, sessionId);
+      if (session.status === SESSION_STATUS.started && !session.paused_at) {
+        if (on.exerciseId != null) await this.creditExercise(tx, sessionId, on.exerciseId, creditForCall({ pausedAt: null, gapSeconds: session.gap_seconds }).seconds);
+        await tx.$executeRaw`UPDATE lesson_sessions SET paused_at = ${NOW}, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
+      }
+      const now = await this.ownSession(tx, accountId, sessionId);
+      return this.summary(now, await this.items(tx, sessionId), []);
+    });
+  }
+
+  /**
+   * An exercise is on screen (first shown, or shown again after going back to theory or a video): the clock
+   * starts on it. Nothing is credited: what was on screen before (theory, video, summary) is not timed.
+   */
+  async shown(accountId: bigint, sessionId: bigint, exerciseId: number) {
+    await this.ready();
+    return this.prisma.$transaction(async (tx) => {
+      await this.activeSession(tx, accountId, sessionId);
+      const [item] = await tx.$queryRaw<{ time_spent_seconds: number }[]>`
+        SELECT time_spent_seconds FROM lesson_session_items WHERE lesson_session_id = ${sessionId} AND exercise_id = ${exerciseId}`;
+      if (!item) throw notFound('Exercise in this session');
+      await tx.$executeRaw`UPDATE lesson_sessions SET last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
+      return { exerciseId, timeSpentSeconds: item.time_spent_seconds };
     });
   }
 
@@ -255,7 +286,14 @@ export class LessonService {
           INSERT INTO bx_block_educational_gamification_lesson_progresses (progress_group, start_at, account_id, micro_lesson_id, lesson_id, created_at, updated_at)
           VALUES (${group}, ${NOW}, ${accountId}, ${microLessonId}, ${session.lesson_id}, ${NOW}, ${NOW})`;
       }
+      // Theory and videos are not timed: the mark moves, nothing is credited.
       await tx.$executeRaw`UPDATE lesson_sessions SET last_activity_at = ${NOW} WHERE id = ${sessionId}`;
+      // A lesson without exercises completes when its last micro lesson is opened (with exercises: at the last one).
+      if (!(await this.items(tx, sessionId)).length) {
+        const [n] = await tx.$queryRaw<{ n: number }[]>`
+          SELECT COUNT(DISTINCT micro_lesson_id)::int AS n FROM bx_block_educational_gamification_lesson_progresses WHERE progress_group = ${group}`;
+        if ((n?.n ?? 0) >= Object.keys(session.micro_lesson_versions ?? {}).length) await this.markCompleted(tx, sessionId);
+      }
       return { microLessonId, firstTime: !seen };
     });
   }
@@ -264,9 +302,14 @@ export class LessonService {
   async summaryViewed(accountId: bigint, sessionId: bigint, microLessonId: number) {
     await this.ready();
     return this.prisma.$transaction(async (tx) => {
-      const session = await this.activeSession(tx, accountId, sessionId);
+      // Also after the lesson completed: its summary video can come after the last exercise.
+      const session = await this.lockSession(tx, accountId, sessionId);
+      if (session.status === SESSION_STATUS.exited) throw sessionClosed(session);
+      if (session.status === SESSION_STATUS.started && session.paused_at) throw sessionPaused();
       const [ml] = (await this.versions.get<MicroLessonContent>(tx, [BigInt(this.microLessonVersion(session, microLessonId))])).values();
       if (!ml?.files.summaryVideo) throw new AppError(422, 'NO_SUMMARY_VIDEO', 'This micro lesson has no summary video.');
+      // Videos are not timed: the mark moves, nothing is credited.
+      await tx.$executeRaw`UPDATE lesson_sessions SET last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
       await tx.$queryRaw`SELECT id FROM accounts WHERE id = ${accountId} FOR UPDATE`;
       const source = { source_id: microLessonId, source_type: 'MicroLesson' };
       if (await this.xp.hasAward(tx, accountId, XP_KEYS.microLessonSummaryViewed, source)) return { microLessonId, alreadyViewed: true, xpAwarded: 0, xpCredited: 0 };
@@ -296,10 +339,6 @@ export class LessonService {
     const outcome = await this.prisma.$transaction(async (tx) => {
       const session = await this.lockSession(tx, accountId, sessionId);
       if (session.status !== SESSION_STATUS.started) throw sessionClosed(session);
-      if (session.idle) {
-        await tx.$executeRaw`UPDATE lesson_sessions SET status = ${SESSION_STATUS.exited}, ended_reason = 'expired', updated_at = ${NOW} WHERE id = ${sessionId}`;
-        return { expired: true as const };
-      }
       const [item] = await tx.$queryRaw<ItemRow[]>`
         SELECT ${ITEM_COLUMNS} FROM lesson_session_items WHERE lesson_session_id = ${sessionId} AND exercise_id = ${exerciseId} FOR UPDATE`;
       if (!item) throw notFound('Exercise in this session');
@@ -307,23 +346,27 @@ export class LessonService {
         if (item.last_response.fingerprint !== fingerprint) throw new AppError(409, 'REQUEST_ID_REUSED', 'This requestId was already used for a different action.');
         return { response: item.last_response.response };
       }
+      if (session.paused_at) throw sessionPaused();
       const content = item.generated ?? (await this.versions.get<ExerciseContent>(tx, [item.content_version_id])).get(String(item.content_version_id))!;
       const keys = this.keys(item, content);
       const closed = CLOSED.has(item.state);
-      const seconds = Math.min(Math.max(Math.round(body.timeSpentSeconds ?? 0), 0), MAX_SECONDS_PER_CALL);
+      // The server's clock: the stretch since the last call belongs to this exercise (the app sends no time).
+      const { seconds } = creditForCall({ pausedAt: null, gapSeconds: session.gap_seconds });
       const next = { ...item, time_spent_seconds: item.time_spent_seconds + seconds };
       const extra: Row = {};
       let result: string;
 
-      if (action === 'reveal') {
-        if (item.gradable) throw new AppError(422, 'VALIDATION_FAILED', 'Only memory cards are revealed; answer this exercise instead.');
+      if (action === 'answer' && !item.gradable) {
+        // A memory card is not graded: answering it with { reveal: true } turns it over.
         if (closed) throw new AppError(409, 'EXERCISE_CLOSED');
+        if ((body.answer as { reveal?: unknown } | undefined)?.reveal !== true) {
+          throw new AppError(422, 'VALIDATION_FAILED', 'A memory card is answered with { "reveal": true }.', { answer: ['A memory card is answered with { "reveal": true }'] });
+        }
         next.state = 'revealed';
         extra.back = (correctAnswerOf(content) as { back: string | null }).back;
         result = 'revealed';
       } else if (action === 'answer') {
         if (closed) throw new AppError(409, 'EXERCISE_CLOSED');
-        if (!item.gradable) throw new AppError(422, 'NOT_GRADABLE', 'This is a memory card: reveal it instead of answering.');
         let g;
         try {
           g = grade(content, keys.answerIn(body.answer), item.step_progress);
@@ -396,13 +439,19 @@ export class LessonService {
           UPDATE bx_block_educational_gamification_lesson_progresses SET end_at = ${NOW}, updated_at = ${NOW}
           WHERE progress_group = ${`lesson_session:${sessionId}`} AND micro_lesson_id = ${item.micro_lesson_id} AND end_at IS NULL`;
       }
+      // The last exercise finished: the lesson completes (as Puzzle Mix and Training Arena); the session gives the result.
+      let ended: SessionRow = session;
+      if (!closed && CLOSED.has(next.state) && merged.every((i) => CLOSED.has(i.state))) {
+        await this.markCompleted(tx, sessionId);
+        ended = { ...session, status: SESSION_STATUS.completed, ended_reason: 'completed', completed_at: new Date(), paused_at: null };
+      }
       const response: Row = {
         result,
         exercise: this.state(next as ItemRow, keys),
         xpAwarded: award.baseXp,
         xpCredited: award.creditedXp,
         ...extra,
-        session: this.summary(session, merged, []),
+        session: this.summary(ended, merged, []),
       };
       await tx.$executeRaw`
         UPDATE lesson_session_items SET
@@ -420,50 +469,40 @@ export class LessonService {
       await tx.$executeRaw`UPDATE lesson_sessions SET last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
       return { response, content };
     });
-    if ('expired' in outcome) throw new AppError(409, 'SESSION_CLOSED', 'This lesson session expired after 24 hours without activity. Start the lesson again.');
     return this.withImageLinks(outcome.response, ('content' in outcome ? outcome.content : null) ?? null, exerciseId, sessionId);
   }
 
   // ------------------------------------------------------------------ helpers
 
   private summary(session: SessionRow, items: ItemRow[], microLessons: MicroLessonContent[]) {
-    const graded = items.filter((i) => i.gradable);
-    const count = (state: string, pred: (i: ItemRow) => boolean = () => true) => graded.filter((i) => i.state === state && pred(i)).length;
-    const closedCount = graded.filter((i) => CLOSED.has(i.state)).length;
+    const progress = progressOf(items);
     const xpEarned = items.reduce((s, i) => s + (i.xp_awarded ?? 0), 0) + (session.summary_video_xp ?? 0);
-    const next = items.find((i) => !CLOSED.has(i.state));
     return {
-      id: Number(session.id),
+      ...sessionFields(
+        {
+          id: session.id,
+          status: STATUS_NAME[session.status] ?? 'exited',
+          started: session.status === SESSION_STATUS.started,
+          ended_reason: session.ended_reason,
+          paused_at: session.paused_at,
+          started_at: session.started_at,
+          completed_at: session.completed_at,
+          language_id: session.language_id,
+        },
+        items,
+      ),
       lessonId: Number(session.lesson_id),
-      status: STATUS_NAME[session.status] ?? 'exited',
-      startedAt: session.started_at?.toISOString() ?? null,
-      completedAt: session.completed_at?.toISOString() ?? null,
-      languageId: session.language_id == null ? null : Number(session.language_id),
-      progress: {
-        exercises: graded.length,
-        closed: closedCount,
-        correctFirstTry: count('correct', (i) => i.retry_count === 0),
-        correctAfterRetry: count('correct', (i) => i.retry_count > 0),
-        solutionViewed: count('solution'),
-        skipped: count('skipped'),
-        completion: graded.length ? Math.round((closedCount / graded.length) * 100) : 100,
-      },
       xpEarned,
-      ...(microLessons.length ? { maxXp: graded.length * 10 + microLessons.filter((m) => m.files.summaryVideo).length * 50 } : {}),
-      nextExerciseId: next ? Number(next.exercise_id) : null,
+      progress: { ...progress, completion: progress.total ? Math.round((progress.answered / progress.total) * 100) : 100 },
+      // The result screen (Rails grade 1 to 10, null until completed) and the minutes counted for daily goals.
+      grade: session.status === SESSION_STATUS.completed ? railsGrade(progress.correctFirstTry, session.lesson_total_questions ?? 0) : null,
+      minutes: Math.floor(items.reduce((s, i) => s + i.time_spent_seconds, 0) / 60),
+      ...(microLessons.length ? { maxXp: progress.total * 10 + microLessons.filter((m) => m.files.summaryVideo).length * 50 } : {}),
     };
   }
 
   private state(i: ItemRow, keys: OptionKeys) {
-    return {
-      exerciseId: Number(i.exercise_id),
-      state: i.state,
-      attempts: i.attempts,
-      retryCount: i.retry_count,
-      hintUsed: i.hint_used,
-      xpAwarded: i.xp_awarded,
-      steps: keys.steps(i.step_progress),
-    };
+    return exerciseState(i, keys.steps(i.step_progress));
   }
 
   private itemView(i: ItemRow, content: ExerciseContent, images: ImageLinks, withResult: boolean) {
@@ -471,7 +510,8 @@ export class LessonService {
     const keys = this.keys(i, content);
     return {
       ...this.state(i, keys),
-      position: i.position,
+      microLessonId: Number(i.micro_lesson_id),
+      template: !!i.generated,
       gradable: i.gradable,
       content: toPublic(content, i.seed, images, keys),
       ...(withResult && closed
@@ -502,14 +542,26 @@ export class LessonService {
 
   private async activeSession(tx: Tx, accountId: bigint, sessionId: bigint) {
     const session = await this.lockSession(tx, accountId, sessionId);
-    if (session.status !== SESSION_STATUS.started || session.idle) throw sessionClosed(session);
+    if (session.status !== SESSION_STATUS.started) throw sessionClosed(session);
+    if (session.paused_at) throw sessionPaused();
     return session;
   }
 
-  private async expire(session: SessionRow): Promise<SessionRow> {
-    await this.prisma.$executeRaw`
-      UPDATE lesson_sessions SET status = ${SESSION_STATUS.exited}, ended_reason = 'expired', updated_at = ${NOW} WHERE id = ${session.id} AND status = 0`;
-    return { ...session, status: SESSION_STATUS.exited, idle: false };
+  /** Adds server-counted seconds to an exercise of the session. */
+  private async creditExercise(tx: Tx, sessionId: bigint, exerciseId: number, seconds: number) {
+    if (seconds <= 0) return;
+    await tx.$executeRaw`
+      UPDATE lesson_session_items SET time_spent_seconds = time_spent_seconds + ${seconds}, updated_at = now()
+      WHERE lesson_session_id = ${sessionId} AND exercise_id = ${exerciseId}`;
+  }
+
+  /** Adds server-counted seconds to the first exercise not finished yet (what is on screen when the app names nothing). */
+  private async creditNextExercise(tx: Tx, sessionId: bigint, seconds: number) {
+    if (seconds <= 0) return;
+    await tx.$executeRaw`
+      UPDATE lesson_session_items SET time_spent_seconds = time_spent_seconds + ${seconds}, updated_at = now()
+      WHERE id = (SELECT id FROM lesson_session_items WHERE lesson_session_id = ${sessionId}
+                    AND state NOT IN ('correct', 'solution', 'skipped', 'revealed') ORDER BY position LIMIT 1)`;
   }
 
   private microLessonVersion(session: SessionRow, microLessonId: number): string {

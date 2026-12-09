@@ -24,8 +24,11 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 005 | Question template links (generateQuestion) | not applied yet (tested locally only) | not applied yet |
 | 006 | App auth tokens (app sign-in sessions, verification and reset links) | not applied yet (tested locally only) | not applied yet |
 | 007 | Lesson flow: frozen content versions, one row per exercise per session | not applied yet | not applied yet |
-| 008 | Puzzle Mix: frozen questions per run (needs 007) | not applied yet | not applied yet |
+| 008 | Puzzle Mix: frozen questions per run (needs 007) | applied (reported 2026-12-09; date to fill in) | not applied yet |
 | 009 | Regular/Template flags (data only) | not applied yet | not applied yet |
+| 010 | Weekly Challenge exercise ids (`db/changes/010-weekly-challenge-exercise-ids`, separate work) | see that change | not applied yet |
+| 011 | Session time: pause, server-counted time, Templates repeating in Puzzle Mix, one Puzzle Mix run per lesson (needs 007, 008) | not applied yet | not applied yet |
+| 012 | Training Arena: frozen questions per training run, 5-minute clock (needs 007) | not applied yet | not applied yet |
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
@@ -515,6 +518,136 @@ On a restore of `before-006.dump` in a throwaway Postgres, on the original table
 (views and trigger, changes land in `exercises`): check-before (31, 293), up, refused second run, verify (0, 0),
 every column except `questionbank_type` identical while applied, down, and an md5 of all question rows (and of
 `exercises`) identical to before. Both lists re-derived independently (Python, raw rows): same rows.
+
+---
+
+## 011 Session time (pause, server clock, Puzzle Mix per lesson)
+
+Needed by the 2.0 Lesson flow and Puzzle Mix from this version on (they answer 503 `NEEDS_DB_CHANGE` without it).
+**Needs 007 and 008**; 008 is applied on Dev and stays as it is: everything that changes 008's tables is here.
+`-- @kind additive` except one rule made looser (below); no existing row is changed or deleted.
+
+### What `up.sql` does
+
+| Object | Purpose |
+| --- | --- |
+| `lesson_sessions.paused_at`, `puzzle_mix_sessions.paused_at` | When the session was paused (app to the background, or the screen left); NULL while active. The status stays `started`, so Rails sees nothing new. Only the flow's start call clears it |
+| `puzzle_mix_session_items`: drop `puzzle_mix_session_items_exercise`, add `index_puzzle_mix_session_items_on_exercise` | 008 made (session, exercise) unique. A Template can now come back in a run with other values, so the pair becomes a plain index (position stays unique) |
+| `index_puzzle_mix_sessions_one_open_run` | Partial unique index on `puzzle_mix_sessions (account_id, lesson_id)` where `status = 0 AND flow_version = 2`: one run in progress per student and lesson (several lessons can each have one). Rails rows (`flow_version` NULL) are outside it |
+
+The server counts exercise time from its own clock (`last_activity_at` is the time mark, as before) into the
+existing `*_session_items.time_spent_seconds`; the app's `timeSpentSeconds` is ignored. Lesson theory and videos are
+not timed, so no new time column. `target_correct` and `question_count` (008) are no longer read or written: they stay
+in the table, unused (dropping them would change an applied change for nothing).
+
+`up.sql` refuses (nothing changed) when 011 is already applied, when 007 or 008 is missing, or when a student already
+has two 2.0 Puzzle Mix runs of one lesson in progress (impossible before 011: one run at a time; check-before
+counts them as `open_run_duplicates`).
+
+### Order of steps
+
+As 008 (`ALTER TABLE` needs the owner of the tables):
+
+```sh
+psql "$DATABASE_URL" -f db/changes/011-session-time/check-before.sql
+( echo "SET ROLE rails;"; cat db/changes/011-session-time/up.sql ) | sudo -u postgres psql -p 5433 -d tedix_prod_local -v ON_ERROR_STOP=1
+psql "$DATABASE_URL" -f db/changes/011-session-time/verify.sql
+```
+
+No new table, so no new grant: the API user already updates both tables (check-before `api_can_update_*`).
+Deploy the API version that needs 011 after it is applied (the old version keeps working with it applied).
+
+### Undo
+
+`down.sql` drops the two columns and the two indexes and restores 008's unique rule. It refuses (nothing
+changed) while a Puzzle Mix run asks one exercise twice (check-before `repeated_exercises_in_runs`): such a run
+cannot fit 008's rule. Pause state is lost; sessions, items (with their time) and attempts stay.
+
+### How it was tested
+
+2026-12-09, on a restore of `before-006.dump` in a throwaway Postgres (owner `rails`, API user `tedix`) with 006,
+007, 008 (as merged), 009 and 010 applied: check-before (no duplicates, owner can alter, API can update), up,
+second up refused, verify (2 columns, unique rule gone, the 2 indexes). The three flows through the real services
+as the API user (see 012 for the run): lesson exercise time by the server clock (theory and videos not timed), pause,
+resume, lost pause; Puzzle Mix
+runs of two lessons in progress at once, a second open run of a lesson refused by the index, Templates repeated in
+a run. Then down refused while a run repeats an exercise (nothing changed); with those runs removed on the copy,
+down: the 008 layout back (008 `verify.sql` as before); up again.
+
+---
+
+## 012 Training Arena (frozen questions, backend grading, 5-minute clock)
+
+Needed by the 2.0 Training Arena (`/api/v1/training-arena/...`). **Needs 007** (`content_versions`); independent of
+008, 009, 010 and 011. `-- @kind additive`: a new table, nullable columns and indexes only; no existing row is changed
+or deleted. (Planned as 010 before; renumbered because 010 is the Weekly Challenge change.)
+
+### What `up.sql` does
+
+| Object | Purpose |
+| --- | --- |
+| `arena_session_items` | One row per question of a training run (15): position, lesson, micro lesson, exercise, frozen content version, seed and generated Template values, state, attempts, retry count (counted by the server), hint used, step progress, final answer, XP, the Rails `arena_attempts` row, active time (server clock), the last `requestId` and its response. Unique per (session, position); (session, exercise) indexed, not unique (a Template can come back with other values). Deleted with its session (cascade); its link to `arena_attempts` is cleared when Rails deletes the attempt |
+| Indexes on `arena_session_items` | the position unique constraint, `index_arena_session_items_on_exercise`, `index_arena_session_items_on_version`, `index_arena_session_items_on_attempt` (partial, for ON DELETE SET NULL) |
+| `index_arena_sessions_one_open_training_run` | Partial unique index on `arena_sessions (account_id, unit_id)` for 2.0 training runs in progress (`arena_type = 0`, no campaign, `status = 0`, `flow_version = 2`): one open run per student and unit, several units each with one. Rails rows and campaign arenas are outside it |
+| `arena_sessions.flow_version`, `language_id`, `last_activity_at`, `ended_reason`, `paused_at` | 2 = created by the 2.0 API, run language, the time mark of the server clock, why it ended (`completed`, `exited`, `time_limit`, `restarted`, `replaced`), when it was paused. Nullable, no default; Rails ignores them |
+
+No `target_correct`, `question_count` or `entry_xp`: 10 and 15 are rules of the flow, and the joining XP is read from its
+XP event (`training_competition_joined` with the run in the metadata, where Rails `ArenaSession#entry_xp_earned`
+looks).
+
+A run has 5 minutes of active time (paused time never counts; no live window). Used up, the run is written as Rails
+`timeout` (`status` 2, `completed_at`), as Rails `FinalizeStaleSessionsWorker` does for arenas, with `ended_reason`
+`time_limit`. Rails keeps reading `arena_sessions` and `arena_attempts` as before: one `arena_attempts` row per finished
+question in the Rails format (`time_taken_in_seconds` at most 300), XP events as Rails. Monthly rewards, Shadows, the
+profile report and the subject tier worker read them unchanged. Campaign arenas are not touched.
+
+### Order of steps
+
+As 008 (`ALTER TABLE arena_sessions` needs its owner). After 007:
+
+```sh
+psql "$DATABASE_URL" -f db/changes/012-training-arena/check-before.sql
+( echo "SET ROLE rails;"; cat db/changes/012-training-arena/up.sql ) | sudo -u postgres psql -p 5433 -d tedix_prod_local -v ON_ERROR_STOP=1
+sudo -u postgres psql -p 5433 -d tedix_prod_local -v ON_ERROR_STOP=1 <<'SQL'
+GRANT SELECT, INSERT, UPDATE, DELETE ON arena_session_items TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE arena_session_items_id_seq TO tedix;
+SQL
+psql "$DATABASE_URL" -f db/changes/012-training-arena/verify.sql
+```
+
+check-before also lists the three XP events Training Arena awards (`training_competition_joined` 20,
+`competition_question_correct_first_attempt` 10, `competition_question_correct_after_retry` 5): all must exist. No API
+restart is needed: Training Arena answers 503 `NEEDS_DB_CHANGE` until the table exists.
+
+### Undo
+
+`down.sql`, run like `up.sql`, drops the table, the partial index and the five columns. Runs already created stay in
+the Rails tables (`arena_sessions`, `arena_attempts`); open ones can no longer be resumed.
+
+### How it was tested
+
+2026-12-09, on the same throwaway restore (006 to 011 applied; 5,244 `arena_sessions`, 5,060 of them Rails training
+runs still `started`): check-before (owner `rails`, every `api_can_*` t, the 3 XP events), up, second up refused,
+verify (5 columns, 1 unique, 3 FKs, 3 indexes, the partial index). Then the three flows through the real services as
+the API user (account 3), with the clock moved by setting `last_activity_at` back: 42 checks passed.
+
+- Lesson flow (lesson 7), exercises only: no time column added for theory; a pause on theory counts nothing; `shown`
+  after 500 s of theory/video counts nothing and starts the exercise's clock; answered 25 s later: 25 s (the app's
+  seconds ignored); a 3,000 s stretch on an exercise counts 300; a pause naming the exercise counts its last 15 s; a
+  paused session refuses actions and `shown` (`SESSION_PAUSED`); pause again changes nothing; resumed after 27 h
+  paused with nothing counted; left active without a pause call and opened 15 min later: 60 s counted; left active
+  3 days, still resumes; exit sets `completed_at` and counts nothing.
+- Puzzle Mix: lesson 7 with Templates repeated; lessons 7 and 290 in progress at once, each listed; a second open
+  run of a lesson refused by the index; 50 s by the clock (Rails attempt 50); pause, refused action, resume with
+  nothing counted, lost pause 60 s; completed at 5 correct with 170 s; `target_correct` / `question_count` NULL.
+- Training Arena: units 9 and 8 in progress at once; 100 s then 200 s left; pause keeps 170 s; refused action;
+  resumed a day later with 170 s; lost pause (app killed, 400 s): 170 s kept; 200 s more: `time_up`, Rails
+  `timeout` / `time_limit`, the late answer not taken, the same response for the same requestId, a new run on the
+  next start (never resumed); joining XP 20 read from its event, twice a day; unit 10 completed after 15 questions
+  in 150 s, 15 valid `arena_attempts` rows; an exit after an app kill that uses up the time ends as `timeout`;
+  campaign arenas untouched.
+
+Then down: table, index and columns gone, the 16 `arena_attempts` rows of the runs kept; up again and verify.
 
 ---
 

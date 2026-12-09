@@ -5,7 +5,7 @@ import { AppAuthGuard } from '../common/app-auth.guard';
 import { LessonController } from './lesson.controller';
 import { LessonService } from './lesson.service';
 
-/** The lesson flow is one controller and one Swagger group; its routes did not change. */
+/** The Lesson is one controller and one Swagger group (11 routes, as Puzzle Mix and Training Arena). */
 describe('Lesson flow in Swagger', () => {
   it('documents every route under App - Lesson', async () => {
     const mod = await Test.createTestingModule({ controllers: [LessonController], providers: [{ provide: LessonService, useValue: {} }] })
@@ -20,16 +20,16 @@ describe('Lesson flow in Swagger', () => {
       [
         'POST /api/v1/lessons/{lessonId}/sessions',
         'GET /api/v1/lesson-sessions/{sessionId}',
-        'GET /api/v1/lesson-sessions/{sessionId}/history',
         'POST /api/v1/lesson-sessions/{sessionId}/micro-lessons/{microLessonId}/opened',
         'POST /api/v1/lesson-sessions/{sessionId}/micro-lessons/{microLessonId}/summary-viewed',
-        'POST /api/v1/lesson-sessions/{sessionId}/complete',
         'POST /api/v1/lesson-sessions/{sessionId}/exit',
+        'GET /api/v1/lesson-sessions/current',
+        'POST /api/v1/lesson-sessions/{sessionId}/pause',
+        'POST /api/v1/lesson-sessions/{sessionId}/exercises/{exerciseId}/shown',
         'POST /api/v1/lesson-sessions/{sessionId}/exercises/{exerciseId}/answer',
         'POST /api/v1/lesson-sessions/{sessionId}/exercises/{exerciseId}/hint',
         'POST /api/v1/lesson-sessions/{sessionId}/exercises/{exerciseId}/solution',
         'POST /api/v1/lesson-sessions/{sessionId}/exercises/{exerciseId}/skip',
-        'POST /api/v1/lesson-sessions/{sessionId}/exercises/{exerciseId}/reveal',
       ].sort(),
     );
     for (const { route, op } of ops) {

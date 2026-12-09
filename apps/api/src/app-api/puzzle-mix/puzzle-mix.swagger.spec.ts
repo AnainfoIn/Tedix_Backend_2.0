@@ -23,6 +23,7 @@ describe('Puzzle Mix in Swagger', () => {
         'GET /api/v1/puzzle-mix-sessions/current',
         'GET /api/v1/puzzle-mix-sessions/{sessionId}',
         'POST /api/v1/puzzle-mix-sessions/{sessionId}/exit',
+        'POST /api/v1/puzzle-mix-sessions/{sessionId}/pause',
         'POST /api/v1/puzzle-mix-sessions/{sessionId}/shadow',
         'POST /api/v1/puzzle-mix-sessions/{sessionId}/exercises/{exerciseId}/answer',
         'POST /api/v1/puzzle-mix-sessions/{sessionId}/exercises/{exerciseId}/hint',
@@ -38,12 +39,14 @@ describe('Puzzle Mix in Swagger', () => {
     const answer = ops.find((o) => o.route.endsWith('/answer'))!.op;
     expect(answer.requestBody).toBeDefined();
     expect(Object.keys(answer.responses)).toEqual(expect.arrayContaining(['200', '404', '409']));
-    expect(JSON.stringify(answer.responses['409'])).toMatch(/NOT_CURRENT_QUESTION/);
+    expect(JSON.stringify(answer.responses['409'])).toMatch(/NOT_CURRENT_EXERCISE/);
     expect(answer.parameters.map((p: any) => p.name).sort()).toEqual(['exerciseId', 'sessionId']);
     const start = ops.find((o) => o.route === 'POST /api/v1/puzzle-mix/{lessonId}/sessions')!.op;
     expect(start.parameters.map((p: any) => p.name)).toEqual(['lessonId']);
     expect(JSON.stringify(start.requestBody)).not.toMatch(/lessonId/);
     expect(JSON.stringify(doc)).not.toMatch(/\{position\}|itemId/);
+    expect(JSON.stringify(start.responses)).not.toMatch(/PUZZLE_NOT_AVAILABLE/);
+    expect(JSON.stringify(start.responses['201'])).toMatch(/CHALLENGE_EXERCISES_NOT_AVAILABLE/);
     await app.close();
   });
 });

@@ -1,0 +1,77 @@
+import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '../../prisma/prisma.service';
+import { StorageService } from '../../storage/storage.service';
+
+type Tx = Prisma.TransactionClient;
+type Row = Record<string, any>;
+
+/** XP given instead of a Shadow when the user already has every Shadow (Rails ShadowsController FALLBACK_XP_AMOUNT). */
+export const SHADOW_FALLBACK_XP = 50;
+const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
+
+export interface ShadowUnlock {
+  reward: 'shadow' | 'xp';
+  xpAwarded: number;
+  totalXp: number | null;
+  shadow: Row | null;
+}
+
+/**
+ * The Shadow reward of a competition run (Puzzle Mix, Training Arena), as Rails ShadowsController#unlock:
+ * the next Shadow of the active shields (shields by age, then category position, then Shadow age) that
+ * the user does not have yet, or 50 XP when there is none left. The caller checks its own rules (run
+ * completed, once per lesson or unit) and marks its session `shadow_unlocked` in the same transaction.
+ */
+@Injectable()
+export class ShadowRewardService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: StorageService,
+  ) {}
+
+  /** Inside the caller's transaction, after its checks. Locks the account row. */
+  async unlockNext(tx: Tx, accountId: bigint): Promise<ShadowUnlock> {
+    await tx.$queryRaw`SELECT id FROM accounts WHERE id = ${accountId} FOR UPDATE`;
+    const [shadow] = await tx.$queryRaw<Row[]>`
+      SELECT s.id, s.name, s.tagline, s.content, s.shadow_category_id, c.name AS category_name
+      FROM shadows s JOIN shadow_categories c ON c.id = s.shadow_category_id JOIN shields sh ON sh.id = c.shield_id
+      WHERE sh.active = true AND NOT EXISTS (SELECT 1 FROM account_shadows a WHERE a.account_id = ${accountId} AND a.shadow_id = s.id)
+      ORDER BY sh.created_at ASC, c.position ASC, s.created_at ASC
+      LIMIT 1`;
+    if (!shadow) {
+      await tx.$executeRaw`
+        UPDATE accounts SET total_xp = GREATEST(COALESCE(total_xp, 0) + ${SHADOW_FALLBACK_XP}, 0),
+          learning_premium = GREATEST(COALESCE(total_xp, 0) + ${SHADOW_FALLBACK_XP}, 0) >= 1000, updated_at = ${NOW}
+        WHERE id = ${accountId}`;
+      const [a] = await tx.$queryRaw<{ total_xp: number }[]>`SELECT total_xp FROM accounts WHERE id = ${accountId}`;
+      return { reward: 'xp', xpAwarded: SHADOW_FALLBACK_XP, totalXp: a?.total_xp ?? null, shadow: null };
+    }
+    await tx.$executeRaw`
+      INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, active, created_at, updated_at)
+      VALUES (${accountId}, ${shadow.id}, ${NOW}, false, ${NOW}, ${NOW})`;
+    return { reward: 'shadow', xpAwarded: 0, totalXp: null, shadow };
+  }
+
+  /** The response of a claim (after the transaction): the Shadow with its image link. */
+  async present(out: ShadowUnlock) {
+    if (!out.shadow) return { reward: out.reward, xpAwarded: out.xpAwarded, totalXp: out.totalXp, shadow: null };
+    const [blob] = await this.prisma.$queryRaw<{ blob_id: bigint }[]>`
+      SELECT blob_id FROM active_storage_attachments WHERE record_type = 'BxBlockEducationalGamification::Shadow' AND record_id = ${out.shadow.id} AND name = 'image' LIMIT 1`;
+    const urls = blob ? await this.storage.urlsForBlobs([Number(blob.blob_id)]) : new Map<string, string | null>();
+    return {
+      reward: out.reward,
+      xpAwarded: 0,
+      totalXp: null,
+      shadow: {
+        id: Number(out.shadow.id),
+        name: out.shadow.name,
+        tagline: out.shadow.tagline,
+        content: out.shadow.content,
+        shadowCategoryId: Number(out.shadow.shadow_category_id),
+        shadowCategoryName: out.shadow.category_name,
+        imageUrl: blob ? urls.get(String(blob.blob_id)) ?? null : null,
+      },
+    };
+  }
+}

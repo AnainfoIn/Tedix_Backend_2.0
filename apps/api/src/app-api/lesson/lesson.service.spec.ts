@@ -36,6 +36,15 @@ class FakeDb {
   events: Array<{ id: bigint; event_point_id: bigint; xp: number; description: string; metadata: any }> = [];
   log: string[] = [];
   totalXp = 0;
+  /** The server clock as the database reports it: seconds since the session's time mark, and its pause. */
+  gap = 20;
+  /** Times the session was set completed (automatic completion). */
+  completedCalls = 0;
+  /** One start time per session (each read must give the same session). */
+  startedAt = new Date();
+  /** current: the user has no 2.0 Lesson session. */
+  noSessions = false;
+  pausedAt: Date | null = null;
   constructor(readonly content: ExerciseContent) {
     this.item = {
       id: 31n, position: 1, micro_lesson_id: 5n, exercise_id: 812n, content_version_id: 77n, seed: SEED, generated: null, gradable: content.questionType !== 9,
@@ -44,8 +53,8 @@ class FakeDb {
     };
   }
   session = () => ({
-    id: 1n, account_id: 7n, lesson_id: 42n, status: 0, started_at: new Date(), completed_at: null, language_id: 1n, last_activity_at: new Date(),
-    flow_version: 2, micro_lesson_versions: { '5': '78' }, summary_video_xp: 0, lesson_total_questions: 1, idle: false,
+    id: 1n, account_id: 7n, lesson_id: 42n, status: 0, started_at: this.startedAt, completed_at: null, language_id: 1n, last_activity_at: new Date(),
+    flow_version: 2, micro_lesson_versions: { '5': '78' }, summary_video_xp: 0, lesson_total_questions: 1, paused_at: this.pausedAt, gap_seconds: this.gap,
   });
   $queryRawUnsafe = async () => [{ ok: true }];
   $transaction = async (fn: (tx: any) => any) => fn(this);
@@ -57,7 +66,8 @@ class FakeDb {
     const v = q.values as any[];
     const op = (name: string, out: any) => (this.log.push(name), out);
     if (t.startsWith('SELECT') && t.includes('FROM lesson_sessions WHERE id =')) return [this.session()];
-    if (t.includes('FROM lesson_session_items WHERE lesson_session_id =') && t.includes('AND exercise_id =')) return [{ ...this.item }];
+    if (t.startsWith('SELECT id FROM lesson_sessions WHERE account_id')) return this.noSessions ? [] : [{ id: 1n }];
+    if (t.includes('FROM lesson_session_items WHERE lesson_session_id =') && t.includes('AND exercise_id =')) return Number(v[v.length - 1]) === Number(this.item.exercise_id) ? [{ ...this.item }] : [];
     if (t.includes('FROM lesson_session_items WHERE lesson_session_id =')) return [{ ...this.item }];
     if (t.includes('FROM content_versions')) return [{ id: 77n, content: this.content }];
     if (t.includes('FROM bx_block_educational_gamification_event_points WHERE key =')) {
@@ -82,6 +92,10 @@ class FakeDb {
       this.attempts.find((a) => a.id === v[1])!.xp_earned = v[0];
       return op('set lesson_attempts.xp_earned', 1);
     }
+    if (t.startsWith('UPDATE lesson_session_items SET time_spent_seconds = time_spent_seconds +')) {
+      this.item.time_spent_seconds += v[0];
+      return op('credit time', 1);
+    }
     if (t.startsWith('UPDATE lesson_session_items SET')) {
       const cols: Record<string, unknown> = {};
       for (const m of t.matchAll(/(\w+) = (?:COALESCE\(|CASE WHEN )?\$(\d+)/g)) cols[m[1]] = v[Number(m[2]) - 1];
@@ -93,6 +107,7 @@ class FakeDb {
       });
       return op('update lesson_session_items', 1);
     }
+    if (t.startsWith('UPDATE lesson_sessions SET status')) return ((this.completedCalls += 1), 1);
     if (t.startsWith('UPDATE lesson_sessions SET') || t.startsWith('UPDATE bx_block_educational_gamification_lesson_progresses')) return 1;
     throw new Error(`unexpected SQL: ${t}`);
   }
@@ -111,8 +126,8 @@ const setup = (content: ExerciseContent) => {
   const key = (text: string) => keys.pub(content.groups.flatMap((g) => g.options).find((o) => o.text === text)!.key);
   let n = 0;
   const rid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
-  const act = (action: 'answer' | 'hint' | 'solution' | 'skip' | 'reveal', answer?: unknown, requestId = rid()) =>
-    service.act(7n, 1n, 812, action, { requestId, answer, timeSpentSeconds: 20 }) as Promise<any>;
+  const act = (action: 'answer' | 'hint' | 'solution' | 'skip', answer?: unknown, requestId = rid()) =>
+    service.act(7n, 1n, 812, action, { requestId, answer }) as Promise<any>;
   return { db, act, key, rid };
 };
 const NO_INTERNAL_KEYS = /\bg\d+o\d+\b/;
@@ -213,12 +228,25 @@ describe('lesson session actions (service, fake database)', () => {
     expect(db.railsAnswersXp()).toBe(5);
   });
 
-  it('memory card: reveal shows the back, 0 XP, no Rails rows', async () => {
+  it('memory card: answered with { reveal: true }, shows the back, 0 XP, no Rails rows; any other answer is refused', async () => {
     const { db, act } = setup(MEMORY);
-    await expect(act('answer', {})).rejects.toMatchObject({ code: 'NOT_GRADABLE' });
-    expect(await act('reveal')).toMatchObject({ result: 'revealed', back: 'Back', xpAwarded: 0, exercise: { state: 'revealed' } });
+    await expect(act('answer', {})).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(act('answer', { optionKeys: ['x'] })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(await act('answer', { reveal: true })).toMatchObject({ result: 'revealed', back: 'Back', xpAwarded: 0, exercise: { state: 'revealed' } });
     expect(db.attempts).toHaveLength(0);
     expect(db.events).toHaveLength(0);
+  });
+
+  it('a graded exercise answered with { reveal: true } is refused (422)', async () => {
+    const { act } = setup(MCQ);
+    await expect(act('answer', { reveal: true })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+  });
+
+  it('the last exercise finished completes the Lesson: status completed, grade and minutes for the result screen', async () => {
+    const { db, act, key } = setup(MCQ);
+    const r = await act('answer', { optionKeys: [key('7')] });
+    expect(r.session).toMatchObject({ status: 'completed', endedReason: 'completed', nextExerciseId: null, grade: 10, minutes: 0 });
+    expect(db.completedCalls).toBe(1);
   });
 
   it('nothing the app receives holds an internal key', async () => {
@@ -226,5 +254,53 @@ describe('lesson session actions (service, fake database)', () => {
     const out = [await act('answer', { optionKeys: [key('5')] }), await act('hint'), await act('solution')];
     expect(JSON.stringify(out)).not.toMatch(NO_INTERNAL_KEYS);
     expect(db.item.state).toBe('solution');
+  });
+
+  it('time is the server\'s: the stretch since the last call, 300 at most; seconds from the app are ignored', async () => {
+    const { db, key } = setup(MCQ);
+    const service = new LessonService(db as any, new ContentVersionsService(), new XpService(), { urlsForBlobs: async () => new Map() } as any, { app: { jwtSecret: SECRET } } as any);
+    db.gap = 3600;
+    const r: any = await service.act(7n, 1n, 812, 'answer', { requestId: '00000000-0000-4000-8000-000000000999', answer: { optionKeys: [key('7')] }, timeSpentSeconds: 9999 });
+    expect(r.result).toBe('correct');
+    expect(db.attempts[0].time).toBe(300);
+    expect(db.item.time_spent_seconds).toBe(300);
+  });
+
+  it('paused: actions answer SESSION_PAUSED; pause again changes nothing; pause names what was on screen', async () => {
+    const { db, act, key } = setup(MCQ);
+    const service = new LessonService(db as any, new ContentVersionsService(), new XpService(), { urlsForBlobs: async () => new Map() } as any, { app: { jwtSecret: SECRET } } as any);
+    db.gap = 40;
+    const p: any = await service.pause(7n, 1n, { exerciseId: 812 });
+    expect(db.item.time_spent_seconds).toBe(40);
+    expect(db.log).toContain('credit time');
+    db.pausedAt = new Date();
+    await expect(act('answer', { optionKeys: [key('7')] })).rejects.toMatchObject({ code: 'SESSION_PAUSED' });
+    db.log = [];
+    const again: any = await service.pause(7n, 1n);
+    expect(again.paused).toBe(true);
+    expect(db.log).not.toContain('credit time');
+    expect(p.status).toBe('started');
+  });
+
+  it('only exercises are timed: pause on theory (no exerciseId) credits nothing; shown starts the clock without crediting', async () => {
+    const { db } = setup(MCQ);
+    const service = new LessonService(db as any, new ContentVersionsService(), new XpService(), { urlsForBlobs: async () => new Map() } as any, { app: { jwtSecret: SECRET } } as any);
+    db.gap = 90;
+    expect(await service.shown(7n, 1n, 812)).toEqual({ exerciseId: 812, timeSpentSeconds: 0 });
+    const p: any = await service.pause(7n, 1n, {});
+    expect(p.timeSpentSeconds).toBe(0);
+    expect(db.log).not.toContain('credit time');
+    await expect(service.shown(7n, 1n, 99999)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('current: the latest Lesson in the shape of GET .../{sessionId}, or null', async () => {
+    const { db } = setup(MCQ);
+    const service = new LessonService(db as any, new ContentVersionsService(), new XpService(), { urlsForBlobs: async () => new Map() } as any, { app: { jwtSecret: SECRET } } as any);
+    const latest: any = await service.current(7n);
+    const byId: any = await service.view(7n, 1n);
+    expect(Object.keys(latest)).toEqual(['session', 'microLessons']);
+    expect(latest).toEqual(byId);
+    db.noSessions = true;
+    expect(await service.current(7n)).toBeNull();
   });
 });

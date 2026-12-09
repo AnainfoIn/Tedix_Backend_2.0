@@ -15,7 +15,7 @@ every field, rule, answer and error code; this page is the overview.
 | `MAIL_FOOTER_ADDRESS`, `MAIL_TIKTOK_URL`, `MAIL_X_URL`, `MAIL_INSTAGRAM_URL` | email footer; a social icon is shown only when its link is set |
 | `MAIL_REDIRECT_ALL_TO` | local only: every email goes to this inbox (ignored when `NODE_ENV=production`) |
 | `TRUST_PROXY` | behind nginx: `1`, so rate limits see the real client IP |
-| DB change 007 | `content_versions`, `lesson_session_items` ([DB_CHANGES.md](DB_CHANGES.md)); without it the lesson flow answers 503 `NEEDS_DB_CHANGE` |
+| DB change 007 | `content_versions`, `lesson_session_items` ([DB_CHANGES.md](DB_CHANGES.md)); without it the Lesson answers 503 `NEEDS_DB_CHANGE` |
 | DB change 006 | `app_auth_tokens` ([DB_CHANGES.md](DB_CHANGES.md)); without it the auth endpoints answer 503 `NEEDS_DB_CHANGE`. The API's database user needs `REFERENCES` on `accounts` to apply it (see the 006 steps) |
 
 ## Emails
@@ -130,32 +130,62 @@ screen) → email opens `{APP_WEB_URL}/CreateNewPassword?token=pr_...` → `POST
    Grade 9 student picks a Grade 12 unit). The account grade stays as it is.
 5. Start a lesson: `POST /lessons/{lessonId}/sessions` (below). Only lessons of the student's country.
 
-## Lesson flow
+## Exercise flows: one shape (Lesson, Puzzle Mix, Training Arena)
+
+The three flows are sessions of exercises and answer their common routes with the same names and shapes
+(code: `src/app-api/common/exercise-session*.ts`); Swagger shows a response example for each.
+
+| | The same in all three | Only in one flow |
+| --- | --- | --- |
+| Routes | `GET {flow}-sessions/current`, `GET {flow}-sessions/{sessionId}`, `POST .../pause`, `POST .../exit`, `POST .../exercises/{exerciseId}/answer` `{ requestId, answer }`, `.../hint`, `.../solution`, `.../skip` `{ requestId }` | start: `POST /lessons/{lessonId}/sessions`, `/puzzle-mix/{lessonId}/sessions`, `/training-arena/{unitId}/sessions` (`{ restart? }`). Lesson: `micro-lessons/{microLessonId}/opened`, `micro-lessons/{microLessonId}/summary-viewed`, `exercises/{exerciseId}/shown`, pause `{ exerciseId? }`. Puzzle Mix, Training Arena: the list (`/puzzle-mix/lessons`, `/training-arena/units`), `shadow` |
+| `session` | `sessionId`, `status`, `endedReason`, `paused`, `pausedAt`, `resumed` (start), `startedAt`, `completedAt`, `languageId`, `nextExerciseId`, `nextPosition`, `xpEarned`, `timeSpentSeconds`, `timeSpent`, `progress` | `lessonId` (Lesson, Puzzle Mix) or `unitId`; Lesson `maxXp`, `grade` (result screen, null until completed), `minutes`; Puzzle Mix and Training Arena `targetCorrect`, `shadow` (`earned`, `unlocked`, `canClaim`, `lessonUnlocked` / `unitUnlocked`); Training Arena `timeLimitSeconds`, `remainingSeconds`, `xp` (`entry`, `answers`, `total`) |
+| `session.progress` | `total`, `answered`, `remaining`, `correct`, `correctFirstTry`, `correctAfterRetry`, `solutionViewed`, `skipped` | Lesson `completion` (%); Puzzle Mix and Training Arena `stillPossible` |
+| Exercises | `exercises[]`: `exerciseId`, `position`, `state`, `attempts`, `retryCount`, `hintUsed`, `xpAwarded`, `timeSpentSeconds`, `steps`, `microLessonId`, `template`, `gradable`, `content`, `result` (finished) | Lesson groups them as `microLessons[].exercises[]`; Training Arena adds `lessonId` |
+| Action result | `result`, `exercise` (the state above, without content), `xpAwarded`, `xpCredited`, `hint`, `solution`, `correctAnswer`, `session` | Lesson `back` (memory card, `result: revealed`); Training Arena `result: time_up` |
+| Start (Puzzle Mix, Training Arena) | `{ availability, session, exercises }`; `availability.available` | Lesson: `{ session, microLessons }` (a lesson without content is `422 LESSON_NOT_AVAILABLE`) |
+| Errors | `SESSION_CLOSED`, `SESSION_PAUSED`, `EXERCISE_CLOSED`, `REQUEST_ID_REUSED`, `RETRY_REQUIRED` | `NOT_CURRENT_EXERCISE` (Puzzle Mix, Training Arena: exercises in order); Lesson `NOT_GRADABLE` |
+
+The 9 routes above (start included) are the same in each flow; then each has its own: the Lesson 3 (`opened`,
+`summary-viewed`, `shown`: 12 routes), Puzzle Mix and Training Arena 2 (the list and `shadow`: 11 routes). All three end by themselves: the Lesson and Training
+Arena when the last exercise is finished, Puzzle Mix at 5 correct answers; `exit` (leaving early) answers the
+session in all three. A Lesson memory card is answered like any exercise, with `{ "reveal": true }`. The list calls give
+`exerciseCount` (exercises per run). `shown` is the Lesson's only: there theory and videos sit between the
+exercises; in Puzzle Mix and Training Arena the exercises come one after another (and in Training Arena a
+call that restarts the clock would bypass the 5 minutes).
+
+## Lesson
 
 One Swagger group, **App - Lesson** (code: `src/app-api/lesson/`): the session, its micro lessons and their
 exercises. Exercises are graded by the server. The app sends what the user chose; it never receives the correct
-answers in advance and never reports whether an answer is right. Needs DB change 007.
+answers in advance and never reports whether an answer is right. Needs DB changes 007 and 011.
 
-1. `POST /lessons/{lessonId}/sessions` `{ restart? }`: starts a session (201) or resumes the one active in the
-   last 24 hours (200, `session.resumed: true`). The micro lessons and exercises are frozen for the session:
+1. `POST /lessons/{lessonId}/sessions` `{ restart? }`: starts a session (201) or resumes the open one, paused or
+   not, however long ago (200, `session.resumed: true`; sessions never expire). The micro lessons and exercises are frozen for the session:
    admin edits made later do not change it, and the same content, option order and generated numbers come
    back after an app restart (`GET /lesson-sessions/{sid}`). Continue at `session.nextExerciseId`.
 2. Per micro lesson: `POST .../micro-lessons/{mlId}/opened` when shown; `POST .../micro-lessons/{mlId}/summary-viewed`
    when the summary video played to the end (50 XP once per micro lesson, ever).
-3. Per exercise, `POST /lesson-sessions/{sid}/exercises/{eid}/answer` `{ requestId, answer, timeSpentSeconds }` on
+3. Per exercise, `POST /lesson-sessions/{sid}/exercises/{eid}/shown` when it appears on screen (its clock starts;
+   again after going back to theory or a video), then `POST /lesson-sessions/{sid}/exercises/{eid}/answer` `{ requestId, answer }` on
    every Check. `result`: `correct` (finished), `wrong` (show Retry; the server counts retries), `step_correct`
    (Tap and Pair, Find the Mistake: keep going). After a wrong answer: `hint` (the next right answer still gives
    5 XP), `solution` (finishes with 0 XP, returns the solution and the correct answer), `skip` (0 XP).
-   Memory cards: `reveal` (0 XP, not graded).
-4. `POST /lesson-sessions/{sid}/complete` when every exercise is finished (result screen, Rails grade 1 to 10),
-   or `exit` to leave early. `GET /lesson-sessions/{sid}/history`: what was answered.
+   Memory cards: `answer` with `{ "reveal": true }` (`result: revealed`, the back in `back`, 0 XP, not graded).
+4. The Lesson completes by itself when its last exercise is finished: that answer's `session.status` is `completed`,
+   with `grade` (Rails grade 1 to 10) and `minutes` for the result screen; daily goals count it. A Lesson without
+   exercises completes when its last micro lesson is `opened`. `summary-viewed` still works after completion (the
+   video can come after the last exercise). `exit` leaves early. What was answered: `GET /lesson-sessions/{sid}`
+   (every exercise with its `result` once finished). `GET /lesson-sessions/current`: the latest Lesson, any status,
+   or `null` (see "The current call" below).
+5. `POST /lesson-sessions/{sid}/pause` `{ exerciseId? }` when the app goes to the background or the
+   Lesson screen is left (see "Time and pause" below).
 
 **XP**: 10 when the first answer is right, 5 when right after a wrong answer (with or without Hint), 0 for
 Solution and Skip; boosters and shields apply as in Rails. A repeated `requestId` (a UUID per tap, reused
 when retrying a failed request) returns the first result: nothing is counted twice.
 
 **Option keys** are opaque strings such as `kR4tVb8QmZ2`. Use them exactly as `content` gives them: they
-are fixed for a session (also after resume and in history), differ in every other session, and say
+are fixed for a session (also after resume and in finished results), differ in every other session, and say
 nothing about the answer (not the correct option, a pair or a position). Any other key gets 422
 `VALIDATION_FAILED`. `correctAnswer`, `result.finalAnswer` and `exercise.steps` use the same keys.
 
@@ -170,7 +200,7 @@ nothing about the answer (not the correct option, a pair or a position). Any oth
 | mistake | Find the Mistake | `{ step: "target", optionKey }`, then `{ step: "reason", optionKey }` (`steps.targetFound` after step 1) |
 | value | Number Pattern, Shape Pattern, Rule Discovery | `{ value: "12" }` (numbers: "2,5" = "2.5") |
 | numberLine | Number Line | `{ points: [{ key: "kN4mQ7wE1rT", value: "-3" }] }` (every point) |
-| memory | Memory Card | none: `reveal` |
+| memory | Memory Card | `{ reveal: true }` (Lesson: turns the card over, not graded) |
 
 Lessons include the exercises of their micro lessons that are not AHA and not challenge-only, in micro
 lesson then exercise order. The server also writes the Rails rows (`lesson_sessions`, `lesson_attempts`,
@@ -180,7 +210,7 @@ id, `session_id`, `lesson_id`, `is_retry`) and the event's description, so Rails
 
 ## Regular and Template exercises
 
-Every exercise is one of two kinds, and the same rule applies in the lesson flow, Challenge and AHA:
+Every exercise is one of two kinds, and the same rule applies in the Lesson, Challenge and AHA:
 
 - **Regular**: shown exactly as saved, every time.
 - **Template** (`questionbank_type = 'template'` with at least one variable): new values every time a student gets it (a new lesson session item, a new Challenge or AHA attempt). The question, answers, hint and solution of one attempt always use the same values, and the answer is checked against them.
@@ -189,7 +219,7 @@ The app never sees variables or `{{placeholders}}`, only the filled text. LaTeX 
 
 ## Challenge and AHA
 
-Same content shape, answer forms and opaque option keys as the lesson flow. Grading is on the server. An attempt is carried by `attemptToken` (signed, valid 24 hours, only for the account that got it): send it with every answer, hint and solution call of that exercise.
+Same content shape, answer forms and opaque option keys as the Lesson. Grading is on the server. An attempt is carried by `attemptToken` (signed, valid 24 hours, only for the account that got it): send it with every answer, hint and solution call of that exercise.
 
 | Call | What it does |
 |---|---|
@@ -207,39 +237,185 @@ XP for Challenge and AHA is not given by these calls yet (Rails gives it on subm
 The Challenge exercises (Challenge tick) of one lesson, asked one after another until **5 are answered
 correctly**; then a **Shadow** is claimed, once per lesson. Replaces the old AI/Python generator: a Template
 exercise gets new values for every run, a Regular one is asked exactly as saved. Grading is on the server,
-with the lesson flow's answer forms, opaque option keys and `requestId` retries. Needs DB changes 007 and 008.
+with the Lesson's answer forms, opaque option keys and `requestId` retries. Needs DB changes 007, 008 and 011.
 
-Named like the lesson flow (`/lessons/{lessonId}/sessions`, `/lesson-sessions/{sessionId}/...`).
+Named like the Lesson (`/lessons/{lessonId}/sessions`, `/lesson-sessions/{sessionId}/...`).
 
 | Call | What it does |
 |---|---|
-| `GET /puzzle-mix/lessons?unitId=` | The unit's lessons (unit from `GET /curriculum`): Challenge exercises (`available`), Shadow already earned, run in progress |
-| `POST /puzzle-mix/{lessonId}/sessions` `{restart?}` | Resumes the run of this lesson (200), or starts one (201): up to 10 questions, shuffled and frozen. One run at a time: another lesson's run is ended (`replaced`) |
-| `GET /puzzle-mix-sessions/current` | The latest run (any status), or `null` (as Rails `current_session`) |
-| `GET /puzzle-mix-sessions/{sessionId}` | A run with its questions (`questions[].exerciseId`) and progress |
-| `POST /puzzle-mix-sessions/{sessionId}/exercises/{exerciseId}/answer` `{requestId, answer, timeSpentSeconds?}` | Check an answer: `correct`, `wrong` (Retry), `step_correct` |
-| `.../exercises/{exerciseId}/hint`, `.../solution`, `.../skip` `{requestId, timeSpentSeconds?}` | After a wrong answer only |
+| `GET /puzzle-mix/lessons?unitId=` | The unit's lessons (unit from `GET /curriculum`): `availability` and `available` of each (see Availability below), Shadow already earned, run in progress |
+| `POST /puzzle-mix/{lessonId}/sessions` `{restart?}` | Resumes the run of this lesson (200), or starts one (201): 10 questions, shuffled and frozen. One run in progress per lesson; runs of other lessons stay, each resumable. A lesson where no run can be made: 200 with `availability`, `session: null` |
+| `GET /puzzle-mix-sessions/current` | The latest run (any status), or `null` (see "The current call" below) |
+| `GET /puzzle-mix-sessions/{sessionId}` | A run with its exercises (`exercises[].exerciseId`) and progress |
+| `POST /puzzle-mix-sessions/{sessionId}/exercises/{exerciseId}/answer` `{requestId, answer}` | Check an answer: `correct`, `wrong` (Retry), `step_correct` |
+| `.../exercises/{exerciseId}/hint`, `.../solution`, `.../skip` `{requestId}` | After a wrong answer only |
+| `POST /puzzle-mix-sessions/{sessionId}/pause` | App to the background or screen left: the clock stops (see "Time and pause") |
 | `POST /puzzle-mix-sessions/{sessionId}/exit` | Leave early; XP earned stays, no Shadow |
 | `POST /puzzle-mix-sessions/{sessionId}/shadow` | After a completed run: the next Shadow (or 50 XP when all are unlocked). `409 SHADOW_ALREADY_UNLOCKED` for a lesson already rewarded |
 
-As in the lesson flow, a question is named by its `exerciseId`: each exercise is asked at most once per run.
 
 Rules:
 
-- **Questions**: in order: act on `session.nextExerciseId` (another exercise answers `409 NOT_CURRENT_QUESTION`).
-  Up to 10 per run, each exercise once (a Template with values drawn for the run). A lesson with fewer usable
-  exercises gives a shorter run: with 3, the run has 3 questions and `targetCorrect` becomes 3. Memory
-  cards and AHA exercises are not used. No Challenge exercise: `422 PUZZLE_NOT_AVAILABLE`.
-- **End**: the run completes by itself at `targetCorrect` correct answers (`status: completed`). When every
+- **Questions**: always 10, from the Challenge exercises of all the lesson's micro lessons (see "Choosing the
+  questions" below), in order: act on `session.nextExerciseId` (`409 NOT_CURRENT_EXERCISE` otherwise).
+- **End**: the run completes by itself at 5 correct answers (`targetCorrect`, never lowered; a correct answer
+  after retries counts, each question once) (`status: completed`). When every
   question is finished without them, it ends as `exited` with `endedReason: out_of_questions` (the app's
   "Incomplete" screen). `progress.stillPossible: false` says early that 5 can no longer be reached.
 - **XP**: 10 for a correct first answer, 5 after a wrong answer (with or without Hint), 0 for Solution and Skip.
   Awarded as Rails competitions (`competition_question_correct_*`, `competition_type: puzzle_mix`), booster and
   shield included (`xpCredited`).
-- **Time**: no time limit and no timeout. The count-up clock is the app's; send `timeSpentSeconds` with each
-  call (300 counted at most per call). `session.timeSpentSeconds` lets the app resume its clock.
-- **Resume**: a run in progress is kept until it ends, is exited or replaced, whatever the time.
+- **Time**: no time limit and no timeout; the server counts the active time (see "Time and pause").
+  `session.timeSpentSeconds` lets the app resume its count-up clock.
+- **Resume**: a run in progress is kept until it ends, is exited or restarted, whatever the time. Several lessons
+  can each have one; `restart: true` ends this lesson's run (`restarted`). An old Rails run of the lesson still
+  open is ended (`replaced`) when 2.0 starts one.
 - **Shadow**: once per lesson per user, however many times the lesson is completed (`session.shadow.canClaim`).
+
+## Training Arena
+
+The Challenge exercises (Challenge tick) of **all the lessons and micro lessons of one unit**, 15 per run, asked
+one after another. With **at least 10 correct answers** (a correct answer after retries counts; each question
+once) the run earns a **Shadow**, once per unit. Same building blocks as Puzzle Mix (frozen questions, grading
+on the server, opaque option keys, `requestId` retries, Template values drawn per run). Needs DB changes 007 and 012.
+The app browses the curriculum (`GET /curriculum`) down to a unit only, then uses these calls.
+
+| Call | What it does |
+|---|---|
+| `GET /training-arena/units?mainId=` | The main's units: `availability` and `available` of each (see Availability below), Shadow already earned, run in progress (`activeSessionId`) |
+| `POST /training-arena/{unitId}/sessions` `{restart?}` | Resumes the unit's run in progress (200), or starts one (201): 15 questions, shuffled and frozen, plus the joining XP. A unit where no run can be made: 200 with `availability`, `session: null` |
+| `GET /training-arena-sessions/current` | The latest training run (any status), or `null` (see "The current call" below) |
+| `GET /training-arena-sessions/{sessionId}` | A run with its exercises (`exercises[].exerciseId`, `lessonId`, `microLessonId`, `timeSpentSeconds`) and progress |
+| `POST /training-arena-sessions/{sessionId}/exercises/{exerciseId}/answer` `{requestId, answer}` | Check an answer: `correct`, `wrong` (Retry), `step_correct`, or `time_up` (the 5 minutes ran out first: not checked, the run is ended) |
+| `.../exercises/{exerciseId}/hint`, `.../solution`, `.../skip` `{requestId}` | After a wrong answer only |
+| `POST /training-arena-sessions/{sessionId}/pause` | App to the background or screen left: the clock stops, `remainingSeconds` is kept |
+| `POST /training-arena-sessions/{sessionId}/exit` | Leave early; XP earned stays, no Shadow |
+| `POST /training-arena-sessions/{sessionId}/shadow` | After a completed run with 10+ correct: the next Shadow (or 50 XP when all are unlocked). `409 SHADOW_NOT_EARNED` under 10; `409 SHADOW_ALREADY_UNLOCKED` (`errors.reason`: `session` or `unit`) |
+
+Rules:
+
+- **Questions**: always 15, from the Challenge exercises of all the micro lessons of every lesson of the unit
+  (lessons of the user's country; see "Choosing the questions" below), in order: act on `session.nextExerciseId`
+  (`409 NOT_CURRENT_EXERCISE` otherwise).
+- **End**: the run completes only when all 15 questions are finished (correct, Solution or Skip),
+  whatever the score (`status: completed`, `endedReason: completed`), or it ends when its 5 minutes are used up
+  (`status: timeout`, `endedReason: time_limit`; no Shadow, XP earned stays). `progress.stillPossible: false` says the
+  10 can no longer be reached (the run goes on, for XP). `shadow.earned` / `shadow.canClaim` say whether to show the claim.
+- **Runs per unit**: one run in progress per student and unit; several units can each have one. Starting a unit
+  again resumes its run (`resumed: true`); `restart: true` ends it (`endedReason: restarted`) and starts a new one.
+  Runs of other units are never touched. A run is resumed with the active time it had left, however long ago it
+  was left; a run whose 5 minutes are used up is never resumed (start begins a new one). There is no admin live
+  window (unlike Main Stage and Special arenas). An old Rails run of the unit still open is ended (`replaced`) when
+  2.0 starts one.
+- **XP**: joining 20 (`training_competition_joined`, at most 2 a day, Rails day in Asia/Kolkata, as Rails); 10 for a
+  correct first answer, 5 after a wrong answer (with or without Hint), 0 for Solution and Skip
+  (`competition_question_correct_*`, `competition_type: training`, `source_type: ArenaSession`). `session.xp`:
+  `entry`, `answers`, `total` (base XP); `xpCredited` per answer after booster and shield.
+- **Time**: **5 minutes of active time** per run (`session.timeLimitSeconds` 300), counted by the server (see "Time
+  and pause"). `session.remainingSeconds` is the time left: the app runs its countdown from it while the run is on
+  screen and takes the server's value after every call. Kept per exercise (`exercises[].timeSpentSeconds`) and per
+  run (`session.timeSpentSeconds`, `timeSpent`).
+- **Shadow**: once per unit per user, Rails training runs included (`shadow.unitUnlocked`).
+- **Data for Monthly Rewards**: Rails rows as Rails writes them: `arena_sessions` (`arena_type` 0, `unit_id`,
+  `status`, `completed_at`, `shadow_unlocked`, `total_questions`), one `arena_attempts` row per finished question
+  (`status`, `is_retry`, `retry_count`, `xp_earned`, `time_taken_in_seconds`, snapshot with `sub_category_id`) and
+  the XP events above. Training Champion and Best Shadow Finder read them unchanged.
+
+## The current call (Lesson, Puzzle Mix, Training Arena)
+
+`GET /lesson-sessions/current`, `GET /puzzle-mix-sessions/current` and `GET /training-arena-sessions/current` answer
+the user's latest session of that flow, of any status (in progress, completed or ended), in the same shape as that
+flow's `GET .../{sessionId}` (Lesson: `{ session, microLessons }`; Puzzle Mix, Training Arena: `{ session, exercises }`),
+or `data: null` when there is none. Sessions of the old Rails flows are not included.
+
+They come from Rails `puzzle_mix/current_session`, which the old app called after every answer: Rails answers did not
+carry the run's progress, XP or time. In 2.0 every action answers the whole `session` and `GET .../{sessionId}` gives
+a session by id, so the flows do not need `current`. It is kept, in all three flows alike, for a Home screen
+"continue where you left off" (the last session, whichever lesson or unit). To find the open session of one lesson or
+unit, use `activeSessionId` (curriculum for the Lesson; `GET /puzzle-mix/lessons`, `GET /training-arena/units`).
+
+## Puzzle Mix and Training Arena: choosing the questions, availability, freeze and unlock
+
+The same rules for both (`common/question-plan.ts`); only the scope and the numbers differ:
+
+| | Puzzle Mix | Training Arena |
+| --- | --- | --- |
+| Exercises from | all micro lessons of the selected lesson | all micro lessons of all lessons of the selected unit |
+| Questions per run | 10 | 15 |
+| Shadow | 5 correct, once per lesson | 10 correct, once per unit |
+| Run ends | at 5 correct (as Rails), or after the 10th question (`out_of_questions`) | after the 15th question, whatever the score |
+
+**Choosing the questions** (when a run starts):
+
+1. The usable Challenge exercises: Challenge tick, not AHA, not memory cards, with a right answer marked;
+   a Template only if it can make a question.
+2. More than needed: a random 10 (15) of them, each once, so runs differ. Exactly as many: all, shuffled.
+3. Fewer: each once, and **Templates make up the rest** with other values: the Challenge Templates, taking turns
+   (several Templates share the extra questions evenly); when the lesson (unit) has no Challenge Template, its
+   other Templates (Exercise tick only) are used. Each extra question differs from the ones that Template already
+   made in the run; a Template with few possible questions repeats one only when it has no new one left.
+4. No Challenge exercise but Templates in the lesson (unit): the whole run is made from those Templates.
+5. The whole run is shuffled. A Regular exercise is never asked twice (it would be the same question).
+
+So the same exercise (a Template) can appear more than once in a run, with other values each time. The URLs still
+use `exerciseId`: it always means the current question (`session.nextExerciseId`, `nextPosition`); use
+`exercises[].position` to tell them apart. A repeated `requestId` returns the response of the question it was
+sent for. An exerciseId whose questions are all finished answers `409 EXERCISE_CLOSED`; one that only comes later
+`409 NOT_CURRENT_EXERCISE`.
+
+**Availability** (never an error; the curriculum is not affected):
+
+| `availability` | When | App |
+| --- | --- | --- |
+| `AVAILABLE` | enough Challenge exercises, or Templates to make up the run | start it |
+| `CHALLENGE_EXERCISES_NOT_AVAILABLE` | no usable Challenge exercise and no Template in the lesson (unit) | show a message for this lesson (unit) |
+| `NOT_ENOUGH_EXERCISES` | some Regular Challenge exercises, fewer than 10 (15), and no Template to make up the rest | show a message (the content team can add exercises or a Template) |
+
+The list calls (`GET /puzzle-mix/lessons`, `GET /training-arena/units`) give it per lesson (unit) with
+`available`, `challengeExercises`, `fillTemplates` and `fillFrom`. Start gives it
+as `availability` and, when it is not `AVAILABLE`, answers 200 with `session: null` and `exercises: []`, without
+starting or ending anything (a run in progress stays, even with `restart: true`). `404 NOT_FOUND` only for a lesson
+(unit) that does not exist in the user's country.
+
+**Freeze**: the questions of a run (content versions, Template values) are fixed when it starts. Resuming gives the
+same questions in the same order, with their state, retries and time, even if the exercises were edited, unticked or
+deleted since, and even if the lesson (unit) is no longer available (`availability` is then `AVAILABLE` with null
+counts: nothing was counted). Only a new run (or `restart` when a run can be made) picks new questions.
+
+**Unlock**: `shadow.canClaim` is true when the run is completed with at least 5 (10) different questions answered
+correctly (a correct answer after retries counts; Solution and Skip do not), and the lesson's (unit's) Shadow was not
+earned before. The claim is refused with `SESSION_NOT_COMPLETED`, `SHADOW_NOT_EARNED` (Training Arena, under 10) or
+`SHADOW_ALREADY_UNLOCKED` (`errors.reason`: `session`, `lesson` / `unit`). Every Shadow already unlocked: 50 XP instead.
+
+## Time and pause (Lesson, Puzzle Mix, Training Arena)
+
+**The server counts the time from its own clock, for exercises only; the app sends no seconds** (`timeSpentSeconds`
+in a body is accepted and ignored, for older app builds). Lesson theory, videos and summaries are not timed. Each
+session has a time mark. An exercise call (answer, hint, solution, skip) counts the seconds since the mark to
+that exercise, at most 300 for one stretch (a phone left open on a question does not add hours), and moves the mark.
+In Puzzle Mix and Training Arena the questions come one after another, so `pause` and `exit` count the stretch to
+the current question. In the Lesson, where theory sits between exercises, `shown` starts an exercise's clock
+(also `opened` and `summary-viewed` move the mark without counting anything), and `pause` counts the stretch only
+when it names the exercise on screen (`{ exerciseId }`); `exit` counts nothing.
+
+**Pause and resume** (the same in the three flows):
+
+| When | App sends | Server |
+| --- | --- | --- |
+| App goes to the background, Home, back, Pause button | `POST .../pause` (Lesson: `{ exerciseId }` on an exercise, nothing on theory or a video) | counts the stretch, then stops the clock (`session.paused: true`). Never an error, also for a paused or ended session |
+| App comes back to the foreground | nothing | stays paused: the screen shows the session paused |
+| The student opens the flow again (lesson, Puzzle Mix lesson, Training Arena unit) | the start call (`POST /lessons/{id}/sessions` ...) | resumes the same session with the same questions (`resumed: true`, `paused: false`); the time away is not counted |
+| An action while paused | (any) | `409 SESSION_PAUSED`: call start, then retry with the same `requestId` |
+
+**Network failure or app closed without the pause call** (the session stayed active): on the next start,
+open flows (Lesson, Puzzle Mix) count at most 60 seconds of the gap as time still on screen (to the next open
+exercise), the rest as time away; Training Arena counts nothing and keeps the remaining time. A Training Arena run whose 5 minutes are used up
+(by a call's stretch) ends as `timeout` and is never resumed. There is no wall-clock limit: a session can be resumed
+days later. Sessions do not expire (the Lesson's former 24-hour expiry is gone).
+
+Where it is kept: `*_session_items.time_spent_seconds` per exercise (all retries), and the Rails attempt row when the exercise is finished (`lesson_attempts` in
+full; `puzzle_mix_attempts` and `arena_attempts` at most 300, the Rails validation). Leaderboards are not changed
+by this.
 
 ## Tokens
 
@@ -269,5 +445,10 @@ Link checks: 30 per 15 minutes per IP. Counters are in memory (one server).
 - Teacher: shown from `/roles` with `signupEnabled: false`; `roleId` can be left out (Student).
 - Send `notificationsAllowed` (Allow / Block) and `appLanguageId` (the language selector).
 - `cityId` is optional; `countryId` and `gradeId` come from the lists (no fixed 138).
-- Lesson flow: option keys are opaque strings from `content` (for example `kR4tVb8QmZ2`), not `g1o1`: send them back unchanged and never derive anything from them; Tap and Pair progress is `steps.matchedPairs` (card key pairs).
+- Time: send no seconds; Lesson: call `shown` when an exercise appears (theory and videos are not timed); call `pause` on background / leaving the screen, and the start call only when the student opens the flow again (never on foreground). Handle `409 SESSION_PAUSED` (call start, then retry the same `requestId`) and, in Training Arena, `result: time_up` and `session.remainingSeconds` for the countdown.
+- Puzzle Mix: several lessons can each have a run in progress (`activeSessionId` per lesson); starting another lesson no longer ends the first.
+- `GET /lesson-sessions/current` is new (as Puzzle Mix and Training Arena): the latest Lesson or `null`.
+- Lesson: `complete`, `history` and `reveal` are gone: the Lesson completes on its last exercise (that answer's `session` has `grade` and `minutes`), `GET /lesson-sessions/{sid}` lists what was answered, and a memory card is `answer` with `{ "reveal": true }` (was `NOT_GRADABLE` on answer).
+- Exercise flows, one shape (see "Exercise flows: one shape"): `session.sessionId` (was `id`); Puzzle Mix and Training Arena `exercises` / `exercise` (were `questions` / `question`), `available` (was `puzzleMixAvailable` / `trainingArenaAvailable`), `exerciseCount` (was `questionCount`), `progress.total` / `remaining` (were `questionCount` / `remainingQuestions`), `409 NOT_CURRENT_EXERCISE` (was `NOT_CURRENT_QUESTION`); Lesson `progress.total` / `answered` / `remaining` / `correct` (were `exercises` / `closed`), `exit` returns the session (was `{ id, status }`), exercises carry `position`, `timeSpentSeconds`, `microLessonId`, `template`.
+- Lesson: option keys are opaque strings from `content` (for example `kR4tVb8QmZ2`), not `g1o1`: send them back unchanged and never derive anything from them; Tap and Pair progress is `steps.matchedPairs` (card key pairs).
 - `user.activeSessionLoginAt` / `user.priorSessionLoginAt` (formerly `lastSignInAt` / `previousSignInAt`): the current session's sign-in time and the one before it.

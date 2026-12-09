@@ -11,6 +11,8 @@ export const XP_KEYS = {
   // Competitions (Rails realigned Puzzle Mix to these keys, metadata competition_type: puzzle_mix): 10 and 5 XP.
   competitionCorrectFirstAttempt: 'competition_question_correct_first_attempt',
   competitionCorrectAfterRetry: 'competition_question_correct_after_retry',
+  /** Training Arena joining XP (Rails ArenaSession ENTRY_EVENT_KEYS['training']). */
+  trainingCompetitionJoined: 'training_competition_joined',
 } as const;
 
 export interface XpAward {

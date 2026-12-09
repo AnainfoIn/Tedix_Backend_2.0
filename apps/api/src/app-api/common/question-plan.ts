@@ -1,0 +1,212 @@
+import { ExerciseContent, generateVariant, isGradable, kindOf } from '../lesson/exercise-content';
+import { correctAnswerOf } from '../lesson/grading';
+
+/**
+ * Picking the questions of a competition run (Puzzle Mix: 10 from one lesson; Training Arena: 15 from one
+ * unit): the usable Challenge exercises, shuffled, and Template questions to make up the count. Pure
+ * functions, so each module keeps its own counts and rules and only shares this.
+ */
+
+export interface PlannedQuestion {
+  content: ExerciseContent;
+  seed: number;
+  /** The template's question for this seed; null for a Regular exercise (served as saved). */
+  generated: ExerciseContent | null;
+}
+
+/** A small seeded random generator (mulberry32), so a plan can be tested. */
+export function rngOf(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * The exercise has a right answer the user can give: a choice with at least one option marked correct,
+ * a Find the Mistake with its part (and follow-up answer) marked, a value or number line with its values.
+ * A question that can never be answered right is left out of competition runs, so it cannot block the
+ * correct answers a run needs (it is still served in the lesson flow, where it can be skipped).
+ */
+export function hasCorrectAnswer(c: ExerciseContent): boolean {
+  const a = correctAnswerOf(c) as any;
+  if (a == null) return false;
+  switch (kindOf(c.questionType)) {
+    case 'choice':
+      return a.optionKeys.length > 0;
+    case 'blanks':
+      return a.blanks.length > 0;
+    case 'match':
+      return a.pairs.length > 0 && a.pairs.every((p: { right: string | null }) => p.right != null);
+    case 'mistake':
+      return a.target != null && (!(c.groups[1]?.options.length) || a.reason != null);
+    case 'value':
+      return a.value != null;
+    case 'numberLine':
+      return a.points.length > 0 && a.points.every((p: { value: string | null }) => p.value != null);
+    default:
+      return true;
+  }
+}
+
+/** Seeds tried before a Template counts as unable to make a question (a seed can fail, e.g. two options alike). */
+const SEED_TRIES = 5;
+
+/** A Template's question for the first seed of `seeds()` that works; null when none does. */
+function variantOf(c: ExerciseContent, seeds: () => number): { seed: number; generated: ExerciseContent } | null {
+  for (let t = 0; t < SEED_TRIES; t++) {
+    const seed = seeds();
+    const generated = generateVariant(c, seed);
+    if (generated && hasCorrectAnswer(generated)) return { seed, generated };
+  }
+  return null;
+}
+
+/**
+ * The exercises a run can ask: those that can be checked (memory cards have no answer) and have a right
+ * answer, each once, and Templates only when they can make such a question. What the availability flags count.
+ */
+export function usableExercises(exercises: ExerciseContent[]): ExerciseContent[] {
+  const seen = new Set<number>();
+  return exercises.filter((c) => {
+    if (!isGradable(c) || seen.has(c.exerciseId)) return false;
+    let s = 0;
+    if (c.variables?.length ? !variantOf(c, () => ++s) : !hasCorrectAnswer(c)) return false;
+    seen.add(c.exerciseId);
+    return true;
+  });
+}
+
+const isTemplate = (c: ExerciseContent) => !!c.variables?.length;
+
+/** What a generated question looks like to the student: two variants with the same signature are the same question. */
+const signatureOf = (g: ExerciseContent) => JSON.stringify([g.question, g.questionBody, g.groups.map((x) => x.options.map((o) => o.text))]);
+
+/**
+ * Availability of a lesson (Puzzle Mix) or unit (Training Arena), sent to the app as a status, never as an error:
+ * - AVAILABLE: a full run can be planned (enough Challenge exercises, or Templates to make the rest);
+ * - CHALLENGE_EXERCISES_NOT_AVAILABLE: no usable Challenge exercise and no Template in the lesson or unit;
+ * - NOT_ENOUGH_EXERCISES: some Regular Challenge exercises, fewer than the run needs, and no Template to
+ *   make the rest (a Regular exercise is always the same question, so it is never asked twice).
+ */
+export type RunAvailability = 'AVAILABLE' | 'CHALLENGE_EXERCISES_NOT_AVAILABLE' | 'NOT_ENOUGH_EXERCISES';
+
+/**
+ * The exercises a run is planned from:
+ * - `exercises`: the usable Challenge exercises (each once);
+ * - `fillTemplates`: the Templates that make the extra questions when there are fewer exercises than the run
+ *   needs: the Challenge Templates; when the lesson or unit has none, its other Templates (Exercise tick only).
+ */
+export interface RunPool {
+  exercises: ExerciseContent[];
+  fillTemplates: ExerciseContent[];
+  fillFrom: 'challenge' | 'lesson' | null;
+}
+
+/** `otherExercises`: the lesson's or unit's exercises without the Challenge tick (only their Templates are used). */
+export function poolOf(challenge: ExerciseContent[], otherExercises: ExerciseContent[] = []): RunPool {
+  const exercises = usableExercises(challenge);
+  const challengeTemplates = exercises.filter(isTemplate);
+  if (challengeTemplates.length) return { exercises, fillTemplates: challengeTemplates, fillFrom: 'challenge' };
+  const taken = new Set(exercises.map((c) => c.exerciseId));
+  const other = usableExercises(otherExercises.filter((c) => isTemplate(c) && !taken.has(c.exerciseId)));
+  return { exercises, fillTemplates: other, fillFrom: other.length ? 'lesson' : null };
+}
+
+/** Whether the lesson's other Templates are needed (so they are only loaded then). */
+export const needsOtherTemplates = (challengeUsable: ExerciseContent[], count: number) =>
+  challengeUsable.length < count && !challengeUsable.some(isTemplate);
+
+export function availabilityOf(pool: RunPool, count: number): RunAvailability {
+  if (!pool.exercises.length && !pool.fillTemplates.length) return 'CHALLENGE_EXERCISES_NOT_AVAILABLE';
+  if (pool.exercises.length >= count || pool.fillTemplates.length) return 'AVAILABLE';
+  return 'NOT_ENOUGH_EXERCISES';
+}
+
+/** Seeds tried for a question a Template has not made yet in this run. */
+const FRESH_TRIES = 20;
+
+/**
+ * The questions of one run, always `count` when the pool is AVAILABLE, the same way for every case:
+ * 1. the usable exercises, shuffled; at most `count`, each once (a Template with values drawn for the run,
+ *    a Regular exercise exactly as saved). More than `count`: a random `count` of them, so runs differ.
+ * 2. fewer than `count`: the rest is made by the fill Templates, taking turns (shuffled), each new question
+ *    different from the ones that Template already made in the run; only when every Template has run out
+ *    of different questions may one be repeated.
+ * 3. the whole run is shuffled, so the extra Template questions are not all at the end.
+ * The same exercise can therefore come back with other values: questions are named by their position,
+ * and the API's exerciseId always means the current question.
+ */
+export function planRun(pool: RunPool, random: () => number, count: number): PlannedQuestion[] {
+  const shuffle = <T>(xs: T[]) => {
+    const a = [...xs];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  };
+  const seedOf = () => 1 + Math.floor(random() * (2 ** 31 - 2));
+  const made = new Map<number, Set<string>>();
+  /** A question of Template `c` not made yet in this run (or any question when `repeat`). */
+  const fresh = (c: ExerciseContent, repeat: boolean): PlannedQuestion | null => {
+    const seen = made.get(c.exerciseId) ?? new Set<string>();
+    for (let t = 0; t < FRESH_TRIES; t++) {
+      const v = variantOf(c, seedOf);
+      if (!v) return null;
+      const sig = signatureOf(v.generated);
+      if (repeat || !seen.has(sig)) {
+        made.set(c.exerciseId, seen.add(sig));
+        return { content: c, seed: v.seed, generated: v.generated };
+      }
+    }
+    return null;
+  };
+
+  const out: PlannedQuestion[] = [];
+  for (const c of shuffle(pool.exercises)) {
+    if (out.length >= count) break;
+    if (isTemplate(c)) {
+      const q = fresh(c, false);
+      if (q) out.push(q);
+    } else {
+      out.push({ content: c, seed: seedOf(), generated: null });
+    }
+  }
+  const templates = shuffle(pool.fillTemplates);
+  let repeat = false;
+  while (out.length < count && templates.length) {
+    let added = false;
+    for (const t of templates) {
+      if (out.length >= count) break;
+      const q = fresh(t, repeat);
+      if (q) {
+        out.push(q);
+        added = true;
+      }
+    }
+    if (!added) {
+      if (repeat) break; // no Template can make any question (not possible for a usable Template)
+      repeat = true;
+    }
+  }
+  return shuffle(out);
+}
+
+/**
+ * The run of `exercises` alone (no other Templates of the lesson): kept for callers and tests that plan
+ * from one list. Same rules as planRun.
+ */
+export function planQuestions(exercises: ExerciseContent[], random: () => number, count: number): PlannedQuestion[] {
+  return planRun(poolOf(exercises), random, count);
+}
+
+/** The categories of exercises with the Exercise tick only (category_type 0): where the other Templates are. */
+export const EXERCISE_ONLY_CATEGORIES = [0];
+
+/** Rails *Session#formatted_time: "4m 5s". */
+export const formatTime = (seconds: number) => `${Math.floor(seconds / 60)}m ${seconds % 60}s`;

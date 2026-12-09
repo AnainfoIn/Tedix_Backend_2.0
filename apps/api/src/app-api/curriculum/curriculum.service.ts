@@ -3,7 +3,6 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
 import { PLAYABLE_LESSON_SQL } from '../accounts/default-unit.service';
 import { AppError } from '../common/app-error';
-import { SESSION_IDLE_CUTOFF_SQL } from '../common/lesson-session.constants';
 import { ProfileService } from '../profile/profile.service';
 
 type Row = Record<string, any>;
@@ -185,7 +184,7 @@ export class CurriculumService {
     };
   }
 
-  /** Resumable 2.0 sessions (started, active in the last 24 hours), when DB change 007 is present. */
+  /** Resumable 2.0 sessions (started, paused or not: lesson sessions never expire), when DB change 007 is present. */
   private async activeSessions(accountId: bigint, lessonIds: bigint[]): Promise<Map<string, number>> {
     const [has] = await this.prisma.$queryRaw<{ ok: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'lesson_sessions' AND column_name = 'flow_version') AS ok`;
@@ -193,7 +192,6 @@ export class CurriculumService {
     const rows = await this.prisma.$queryRaw<Row[]>`
       SELECT DISTINCT ON (lesson_id) lesson_id, id FROM lesson_sessions
       WHERE account_id = ${accountId} AND lesson_id = ANY(${lessonIds}::bigint[]) AND status = 0 AND flow_version = 2
-        AND COALESCE(last_activity_at, started_at) >= ${SESSION_IDLE_CUTOFF_SQL}
       ORDER BY lesson_id, id DESC`;
     return new Map(rows.map((r) => [key(r.lesson_id), Number(r.id)]));
   }
