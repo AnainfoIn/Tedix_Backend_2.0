@@ -1,13 +1,17 @@
-import { Alert, AlertTitle, Box, Stack, Typography } from '@mui/material';
-import { useWatch } from 'react-hook-form';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import { Alert, AlertTitle, Box, ButtonBase, Stack, Typography } from '@mui/material';
+import { useEffect, useState } from 'react';
+import { useFormContext, useWatch } from 'react-hook-form';
 import {
   AutocompleteInput, Create, Datagrid, DateInput, DateTimeInput, Edit, EditButton, FunctionField, List, RadioButtonGroupInput,
-  ReferenceInput, SearchInput, Show, SimpleForm, TextInput, maxLength, minLength, required, useRecordContext,
+  ReferenceInput, SearchInput, Show, SimpleForm, TextInput, maxLength, minLength, required, useInput, useRecordContext,
 } from 'react-admin';
 import {
-  CAMPAIGN_STATUS, DependentSelect, DetailHeader, EmptyState, Facts, FormButtons, FormColumn, ListToolbar, QuickViews, Rec, SafeDelete,
-  Section, StateBadge, TIME_ZONE, fetchAll, fmtDate, fmtDateTime, lifecycleLocks, lifecycleState, lifecycleViews, toOptions,
+  CAMPAIGN_STATUS, DetailHeader, EmptyState, Facts, FormButtons, FormColumn, ListToolbar, QuickViews, Rec, SafeDelete,
+  Section, StateBadge, TIME_ZONE, fmtDate, fmtDateTime, lifecycleLocks, lifecycleState, lifecycleViews,
 } from './shared';
+import { Curriculum, loadCurriculum, Named, Path, PathKey, useCountry } from '../../curriculum/api';
+import { ChooseLesson, fmtRange } from '../../lessons/ChooseLesson';
 
 const FROM = 'weekStartDate';
 const TO = 'weekEndDate';
@@ -17,7 +21,15 @@ const NOTES = {
   live: 'Published and running: students can play it this week.',
 };
 const stateOf = (r?: Rec) => lifecycleState(r, FROM, TO, NOTES);
-const locksOf = (r?: Rec) => lifecycleLocks(r, FROM, TO);
+/**
+ * Live: only the end date (extend) and closing early. Closed or ended: final, unless no student
+ * played it, in which case it can be edited again like a draft (new dates, then publish).
+ */
+const locksOf = (r?: Rec) => {
+  const l = lifecycleLocks(r, FROM, TO);
+  const reopened = l.ended && r?.played != null && Number(r.played) === 0;
+  return reopened ? { live: false, ended: false, reopened } : { ...l, reopened: false };
+};
 
 /** The curriculum chain, top to bottom, with the API filter each level uses for its parent. */
 const CHAIN = [
@@ -78,7 +90,10 @@ export function WeeklyChallengeList() {
           </Box>
         )} />
         <FunctionField label="Updated" sortBy="updatedAt" render={(r: Rec) => <Typography variant="body2" sx={{ whiteSpace: 'nowrap' }}>{fmtDate(r.updatedAt)}</Typography>} />
-        <FunctionField render={(r: Rec) => (locksOf(r).ended ? null : <EditButton />)} />
+        <FunctionField label="" render={(r: Rec) => {
+          const { live, ended } = locksOf(r);
+          return ended ? null : <EditButton label={live ? 'Extend / close' : 'Edit'} variant="outlined" size="small" sx={{ whiteSpace: 'nowrap' }} />;
+        }} />
       </Datagrid>
     </List>
   );
@@ -86,46 +101,70 @@ export function WeeklyChallengeList() {
 
 // ------------------------------------------------------------------ form
 
-function CurriculumChain({ locked }: { locked: boolean }) {
+/** Form field → Choose lesson path key. */
+const PATH_OF: Record<(typeof CHAIN)[number]['source'], PathKey> = {
+  countryId: 'country', categoryId: 'grade', subCategoryId: 'subject', courseId: 'master', mainId: 'main', unitId: 'unit', lessonId: 'lesson',
+};
+
+/**
+ * The lesson, picked with the same Choose lesson dialog as Menu > Lessons (grade, subject, search,
+ * recent lessons and Master › Main › Unit › Lesson columns). Picking a lesson fills the whole chain.
+ */
+function LessonPicker({ locked }: { locked: boolean }) {
+  const { setValue } = useFormContext();
   const values = useWatch({ name: CHAIN.map((c) => c.source) }) as unknown[];
+  const globalCountry = useCountry();
+  const { fieldState, formState } = useInput({ source: 'lessonId', validate: required('Choose a lesson') });
+  const [open, setOpen] = useState(false);
+  const [names, setNames] = useState<Curriculum | null>(null);
+
+  const path: Path = {};
+  CHAIN.forEach((c, i) => {
+    const v = Number(values[i]);
+    if (v > 0) path[PATH_OF[c.source]] = v;
+  });
+  if (!path.country && globalCountry) path.country = globalCountry;
+  const key = JSON.stringify(path);
+
+  useEffect(() => {
+    if (!path.lesson) { setNames(null); return; }
+    let live = true;
+    loadCurriculum(path).then((d) => live && setNames(d)).catch(() => live && setNames(null));
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+
+  const nameOf = (list: Named[] | undefined, id?: number) => list?.find((x) => x.id === id)?.name;
+  const lesson = names?.lessons.find((l) => l.id === path.lesson);
+  const trail = [nameOf(names?.grades, path.grade), nameOf(names?.subjects, path.subject), nameOf(names?.units, path.unit)].filter(Boolean).join(' · ');
+  const error = (fieldState.isTouched || formState.isSubmitted) && fieldState.error?.message;
+
+  const pick = (p: Path) => {
+    setOpen(false);
+    for (const c of CHAIN) setValue(c.source, p[PATH_OF[c.source]] ?? null, { shouldDirty: true, shouldTouch: true, shouldValidate: true });
+  };
+
   return (
-    <Section title="Lesson" subtitle="The questions come from this lesson. Each level lists only the options of the level above it.">
-      {CHAIN.map((level, i) => {
-        if (!('parent' in level)) {
-          return (
-            <DependentSelect
-              key={level.source}
-              source={level.source}
-              label={level.label}
-              deps={[]}
-              ready
-              waitText=""
-              load={async () => toOptions(await fetchAll('countries', {}, 1000))}
-              validate={required()}
-              disabled={locked}
-            />
-          );
-        }
-        const parentValue = values[i - 1];
-        const ready = parentValue != null && parentValue !== '';
-        // Subjects are shared between grades, so masters are filtered by the grade as well.
-        const grade = values[1];
-        const extra = level.source === 'courseId' ? { gradeId: grade } : {};
-        return (
-          <DependentSelect
-            key={level.source}
-            source={level.source}
-            label={level.label}
-            deps={level.source === 'courseId' ? [parentValue, grade] : [parentValue]}
-            ready={ready}
-            waitText={`Pick the ${CHAIN[i - 1].label.toLowerCase()} first`}
-            load={async () => toOptions(await fetchAll(level.resource, { ...extra, [level.filter]: parentValue }, 2000))}
-            describe={level.source === 'lessonId' ? (o) => `${o.name}${o.startDate ? ` · ${fmtDate(o.startDate)} – ${fmtDate(o.endDate)}` : ''}` : undefined}
-            validate={required()}
-            disabled={locked}
-          />
-        );
-      })}
+    <Section title="Lesson" subtitle="The questions come from this lesson.">
+      <ButtonBase
+        onClick={() => setOpen(true)}
+        disabled={locked}
+        aria-label={`Choose lesson. Current: ${lesson?.name ?? 'none'}`}
+        sx={{ width: '100%', textAlign: 'left', justifyContent: 'flex-start', alignItems: 'flex-start', display: 'flex', gap: 1, border: `1px solid ${error ? '#D32F2F' : '#D6D6D0'}`, bgcolor: locked ? '#F6F6F3' : '#fff', borderRadius: 3, px: 1.5, py: 1.25 }}
+      >
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Typography sx={{ fontSize: 16, fontWeight: 700, lineHeight: 1.3 }}>
+            {path.lesson ? lesson?.name ?? `Lesson #${path.lesson}` : 'Choose lesson'}
+          </Typography>
+          <Typography sx={{ fontSize: 12, color: 'text.secondary', mt: 0.25 }}>
+            {path.lesson ? [trail, lesson ? fmtRange(lesson.startDate, lesson.endDate) : ''].filter(Boolean).join(' · ') : 'Pick by grade and subject, search by name, or browse Master › Main › Unit › Lesson.'}
+          </Typography>
+        </Box>
+        {!locked && <ExpandMoreIcon sx={{ fontSize: 18, color: 'text.secondary', mt: 0.25 }} />}
+      </ButtonBase>
+      {error && <Typography sx={{ color: '#D32F2F', fontSize: 12, mt: 0.5, ml: 1.75 }}>{error}</Typography>}
+      {locked && <Typography sx={{ color: 'text.secondary', fontSize: 12, mt: 0.5, ml: 1.75 }}>Fixed once live</Typography>}
+      {open && <ChooseLesson start={path} onClose={() => setOpen(false)} onPick={pick} />}
     </Section>
   );
 }
@@ -176,6 +215,7 @@ function PublishSection({ record, live, ended }: { record?: Rec; live: boolean; 
 function LockBanner({ record }: { record?: Rec }) {
   const { live, ended } = locksOf(record);
   if (ended) return <Alert severity="warning" sx={{ mb: 2 }}><AlertTitle>Editing restricted</AlertTitle>This challenge is closed or has ended, so it can no longer be changed.</Alert>;
+  if (locksOf(record).reopened) return <Alert severity="info" sx={{ mb: 2 }}><AlertTitle>No student played this challenge</AlertTitle>It has ended or was closed, but nobody played it, so you can still change everything. Give it a new week and publish it to run it again.</Alert>;
   if (live) return <Alert severity="warning" sx={{ mb: 2 }}><AlertTitle>This challenge is live</AlertTitle>Students are playing it, so its name, lesson and start are locked. You can extend the end date or close it early.</Alert>;
   return null;
 }
@@ -190,7 +230,7 @@ function WeeklyForm({ record }: { record?: Rec }) {
         <TextInput source="title" label="Name" validate={[required(), minLength(2, 'At least 2 characters'), maxLength(100)]} disabled={locked} helperText="2–100 characters, unique" fullWidth />
       </Section>
       <ScheduleSection record={record} live={live} ended={ended} />
-      <CurriculumChain locked={locked} />
+      <LessonPicker locked={locked} />
       <PublishSection record={record} live={live} ended={ended} />
     </FormColumn>
   );
@@ -275,7 +315,7 @@ function Details() {
           <>
             {!ended && <EditButton label={live ? 'Extend / close' : 'Edit'} variant="contained" />}
             <SafeDelete
-              blockedReason={live || ended ? 'Live, ended or closed challenges cannot be deleted.' : null}
+              blockedReason={live || ended || (lifecycleLocks(r, FROM, TO).ended && Number(r.status) === 1) ? 'Live, ended or closed challenges cannot be deleted.' : null}
               confirmTitle="Delete this weekly challenge?"
               confirmContent="It cannot be deleted once students have played it."
             />
@@ -289,6 +329,7 @@ function Details() {
             ['End', fmtDateTime(r[TO])],
             ['Duration', daysBetween(r[FROM], r[TO]) || '—'],
             ['Stored status', CAMPAIGN_STATUS.find((s) => s.id === Number(r.status))?.name ?? r.status],
+            ['Times played', r.played != null ? String(r.played) : '—'],
           ]} />
         </Section>
         <Section title="Lesson">

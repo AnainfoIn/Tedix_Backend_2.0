@@ -96,6 +96,7 @@ registerHooks(
     end: 'weekEndDate',
     locked: ['title', 'categoryId', 'subCategoryId', 'courseId', 'mainId', 'unitId', 'lessonId', 'countryId', 'weekStartDate'],
     activity: [{ table: 'weekly_challenge_sessions', column: 'weekly_challenge_id' }],
+    reopenUnplayed: true,
   }),
 );
 
