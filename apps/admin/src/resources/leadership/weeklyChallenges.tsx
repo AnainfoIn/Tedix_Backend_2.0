@@ -1,10 +1,11 @@
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import { Alert, AlertTitle, Box, ButtonBase, Stack, Typography } from '@mui/material';
+import { Alert, AlertTitle, Box, Button, ButtonBase, Stack, Typography } from '@mui/material';
+import { apiFetch } from '../../api';
 import { useEffect, useState } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import {
   AutocompleteInput, Create, Datagrid, DateInput, DateTimeInput, Edit, EditButton, FunctionField, List, RadioButtonGroupInput,
-  ReferenceInput, SearchInput, Show, SimpleForm, TextInput, maxLength, minLength, required, useInput, useRecordContext,
+  ReferenceInput, SearchInput, Show, SimpleForm, TextInput, maxLength, minLength, required, useInput, useNotify, useRecordContext,
 } from 'react-admin';
 import {
   CAMPAIGN_STATUS, DetailHeader, EmptyState, Facts, FormButtons, FormColumn, ListToolbar, QuickViews, Rec, SafeDelete,
@@ -298,6 +299,43 @@ export function WeeklyChallengeShow() {
   );
 }
 
+type PickedExercise = { id: number; name: string; questionType: number | null; question: string | null; microLessonName: string };
+
+/** Exercises exported from Lessons > micro lesson > Exercises (Export to weekly challenge). */
+function ExercisesSection({ record }: { record: Rec }) {
+  const notify = useNotify();
+  const [rows, setRows] = useState<PickedExercise[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const draft = Number(record.status) === 0;
+  const load = () => apiFetch<PickedExercise[]>(`/weekly-challenge-exercises/${record.id}`).then(setRows).catch((e) => setError((e as Error).message));
+  useEffect(() => { void load(); }, [record.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const remove = async (x: PickedExercise) => {
+    try {
+      await apiFetch(`/weekly-challenge-exercises/${record.id}/${x.id}`, { method: 'DELETE' });
+      await load();
+    } catch (e) {
+      notify((e as Error).message, { type: 'error' });
+    }
+  };
+  return (
+    <Section title={`Exercises${rows ? ` · ${rows.length}` : ''}`} subtitle="Picked in Lessons: tick exercises in a micro lesson, then Export to weekly challenge.">
+      {error && <Alert severity="error">{error}</Alert>}
+      {!rows && !error && <Typography variant="body2" color="text.secondary">Loading…</Typography>}
+      {rows && !rows.length && <Typography variant="body2" color="text.secondary">No exercises picked yet.</Typography>}
+      {rows?.map((x, i) => (
+        <Stack key={x.id} direction="row" spacing={1.5} alignItems="center" sx={{ py: 0.75, borderTop: i ? '1px solid #F1F1EE' : 'none' }}>
+          <Typography variant="body2" color="text.secondary" sx={{ width: 24 }}>{i + 1}.</Typography>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>{x.name}</Typography>
+            <Typography variant="caption" color="text.secondary" noWrap component="div">{x.microLessonName}{x.question ? ` · ${String(x.question).replace(/<[^>]*>/g, '').slice(0, 80)}` : ''}</Typography>
+          </Box>
+          {draft && <Button size="small" color="error" onClick={() => void remove(x)}>Remove</Button>}
+        </Stack>
+      ))}
+    </Section>
+  );
+}
+
 function Details() {
   const r = useRecordContext<Rec>();
   if (!r) return null;
@@ -335,6 +373,7 @@ function Details() {
         <Section title="Lesson">
           <Facts columns={1} items={CHAIN.map((c) => [c.label, r[`${c.source}Label`] ?? (r[c.source] ? `#${r[c.source]}` : '—')] as [string, string])} />
         </Section>
+        <ExercisesSection record={r} />
         <Section title="Record">
           <Facts items={[['Created', fmtDateTime(r.createdAt)], ['Last updated', fmtDateTime(r.updatedAt)], ['ID', `#${r.id}`]]} />
         </Section>
