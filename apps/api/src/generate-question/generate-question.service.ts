@@ -8,7 +8,7 @@ import { analysePaste } from './paste-analysis';
 import { ExerciseWriter } from './exercise-writer';
 import { IMPORT_TYPES, ImportQuestion, importProblems, toQuestion } from './import';
 import { claudeConfigured } from '../admin/latex/claude';
-import { badness, checkTemplateDraft, needsRetry, retryNote, TemplateItem } from './template-import';
+import { badness, checkTemplateDraft, needsRetry, retryNote } from './template-import';
 import { brief, parseRequest, summary, templatesOf } from './requests';
 import { MAX_COUNT, QuestionTemplate, TemplateError, TemplateGroup, TemplateVariable, checkTemplate, describeVariables, generate } from './template';
 
@@ -114,18 +114,25 @@ export class GenerateQuestionService {
   }
 
   /**
-   * Claude writes each pasted question as a template; each one is checked (template-import.ts). When any
-   * fails, Claude gets the problems back once; per question the better of the two answers is kept.
+   * Claude writes each pasted question as a template; each one is checked (template-import.ts). Only the
+   * ones that fail go back, once, with their problems, to the stronger retry model; per question the
+   * better of the two answers is kept. Most pasted questions pass the first, cheaper pass.
    */
   private async readTemplates(type: number, text: string) {
     const out = await this.writer.readTemplates(type, text);
     let items = out.exercises.map((d) => checkTemplateDraft(type, d));
-    if (items.some(needsRetry)) {
-      const again = await this.writer.readTemplates(type, text, { previous: out, problems: retryNote(items) }).catch(() => null);
+    const failed = items.map((it, i) => (needsRetry(it) ? i : -1)).filter((i) => i >= 0);
+    if (failed.length) {
+      const previous = { exercises: failed.map((i) => out.exercises[i]), skipped: [] };
+      const again = await this.writer.readTemplates(type, text, { previous, problems: retryNote(failed.map((i) => items[i])) }).catch(() => null);
       const next = again?.exercises.map((d) => checkTemplateDraft(type, d)) ?? [];
-      const total = (xs: TemplateItem[]) => xs.reduce((n, x) => n + badness(x), 0);
-      if (next.length === items.length) items = items.map((it, i) => (badness(next[i]) <= badness(it) ? next[i] : it));
-      else if (next.length && total(next) < total(items)) items = next;
+      // Matched by position among the failed ones; an answer with another count is not used.
+      if (next.length === failed.length) {
+        items = items.map((it, i) => {
+          const k = failed.indexOf(i);
+          return k >= 0 && badness(next[k]) <= badness(it) ? next[k] : it;
+        });
+      }
     }
     return {
       items: items.map((it) => ({ kind: 'exercise', mode: 'template', question: it.question, variables: it.variables, problems: it.problems, warnings: it.warnings })),
