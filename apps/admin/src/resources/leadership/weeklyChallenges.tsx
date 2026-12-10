@@ -1,5 +1,5 @@
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import { Alert, AlertTitle, Box, Button, ButtonBase, Stack, Typography } from '@mui/material';
+import { Alert, AlertTitle, Box, Button, ButtonBase, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Stack, Typography } from '@mui/material';
 import { apiFetch } from '../../api';
 import { useEffect, useState } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
@@ -13,6 +13,8 @@ import {
 } from './shared';
 import { Curriculum, loadCurriculum, Named, Path, PathKey, useCountry } from '../../curriculum/api';
 import { ChooseLesson, fmtRange } from '../../lessons/ChooseLesson';
+import { Link } from 'react-router-dom';
+import { EX, QualityChips, Usage, UsedIn, WeeklyExercisesSection, sameIds } from './WeeklyExercises';
 
 const FROM = 'weekStartDate';
 const TO = 'weekEndDate';
@@ -112,8 +114,9 @@ const PATH_OF: Record<(typeof CHAIN)[number]['source'], PathKey> = {
  * recent lessons and Master › Main › Unit › Lesson columns). Picking a lesson fills the whole chain.
  */
 function LessonPicker({ locked }: { locked: boolean }) {
-  const { setValue } = useFormContext();
+  const { setValue, getValues } = useFormContext();
   const values = useWatch({ name: CHAIN.map((c) => c.source) }) as unknown[];
+  const [pending, setPending] = useState<Path | null>(null);
   const globalCountry = useCountry();
   const { fieldState, formState } = useInput({ source: 'lessonId', validate: required('Choose a lesson') });
   const [open, setOpen] = useState(false);
@@ -140,10 +143,19 @@ function LessonPicker({ locked }: { locked: boolean }) {
   const trail = [nameOf(names?.grades, path.grade), nameOf(names?.subjects, path.subject), nameOf(names?.units, path.unit)].filter(Boolean).join(' · ');
   const error = (fieldState.isTouched || formState.isSubmitted) && fieldState.error?.message;
 
-  const pick = (p: Path) => {
-    setOpen(false);
+  const apply = (p: Path) => {
+    setPending(null);
+    // A new lesson: its exercises marked Challenge are selected (see WeeklyExercisesSection).
+    if (Number(p.lesson) !== Number(path.lesson)) setValue(EX.auto, true);
     for (const c of CHAIN) setValue(c.source, p[PATH_OF[c.source]] ?? null, { shouldDirty: true, shouldTouch: true, shouldValidate: true });
   };
+  const pick = (p: Path) => {
+    setOpen(false);
+    const picked = getValues(EX.ids) as number[] | undefined;
+    if (path.lesson && Number(p.lesson) !== Number(path.lesson) && Array.isArray(picked) && picked.length) setPending(p);
+    else apply(p);
+  };
+  const count = (getValues(EX.ids) as number[] | undefined)?.length ?? 0;
 
   return (
     <Section title="Lesson" subtitle="The questions come from this lesson.">
@@ -166,6 +178,20 @@ function LessonPicker({ locked }: { locked: boolean }) {
       {error && <Typography sx={{ color: '#D32F2F', fontSize: 12, mt: 0.5, ml: 1.75 }}>{error}</Typography>}
       {locked && <Typography sx={{ color: 'text.secondary', fontSize: 12, mt: 0.5, ml: 1.75 }}>Fixed once live</Typography>}
       {open && <ChooseLesson start={path} onClose={() => setOpen(false)} onPick={pick} />}
+      {pending && (
+        <Dialog open onClose={() => setPending(null)} maxWidth="xs" fullWidth>
+          <DialogTitle>Change the lesson?</DialogTitle>
+          <DialogContent>
+            <DialogContentText>
+              The {count} selected exercise{count === 1 ? '' : 's'} will be replaced with the exercises marked Challenge in the new lesson. You can review them before saving.
+            </DialogContentText>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setPending(null)}>Keep current lesson</Button>
+            <Button variant="contained" onClick={() => apply(pending)}>Change lesson</Button>
+          </DialogActions>
+        </Dialog>
+      )}
     </Section>
   );
 }
@@ -199,15 +225,20 @@ function PublishSection({ record, live, ended }: { record?: Rec; live: boolean; 
   const choices = isNew ? CAMPAIGN_STATUS.filter((s) => s.id !== 2) : live ? CAMPAIGN_STATUS.filter((s) => s.id !== 0) : CAMPAIGN_STATUS;
   const publishCheck = (value: unknown, all: Rec) =>
     Number(value) === 1 && Number(record?.status) !== 1 && all[TO] && new Date(String(all[TO])) <= new Date() ? 'The end date has passed: it cannot be published' : undefined;
+  // Exercises with no question (counted by the Exercises section): it cannot be published with them. The API checks it too.
+  const blank = Number(useWatch({ name: EX.blank }) ?? 0);
+  const blocked = blank > 0 && Number(record?.status) !== 1;
+  const blankMessage = `${blank} exercise${blank === 1 ? ' has' : 's have'} no question yet: remove ${blank === 1 ? 'it' : 'them'} or add the question to publish. Drafts can still be saved.`;
+  const blankCheck = (value: unknown) => (Number(value) === 1 && blocked ? `It cannot be published: ${blankMessage}` : undefined);
   return (
     <Section title="Publishing">
       <RadioButtonGroupInput
         source="status"
         label="Status"
-        choices={choices}
-        validate={[required(), publishCheck]}
+        choices={blocked ? choices.map((c) => (c.id === 1 ? { ...c, disabled: true } : c)) : choices}
+        validate={[required(), publishCheck, blankCheck]}
         disabled={ended}
-        helperText={ended ? 'Closed or ended: final.' : live ? 'Close it to end the challenge early.' : 'Draft: only admins see it. Published: students see it from the start date.'}
+        helperText={ended ? 'Closed or ended: final.' : live ? 'Close it to end the challenge early.' : blocked ? `Published is unavailable: ${blankMessage}` : 'Draft: only admins see it. Published: students see it from the start date.'}
       />
     </Section>
   );
@@ -222,8 +253,11 @@ function LockBanner({ record }: { record?: Rec }) {
 }
 
 function WeeklyForm({ record }: { record?: Rec }) {
-  const { live, ended } = locksOf(record);
+  const { live, ended, reopened } = locksOf(record);
   const locked = live || ended;
+  const status = useWatch({ name: 'status' });
+  // Exercises change only while it is a Draft (or a closed / ended one nobody played), as the API checks.
+  const exercisesEditable = !locked && (!record?.id || Number(record.status) !== 1 || Number(status) === 0 || reopened);
   return (
     <FormColumn>
       <LockBanner record={record} />
@@ -232,6 +266,11 @@ function WeeklyForm({ record }: { record?: Rec }) {
       </Section>
       <ScheduleSection record={record} live={live} ended={ended} />
       <LessonPicker locked={locked} />
+      <WeeklyExercisesSection
+        record={record}
+        editable={exercisesEditable}
+        lockedNote={locked ? 'Fixed once live' : 'Set the status to Draft to change the exercises.'}
+      />
       <PublishSection record={record} live={live} ended={ended} />
     </FormColumn>
   );
@@ -247,6 +286,9 @@ const onlyChanged = (record?: Rec) => (data: Rec) => {
     const same = f === FROM || f === TO ? new Date(String(data[f])).getTime() === new Date(String(before)).getTime() : String(data[f] ?? '') === String(before ?? '');
     if (!record || !same) out[f] = f === FROM || f === TO ? (data[f] ? new Date(String(data[f])).toISOString() : data[f]) : data[f];
   }
+  // The exercises picked in the form: on create always, on edit only once loaded and changed.
+  const ids = data[EX.ids];
+  if (Array.isArray(ids) && (!record || (Array.isArray(data[EX.before]) && !sameIds(ids, data[EX.before])))) out.exerciseIds = ids.map(Number);
   return out;
 };
 
@@ -299,7 +341,7 @@ export function WeeklyChallengeShow() {
   );
 }
 
-type PickedExercise = { id: number; name: string; questionType: number | null; question: string | null; microLessonName: string };
+type PickedExercise = { id: number; name: string; questionType: number | null; question: string | null; microLessonName: string; hasQuestion?: boolean; needsReview?: boolean; usedIn?: Usage[] };
 
 /** Exercises exported from Lessons > micro lesson > Exercises (Export to weekly challenge). */
 function ExercisesSection({ record }: { record: Rec }) {
@@ -307,6 +349,7 @@ function ExercisesSection({ record }: { record: Rec }) {
   const [rows, setRows] = useState<PickedExercise[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const draft = Number(record.status) === 0;
+  const unplayed = Number(record.played ?? 0) === 0;
   const load = () => apiFetch<PickedExercise[]>(`/weekly-challenge-exercises/${record.id}`).then(setRows).catch((e) => setError((e as Error).message));
   useEffect(() => { void load(); }, [record.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const remove = async (x: PickedExercise) => {
@@ -318,7 +361,11 @@ function ExercisesSection({ record }: { record: Rec }) {
     }
   };
   return (
-    <Section title={`Exercises${rows ? ` · ${rows.length}` : ''}`} subtitle="Picked in Lessons: tick exercises in a micro lesson, then Export to weekly challenge.">
+    <Section
+      title={`Exercises${rows ? ` · ${rows.length}` : ''}`}
+      subtitle={draft ? 'Edit the challenge to review, add or remove exercises. Lessons > micro lesson > Add to weekly challenge also adds them.' : 'The exercises students play, in this order.'}
+      action={draft && unplayed ? <Button size="small" variant="outlined" component={Link} to={`/weekly_challenges/${record.id}#exercises`} sx={{ flexShrink: 0 }}>Edit exercises</Button> : undefined}
+    >
       {error && <Alert severity="error">{error}</Alert>}
       {!rows && !error && <Typography variant="body2" color="text.secondary">Loading…</Typography>}
       {rows && !rows.length && <Typography variant="body2" color="text.secondary">No exercises picked yet.</Typography>}
@@ -328,8 +375,10 @@ function ExercisesSection({ record }: { record: Rec }) {
           <Box sx={{ flex: 1, minWidth: 0 }}>
             <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>{x.name}</Typography>
             <Typography variant="caption" color="text.secondary" noWrap component="div">{x.microLessonName}{x.question ? ` · ${String(x.question).replace(/<[^>]*>/g, '').slice(0, 80)}` : ''}</Typography>
+            <UsedIn usedIn={x.usedIn} />
           </Box>
-          {draft && <Button size="small" color="error" onClick={() => void remove(x)}>Remove</Button>}
+          <Stack direction="row" spacing={0.5}><QualityChips x={x} /></Stack>
+          {draft && unplayed && <Button size="small" color="error" onClick={() => void remove(x)}>Remove</Button>}
         </Stack>
       ))}
     </Section>

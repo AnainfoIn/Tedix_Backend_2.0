@@ -2,6 +2,7 @@ import { baseError } from '../../../common/validation-error';
 import { registerHooks } from '../hooks';
 import { imageSize } from './image-size';
 import { lifecycleHooks } from './lifecycle';
+import { validateWeeklyExercises } from '../../weekly-challenges/weekly-challenge-exercises.rules';
 
 const PROMO_COLUMNS = [
   'logo_on_general_page', 'logo_on_dedicated_space', 'selected_main_pages', 'all_pages_support_promo', 'notifications_enabled',
@@ -87,18 +88,24 @@ registerHooks('campaign_rewards', {
   },
 });
 
-registerHooks(
-  'weekly_challenges',
-  lifecycleHooks({
-    noun: 'weekly challenge',
-    table: 'weekly_challenges',
-    start: 'weekStartDate',
-    end: 'weekEndDate',
-    locked: ['title', 'categoryId', 'subCategoryId', 'courseId', 'mainId', 'unitId', 'lessonId', 'countryId', 'weekStartDate'],
-    activity: [{ table: 'weekly_challenge_sessions', column: 'weekly_challenge_id' }],
-    reopenUnplayed: true,
-  }),
-);
+const weeklyLifecycle = lifecycleHooks({
+  noun: 'weekly challenge',
+  table: 'weekly_challenges',
+  start: 'weekStartDate',
+  end: 'weekEndDate',
+  locked: ['title', 'categoryId', 'subCategoryId', 'courseId', 'mainId', 'unitId', 'lessonId', 'countryId', 'weekStartDate'],
+  activity: [{ table: 'weekly_challenge_sessions', column: 'weekly_challenge_id' }],
+  reopenUnplayed: true,
+});
+
+registerHooks('weekly_challenges', {
+  ...weeklyLifecycle,
+  // Then the exercises picked in the form (exerciseIds), saved with the challenge.
+  async validate(ctx, args) {
+    await weeklyLifecycle.validate?.(ctx, args);
+    await validateWeeklyExercises(ctx, args);
+  },
+});
 
 const tipLifecycle = lifecycleHooks({
   noun: 'TIP competition',
