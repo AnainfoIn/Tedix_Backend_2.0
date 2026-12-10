@@ -23,6 +23,8 @@ const CHECKS: Record<string, string> = {
   sessionTime: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'puzzle_mix_sessions' AND column_name = 'paused_at') AS ok`,
   // 012: arena_session_items (+ arena_sessions.flow_version, paused_at...): Training Arena with frozen questions; needs 007
   trainingArena: `SELECT to_regclass('arena_session_items') IS NOT NULL AND to_regclass('content_versions') IS NOT NULL AS ok`,
+  // 010: weekly_challenges.exercise_ids (the exercises picked for a weekly challenge)
+  weeklyExercises: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'weekly_challenges' AND column_name = 'exercise_ids') AS ok`,
 };
 
 export type DbChange = keyof typeof CHECKS;

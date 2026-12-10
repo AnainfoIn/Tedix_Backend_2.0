@@ -7,10 +7,11 @@ import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 're
 import {
   DeleteWithConfirmButton, EditButton, RecordContextProvider, Show, TopToolbar, useCanAccess, useGetOne, useNotify, useRecordContext, useSidebarState,
 } from 'react-admin';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError, apiFetch } from '../api';
 import { AddExerciseDialog } from './AddExerciseDialog';
 import { ExportToWeeklyDialog } from './ExportToWeeklyDialog';
+import { Usage, UsedIn } from '../resources/leadership/WeeklyExercises';
 import { ExerciseEditor } from './ExerciseEditor';
 import { modeTagOf } from './TemplatePanel';
 import { DVar, flagsOf, TYPES, typeOf } from './exerciseModel';
@@ -384,12 +385,22 @@ function ExerciseList(props: {
   // Exercise just made with "Add exercise": its editor opens with the type picked there.
   const [created, setCreated] = useState<{ id: number; questionType: number; mode: 'regular' | 'template'; template?: { question: string; variables: DVar[] } } | null>(null);
   useEffect(() => setOrder(ws.exercises.map((e) => e.id)), [ws.exercises]);
-  // Ticked exercises, for "Export to weekly challenge".
+  // Ticked exercises, for "Add to weekly challenge".
   const { canAccess: canExport } = useCanAccess({ resource: 'weekly_challenges', action: 'edit' });
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [exporting, setExporting] = useState(false);
-  const navigate = useNavigate();
   useEffect(() => setPicked((p) => new Set([...p].filter((id) => ws.exercises.some((e) => e.id === id)))), [ws.exercises]);
+  // "Also in …": the weekly challenges each exercise is already in. Only a hint: the list works without it.
+  const lessonId = Number(record?.lessonId) || null;
+  const [usage, setUsage] = useState<Map<number, Usage[]>>(new Map());
+  useEffect(() => {
+    if (!canExport || !lessonId) return;
+    let live = true;
+    apiFetch<{ exercises: Array<{ id: number; usedIn?: Usage[] }> }>(`/weekly-challenge-exercises/lesson/${lessonId}`)
+      .then((d) => live && setUsage(new Map(d.exercises.map((x) => [x.id, x.usedIn ?? []]))))
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [canExport, lessonId, ws.exercises.length]);
   const toggle = (id: number) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   const byId = new Map(ws.exercises.map((e) => [e.id, e]));
@@ -397,6 +408,7 @@ function ExerciseList(props: {
   const typeOfExercise = (e: (typeof exercises)[number]) => (e.questions[0] ? typeOf(e.questions[0].questionType) : null);
   const shown = filter === 'all' ? exercises : exercises.filter((e) => typeOfExercise(e)?.n === filter);
   const toReview = exercises.filter((e) => e.needsReview).length;
+  const challengeIds = exercises.filter((e) => flagsOf(e).isChallenge).map((e) => e.id);
   const canDrag = props.canEdit && !!ws.canReorder && filter === 'all';
   const others = ws.languages.filter((l) => l.id !== ws.originalLanguageId);
 
@@ -485,6 +497,7 @@ function ExerciseList(props: {
                 <Box sx={{ minWidth: 0 }}>
                   <Typography sx={{ fontSize: 15, fontWeight: 500 }} noWrap>{tr?.value ?? e.name}</Typography>
                   <Typography variant="caption" color="text.secondary" noWrap component="div">{q ? preview(q.question) || '—' : 'No question yet'}</Typography>
+                  {canExport && <UsedIn usedIn={usage.get(e.id)} />}
                 </Box>
                 <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
                   {ty && <Code>{ty.n}</Code>}
@@ -512,22 +525,19 @@ function ExerciseList(props: {
           <Typography sx={{ fontSize: 14, color: 'text.secondary' }}>
             {picked.size ? `${picked.size} exercise${picked.size === 1 ? '' : 's'} selected` : 'Tick exercises to add them to a weekly challenge.'}
           </Typography>
+          {challengeIds.length > 0 && !challengeIds.every((id) => picked.has(id)) && (
+            <MuiButton size="small" onClick={() => setPicked((p) => new Set([...p, ...challengeIds]))}>Select Challenge exercises ({challengeIds.length})</MuiButton>
+          )}
           {picked.size > 0 && <MuiButton size="small" onClick={() => setPicked(new Set())}>Clear</MuiButton>}
           <Box sx={{ flex: 1 }} />
           <MuiButton variant="contained" size="small" disabled={!picked.size} onClick={() => setExporting(true)}>
-            Export to weekly challenge{picked.size ? ` (${picked.size})` : ''}
+            Add to weekly challenge{picked.size ? ` (${picked.size})` : ''}
           </MuiButton>
         </Stack>
       )}
       {exporting && (
         <ExportToWeeklyDialog exerciseIds={exercises.filter((e) => picked.has(e.id)).map((e) => e.id)} microLessonName={ws.lesson.name}
-          onClose={() => setExporting(false)}
-          onDone={(r) => {
-            setExporting(false);
-            setPicked(new Set());
-            notify(`${r.added} exercise${r.added === 1 ? '' : 's'} added to ${r.created ? 'a new Draft' : 'the Draft'} weekly challenge${r.skipped ? ` (${r.skipped} already there)` : ''}`, { type: 'info' });
-            navigate(`/weekly_challenges/${r.id}/show`);
-          }} />
+          lesson={record} onClose={() => setExporting(false)} />
       )}
       {adding && (
         <AddExerciseDialog microLessonId={record.id} microLessonName={ws.lesson.name} names={ws.exercises.map((e) => e.name ?? '')}

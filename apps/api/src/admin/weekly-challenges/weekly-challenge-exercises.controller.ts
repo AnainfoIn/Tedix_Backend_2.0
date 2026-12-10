@@ -1,4 +1,4 @@
-import { Body, Delete, Get, Param, Post } from '@nestjs/common';
+import { Body, Delete, Get, Param, Post, Query } from '@nestjs/common';
 import { parseId } from '../../common/list-query';
 import { AdminController } from '../admin-controller.decorator';
 import { RequirePermission } from '../ability/require-permission.decorator';
@@ -9,11 +9,18 @@ import { WeeklyChallengeExercisesService } from './weekly-challenge-exercises.se
 export class WeeklyChallengeExercisesController {
   constructor(private readonly service: WeeklyChallengeExercisesService) {}
 
-  /** Draft weekly challenges the Export dialog can add to. */
+  /** Draft weekly challenges exercises can be added to. ?lessonId= keeps only that lesson's. */
   @Get('drafts')
   @RequirePermission('read', 'weekly_challenges')
-  drafts() {
-    return this.service.drafts();
+  drafts(@Query('lessonId') lessonId?: string) {
+    return this.service.drafts(lessonId ? Number(parseId(lessonId)) : undefined);
+  }
+
+  /** A lesson's exercises with their Challenge tick, question / review state and the other weekly challenges using them. ?exclude= leaves out the challenge being edited. */
+  @Get('lesson/:lessonId')
+  @RequirePermission('read', 'weekly_challenges')
+  lessonExercises(@Param('lessonId') lessonId: string, @Query('exclude') exclude?: string) {
+    return this.service.lessonExercises(Number(parseId(lessonId)), exclude ? Number(parseId(exclude)) : undefined);
   }
 
   /** Body: { exerciseIds: number[], weeklyChallengeId?: number } — none means a new Draft. */
