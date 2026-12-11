@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { createHash, randomInt } from 'crypto';
+import { randomInt } from 'crypto';
 import { hasDbChange } from '../../common/db-changes';
 import { AppEnv } from '../../config/env';
 import { APP_ENV } from '../../config/env.module';
@@ -9,17 +9,17 @@ import { StorageService } from '../../storage/storage.service';
 import { AppError } from '../common/app-error';
 import { availabilityOf, planRun, RunAvailability, RunPool, rngOf } from '../common/question-plan';
 import { loadRunPool } from '../common/run-content';
+import { actionFingerprint, applyAction, awardCorrect, CLOSED_STATES, currentOf, replayOf, RunItemRow, RunTables, saveItem, saveNotTaken, writeRailsAttempt } from '../common/competition-run';
 import { exerciseState, progressOf, sessionFields } from '../common/exercise-session';
-import { CLOCK_COLUMNS, ClockState, creditForCall, creditOnResume, RAILS_ATTEMPT_MAX_SECONDS, remainingSeconds } from '../common/session-clock';
+import { CLOCK_COLUMNS, ClockState, creditForCall, creditOnResume, remainingSeconds } from '../common/session-clock';
 import { ContentVersionsService } from '../lesson/content-versions.service';
-import { EXERCISE_TYPES, ExerciseContent } from '../lesson/exercise-content';
-import { AnswerShapeError, correctAnswerOf, grade, StepProgress } from '../lesson/grading';
+import { ExerciseContent } from '../lesson/exercise-content';
+import { correctAnswerOf } from '../lesson/grading';
 import { OptionKeys } from '../lesson/option-keys';
 import { ImageLinks, toPublic, withImages } from '../lesson/public-view';
 import { ShadowRewardService } from '../rewards/shadow-reward.service';
 import { XP_KEYS, XpService } from '../xp/xp.service';
 import {
-  ARENA_ATTEMPT_STATUS,
   ARENA_STATUS,
   ARENA_STATUS_NAME,
   ARENA_TYPE_TRAINING,
@@ -46,7 +46,8 @@ const clockOf = (s: SessionRow, items: ItemRow[]): ClockState => ({
   limitSeconds: TRAINING_TIME_LIMIT_SECONDS,
 });
 
-const CLOSED = new Set(['correct', 'solution', 'skipped']);
+const CLOSED = CLOSED_STATES;
+const TABLES: RunTables = { sessions: 'arena_sessions', items: 'arena_session_items', attempts: 'arena_attempts', sessionColumn: 'arena_session_id', attemptColumn: 'arena_attempt_id' };
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
 /** Start of today in the Rails time zone, as the UTC timestamps Rails stores (Time.current.all_day). */
 const RAILS_DAY_START = Prisma.sql`((date_trunc('day', now() AT TIME ZONE ${RAILS_TIME_ZONE}) AT TIME ZONE ${RAILS_TIME_ZONE}) AT TIME ZONE 'UTC')`;
@@ -71,26 +72,9 @@ interface SessionRow {
   /** The joining XP of the run: read from its XP event (training_competition_joined with the run in the metadata). */
   entry_xp: number;
 }
-interface ItemRow {
-  id: bigint;
-  position: number;
+/** A question of the run: the shared exercise row (common/competition-run) and its lesson (a run mixes the unit's lessons). */
+interface ItemRow extends RunItemRow {
   lesson_id: bigint;
-  micro_lesson_id: bigint;
-  exercise_id: bigint;
-  content_version_id: bigint;
-  seed: number;
-  generated: ExerciseContent | null;
-  state: string;
-  attempts: number;
-  retry_count: number;
-  hint_used: boolean;
-  step_progress: StepProgress | null;
-  final_answer: unknown;
-  final_correct: boolean | null;
-  xp_awarded: number;
-  time_spent_seconds: number;
-  last_request_id: string | null;
-  last_response: { fingerprint: string; response: Row } | null;
 }
 
 const SESSION_COLUMNS = Prisma.sql`id, account_id, unit_id, status, started_at, completed_at, total_questions, shadow_unlocked, flow_version, language_id,
@@ -389,7 +373,7 @@ export class TrainingArenaService {
    */
   async act(accountId: bigint, sessionId: bigint, exerciseId: number, action: TrainingAction, body: { requestId: string; answer?: unknown; timeSpentSeconds?: number }) {
     await this.ready();
-    const fingerprint = createHash('sha256').update(JSON.stringify([action, body.answer ?? null])).digest('hex');
+    const fingerprint = actionFingerprint(action, body.answer);
     const outcome = await this.prisma.$transaction(async (tx) => {
       const session = await this.ownSession(tx, accountId, sessionId, true);
       // A Template can be asked more than once in a run, with other values: exerciseId names the current
@@ -397,22 +381,12 @@ export class TrainingArenaService {
       const rows = await tx.$queryRaw<ItemRow[]>`
         SELECT ${ITEM_COLUMNS} FROM arena_session_items WHERE arena_session_id = ${sessionId} AND exercise_id = ${exerciseId} ORDER BY position FOR UPDATE`;
       if (!rows.length) throw notFound('Exercise in this Training Arena');
-      const replay = rows.find((i) => i.last_request_id === body.requestId && i.last_response);
-      if (replay) {
-        if (replay.last_response!.fingerprint !== fingerprint) throw new AppError(409, 'REQUEST_ID_REUSED', 'This requestId was already used for a different action.');
-        return replay.last_response!.response;
-      }
+      const replay = replayOf(rows, body.requestId, fingerprint);
+      if (replay) return replay;
       if (session.status !== ARENA_STATUS.started) throw sessionClosed(session);
       if (session.paused_at) throw sessionPaused();
       const all = await this.items(tx, sessionId);
-      const current = all.find((i) => !CLOSED.has(i.state));
-      const item = current && rows.find((i) => i.id === current.id);
-      if (!item) {
-        if (rows.every((i) => CLOSED.has(i.state))) throw new AppError(409, 'EXERCISE_CLOSED', 'This question is already finished.');
-        throw new AppError(409, 'NOT_CURRENT_EXERCISE', `Answer the exercises in order: exercise ${current!.exercise_id} (position ${current!.position}) comes first.`, {
-          exerciseId: [`Current exercise: ${current!.exercise_id}`],
-        });
-      }
+      const item = currentOf(all, rows);
 
       const content = item.generated ?? (await this.versions.get<ExerciseContent>(tx, [item.content_version_id])).get(String(item.content_version_id))!;
       const keys = this.keys(item, content);
@@ -432,83 +406,29 @@ export class TrainingArenaService {
           xpCredited: 0,
           session: this.summary(ended, merged, await this.unitShadowUnlocked(tx, ended)),
         };
-        await tx.$executeRaw`
-          UPDATE arena_session_items SET time_spent_seconds = ${next.time_spent_seconds},
-            last_request_id = ${body.requestId}::uuid, last_response = ${JSON.stringify({ fingerprint, response })}::jsonb, updated_at = now()
-          WHERE id = ${item.id}`;
+        await saveNotTaken(tx, TABLES, item, next.time_spent_seconds, body.requestId, fingerprint, response);
         return response;
       }
-      const extra: Row = {};
-      let result: string;
-
-      if (action === 'answer') {
-        let g;
-        try {
-          g = grade(content, keys.answerIn(body.answer), item.step_progress);
-        } catch (e) {
-          if (e instanceof AnswerShapeError) throw new AppError(422, 'VALIDATION_FAILED', e.message, { answer: [e.message] });
-          throw e;
-        }
-        next.attempts = item.attempts + 1;
-        next.step_progress = g.progress;
-        result = g.outcome;
-        if (g.outcome === 'wrong') {
-          next.retry_count = item.retry_count + 1;
-          next.state = 'retrying';
-        } else if (g.outcome === 'correct') {
-          next.state = 'correct';
-          next.final_answer = g.answer;
-          next.final_correct = true;
-        }
-      } else {
-        if (item.state !== 'retrying') throw new AppError(409, 'RETRY_REQUIRED', 'Hint, Solution and Skip are available after a wrong answer.');
-        if (action === 'hint') {
-          next.hint_used = true;
-          extra.hint = withImages(content.hint, content, await this.imageLinks([content]));
-          result = 'hint';
-        } else {
-          next.state = action === 'solution' ? 'solution' : 'skipped';
-          next.final_correct = false;
-          if (action === 'solution') {
-            extra.solution = withImages(content.solution, content, await this.imageLinks([content]));
-            extra.correctAnswer = keys.answerOut(correctAnswerOf(content));
-          }
-          result = next.state;
-        }
-      }
+      const { result, extra } = await applyAction(item, next, action, body.answer, content, keys, (c) => this.imageLinks(c));
 
       // Closing: the Rails attempt row first, then the XP with its id in the metadata, then xp_earned (as Rails).
       let award = { baseXp: 0, creditedXp: 0, accountsEventPointId: null as bigint | null };
       let attemptId: bigint | null = null;
       if (CLOSED.has(next.state)) {
-        const status =
-          next.state === 'correct' ? (next.hint_used ? ARENA_ATTEMPT_STATUS.hint : ARENA_ATTEMPT_STATUS.attempted) : next.state === 'solution' ? ARENA_ATTEMPT_STATUS.solution : ARENA_ATTEMPT_STATUS.skipped;
-        attemptId = await this.writeAttempt(tx, session, item, content, status, next);
-        if (next.state === 'correct') {
-          const isRetry = next.retry_count > 0;
-          // Rails CampaignsController#process_correct_answer metadata, plus what 2.0 adds.
-          award = await this.xp.award(
-            tx,
-            accountId,
-            isRetry ? XP_KEYS.competitionCorrectAfterRetry : XP_KEYS.competitionCorrectFirstAttempt,
-            {
-              source_type: 'ArenaSession',
-              source_id: Number(sessionId),
-              competition_type: COMPETITION_TYPE,
-              unit_id: Number(session.unit_id),
-              attempt_id: Number(attemptId),
-              is_retry: isRetry,
-              source: 'app_v2',
-              lesson_id: Number(item.lesson_id),
-              exercise_id: Number(item.exercise_id),
-              position: item.position,
-            },
-            null,
-          );
-          if (award.accountsEventPointId != null) {
-            await tx.$executeRaw`UPDATE arena_attempts SET xp_earned = ${award.baseXp}, updated_at = ${NOW} WHERE id = ${attemptId}`;
-          }
-        }
+        attemptId = await writeRailsAttempt(tx, TABLES, session.id, item.lesson_id, true, item, content, next);
+        // Rails CampaignsController#process_correct_answer metadata, plus what 2.0 adds.
+        award = await awardCorrect(tx, this.xp, TABLES, accountId, attemptId, next, (isRetry) => ({
+          source_type: 'ArenaSession',
+          source_id: Number(sessionId),
+          competition_type: COMPETITION_TYPE,
+          unit_id: Number(session.unit_id),
+          attempt_id: Number(attemptId),
+          is_retry: isRetry,
+          source: 'app_v2',
+          lesson_id: Number(item.lesson_id),
+          exercise_id: Number(item.exercise_id),
+          position: item.position,
+        }));
         next.xp_awarded = award.baseXp;
       }
 
@@ -532,19 +452,7 @@ export class TrainingArenaService {
         ...extra,
         session: this.summary(ended, merged, await this.unitShadowUnlocked(tx, ended)),
       };
-      await tx.$executeRaw`
-        UPDATE arena_session_items SET
-          state = ${next.state}, attempts = ${next.attempts}, retry_count = ${next.retry_count}, hint_used = ${next.hint_used},
-          step_progress = ${next.step_progress ? JSON.stringify(next.step_progress) : null}::jsonb,
-          final_answer = ${next.final_answer === undefined || next.final_answer === null ? null : JSON.stringify(next.final_answer)}::jsonb,
-          final_correct = ${next.final_correct}, xp_awarded = ${next.xp_awarded},
-          accounts_event_point_id = COALESCE(${award.accountsEventPointId}, accounts_event_point_id),
-          arena_attempt_id = COALESCE(${attemptId}, arena_attempt_id),
-          time_spent_seconds = ${next.time_spent_seconds},
-          first_answered_at = CASE WHEN ${action === 'answer'} THEN COALESCE(first_answered_at, now()) ELSE first_answered_at END,
-          closed_at = CASE WHEN ${CLOSED.has(next.state)} THEN now() ELSE closed_at END,
-          last_request_id = ${body.requestId}::uuid, last_response = ${JSON.stringify({ fingerprint, response })}::jsonb, updated_at = now()
-        WHERE id = ${item.id}`;
+      await saveItem(tx, TABLES, item, next, award, attemptId, action, body.requestId, fingerprint, response);
       await tx.$executeRaw`UPDATE arena_sessions SET last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
       return response;
     });
@@ -612,46 +520,6 @@ export class TrainingArenaService {
       SELECT id FROM bx_block_profile_lessons WHERE unit_id = ${unitId} AND (${countryId}::bigint IS NULL OR country_id = ${countryId})
       ORDER BY position NULLS LAST, id`;
     return loadRunPool(db, lessons.map((l) => BigInt(l.id)), languageId, TRAINING_QUESTION_COUNT);
-  }
-
-  /**
-   * The Rails arena_attempts row of a finished question (what Rails reports, monthly winners, the profile
-   * report and the subject tier worker read). The snapshot is built from the frozen content, never sent by
-   * the app; sub_category_id (of the exercise's lesson) is in `attributes`, where SessionTierUpdateService reads it.
-   */
-  private async writeAttempt(tx: Tx, session: SessionRow, item: ItemRow, c: ExerciseContent, status: number, next: ItemRow): Promise<bigint> {
-    const [lesson] = await tx.$queryRaw<{ sub_category_id: bigint | null }[]>`SELECT sub_category_id FROM bx_block_profile_lessons WHERE id = ${item.lesson_id}`;
-    const subCategoryId = lesson?.sub_category_id == null ? null : Number(lesson.sub_category_id);
-    const snapshot = {
-      id: String(c.questionId),
-      type: 'questionbank',
-      source: 'app_v2',
-      content_version_id: String(item.content_version_id),
-      sub_category_id: subCategoryId,
-      attributes: {
-        id: c.questionId,
-        exercise_id: c.exerciseId,
-        lesson_id: Number(item.lesson_id),
-        micro_lesson_id: c.microLessonId,
-        sub_category_id: subCategoryId,
-        question_type: EXERCISE_TYPES[c.questionType]?.name ?? String(c.questionType),
-        question: c.question,
-        question_body: c.questionBody,
-        hint: c.hint,
-        solution: c.solution,
-        answer_option_groups: c.groups.map((g) => ({
-          shape_type: g.shapeType,
-          answer_options: g.options.map((o) => ({ id: o.optionId, option: o.text, is_correct: o.isCorrect, sequence_number: o.sequenceNumber })),
-        })),
-      },
-    };
-    const seconds = Math.min(next.time_spent_seconds, RAILS_ATTEMPT_MAX_SECONDS);
-    const [row] = await tx.$queryRaw<{ id: bigint }[]>`
-      INSERT INTO arena_attempts (arena_session_id, time_taken_in_seconds, status, is_retry, retry_count, xp_earned, question_bank_snapshot, created_at, updated_at)
-      VALUES (${session.id}, ${seconds}, ${status}, ${next.retry_count > 0}, ${next.retry_count}, 0, ${JSON.stringify(snapshot)}::jsonb, ${NOW}, ${NOW})
-      RETURNING id`;
-    await tx.$executeRaw`UPDATE arena_sessions SET total_questions = COALESCE(total_questions, 0) + 1, updated_at = ${NOW} WHERE id = ${session.id}`;
-    return row.id;
   }
 
   private summary(session: SessionRow, items: ItemRow[], unitShadowUnlocked: boolean) {

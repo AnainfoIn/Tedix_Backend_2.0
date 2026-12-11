@@ -130,20 +130,20 @@ screen) → email opens `{APP_WEB_URL}/CreateNewPassword?token=pr_...` → `POST
    Grade 9 student picks a Grade 12 unit). The account grade stays as it is.
 5. Start a lesson: `POST /lessons/{lessonId}/sessions` (below). Only lessons of the student's country.
 
-## Exercise flows: one shape (Lesson, Puzzle Mix, Training Arena)
+## Exercise flows: one shape (Lesson, Puzzle Mix, Training Arena, Weekly Challenge)
 
-The three flows are sessions of exercises and answer their common routes with the same names and shapes
+The four flows are sessions of exercises and answer their common routes with the same names and shapes
 (code: `src/app-api/common/exercise-session*.ts`); Swagger shows a response example for each.
 
-| | The same in all three | Only in one flow |
+| | The same in all four | Only in one flow |
 | --- | --- | --- |
-| Routes | `GET {flow}-sessions/current`, `GET {flow}-sessions/{sessionId}`, `POST .../pause`, `POST .../exit`, `POST .../exercises/{exerciseId}/answer` `{ requestId, answer }`, `.../hint`, `.../solution`, `.../skip` `{ requestId }` | start: `POST /lessons/{lessonId}/sessions`, `/puzzle-mix/{lessonId}/sessions`, `/training-arena/{unitId}/sessions` (`{ restart? }`). Lesson: `micro-lessons/{microLessonId}/opened`, `micro-lessons/{microLessonId}/summary-viewed`, `exercises/{exerciseId}/shown`, pause `{ exerciseId? }`. Puzzle Mix, Training Arena: the list (`/puzzle-mix/lessons`, `/training-arena/units`), `shadow` |
-| `session` | `sessionId`, `status`, `endedReason`, `paused`, `pausedAt`, `resumed` (start), `startedAt`, `completedAt`, `languageId`, `nextExerciseId`, `nextPosition`, `xpEarned`, `timeSpentSeconds`, `timeSpent`, `progress` | `lessonId` (Lesson, Puzzle Mix) or `unitId`; Lesson `maxXp`, `grade` (result screen, null until completed), `minutes`; Puzzle Mix and Training Arena `targetCorrect`, `shadow` (`earned`, `unlocked`, `canClaim`, `lessonUnlocked` / `unitUnlocked`); Training Arena `timeLimitSeconds`, `remainingSeconds`, `xp` (`entry`, `answers`, `total`) |
+| Routes | `GET {flow}-sessions/current`, `GET {flow}-sessions/{sessionId}`, `POST .../pause`, `POST .../exit`, `POST .../exercises/{exerciseId}/answer` `{ requestId, answer }`, `.../hint`, `.../solution`, `.../skip` `{ requestId }` | start: `POST /lessons/{lessonId}/sessions`, `/puzzle-mix/{lessonId}/sessions`, `/training-arena/{unitId}/sessions` (`{ restart? }`), `/weekly-challenges/{challengeId}/sessions` (no body: attempted once). Lesson: `micro-lessons/{microLessonId}/opened`, `micro-lessons/{microLessonId}/summary-viewed`, `exercises/{exerciseId}/shown`, pause `{ exerciseId? }`. Puzzle Mix, Training Arena: the list (`/puzzle-mix/lessons`, `/training-arena/units`), `shadow`. Weekly Challenge: the list (`/weekly-challenges`), `/weekly-challenges/progress`, `/weekly-challenges/shadow` |
+| `session` | `sessionId`, `status`, `endedReason`, `paused`, `pausedAt`, `resumed` (start), `startedAt`, `completedAt`, `languageId`, `nextExerciseId`, `nextPosition`, `xpEarned`, `timeSpentSeconds`, `timeSpent`, `progress` | `lessonId` (Lesson, Puzzle Mix) or `unitId`; Lesson `maxXp`, `grade` (result screen, null until completed), `minutes`; Puzzle Mix and Training Arena `targetCorrect`, `shadow` (`earned`, `unlocked`, `canClaim`, `lessonUnlocked` / `unitUnlocked`); Training Arena `timeLimitSeconds`, `remainingSeconds`, `xp` (`entry`, `answers`, `total`); Weekly Challenge `challengeId`, `title`, `lessonId`, `timeLimitSeconds`, `remainingSeconds`, `endsAt`, `windowEndsAt`, `countsForProgress` |
 | `session.progress` | `total`, `answered`, `remaining`, `correct`, `correctFirstTry`, `correctAfterRetry`, `solutionViewed`, `skipped` | Lesson `completion` (%); Puzzle Mix and Training Arena `stillPossible` |
-| Exercises | `exercises[]`: `exerciseId`, `position`, `state`, `attempts`, `retryCount`, `hintUsed`, `xpAwarded`, `timeSpentSeconds`, `steps`, `microLessonId`, `template`, `gradable`, `content`, `result` (finished) | Lesson groups them as `microLessons[].exercises[]`; Training Arena adds `lessonId` |
-| Action result | `result`, `exercise` (the state above, without content), `xpAwarded`, `xpCredited`, `hint`, `solution`, `correctAnswer`, `session` | Lesson `back` (memory card, `result: revealed`); Training Arena `result: time_up` |
-| Start (Puzzle Mix, Training Arena) | `{ availability, session, exercises }`; `availability.available` | Lesson: `{ session, microLessons }` (a lesson without content is `422 LESSON_NOT_AVAILABLE`) |
-| Errors | `SESSION_CLOSED`, `SESSION_PAUSED`, `EXERCISE_CLOSED`, `REQUEST_ID_REUSED`, `RETRY_REQUIRED` | `NOT_CURRENT_EXERCISE` (Puzzle Mix, Training Arena: exercises in order); Lesson `NOT_GRADABLE` |
+| Exercises | `exercises[]`: `exerciseId`, `position`, `state`, `attempts`, `retryCount`, `hintUsed`, `xpAwarded`, `timeSpentSeconds`, `steps`, `microLessonId`, `template`, `gradable`, `content`, `result` (finished) | Lesson groups them as `microLessons[].exercises[]`; Training Arena and Weekly Challenge add `lessonId` |
+| Action result | `result`, `exercise` (the state above, without content), `xpAwarded`, `xpCredited`, `hint`, `solution`, `correctAnswer`, `session` | Lesson `back` (memory card, `result: revealed`); Training Arena `result: time_up`; Weekly Challenge `result: time_up`, `challenge_ended` |
+| Start (Puzzle Mix, Training Arena, Weekly Challenge) | `{ availability, session, exercises }`; `availability.available` | Lesson: `{ session, microLessons }` (a lesson without content is `422 LESSON_NOT_AVAILABLE`) |
+| Errors | `SESSION_CLOSED`, `SESSION_PAUSED`, `EXERCISE_CLOSED`, `REQUEST_ID_REUSED`, `RETRY_REQUIRED` | `NOT_CURRENT_EXERCISE` (Puzzle Mix, Training Arena, Weekly Challenge: exercises in order); Lesson `NOT_GRADABLE`; Weekly Challenge `ALREADY_ATTEMPTED`, `CHALLENGE_NOT_AVAILABLE` |
 
 The 9 routes above (start included) are the same in each flow; then each has its own: the Lesson 3 (`opened`,
 `summary-viewed`, `shown`: 12 routes), Puzzle Mix and Training Arena 2 (the list and `shadow`: 11 routes). All three end by themselves: the Lesson and Training
@@ -321,7 +321,59 @@ Rules:
   (`status`, `is_retry`, `retry_count`, `xp_earned`, `time_taken_in_seconds`, snapshot with `sub_category_id`) and
   the XP events above. Training Champion and Best Shadow Finder read them unchanged.
 
-## The current call (Lesson, Puzzle Mix, Training Arena)
+## Weekly Challenge
+
+The exercises an admin picked for a challenge (Admin > Weekly Challenges: Grade > Lesson, the lesson's Challenge
+exercises selected, reviewed and ordered), asked **in that order, once per student**, with **5 minutes from the start**
+and only **inside the challenge's live window**. Same building blocks as Puzzle Mix and Training Arena (frozen
+exercises, grading on the server, opaque option keys, `requestId` retries, Template values drawn per session, the
+shared exercise actions in `common/competition-run.ts`). Needs DB changes 007, 010 and 013.
+
+| Call | What it does |
+|---|---|
+| `GET /weekly-challenges` | The published challenges live now (start ≤ now < end) of the user's country and grade (the profile's grade; several can be live at once), ending soonest first: `exerciseCount`, `windowRemainingSeconds`, `availability`, the user's `attempt` (`sessionId`, `status`, `endedReason`, `completed`), `canStart`, `canResume` |
+| `POST /weekly-challenges/{challengeId}/sessions` | The first call creates the user's one session (201); later calls resume it (200) while its time is left; once it ended `409 ALREADY_ATTEMPTED` (`errors.sessionId`, `errors.endedReason`). Not live: `409 CHALLENGE_NOT_AVAILABLE` (`errors.reason`: `not_started`, `ended`, `closed`). No exercise can be asked: 200 with `availability: NO_EXERCISES`, `session: null` |
+| `GET /weekly-challenge-sessions/current`, `GET /weekly-challenge-sessions/{sessionId}` | As the other flows |
+| `POST /weekly-challenge-sessions/{sessionId}/exercises/{exerciseId}/answer` `{requestId, answer}`, `.../hint`, `.../solution`, `.../skip` | As the other flows; `result: time_up` (the 5 minutes ran out first) or `challenge_ended` (the live window ended, or the challenge was closed, first): the action is not taken, the session is ended |
+| `POST /weekly-challenge-sessions/{sessionId}/pause` | Counts the stretch to the exercise on screen; **the clocks keep running** |
+| `POST /weekly-challenge-sessions/{sessionId}/exit` | Final: answers and XP stay, it does not count, it cannot be attempted again |
+| `GET /weekly-challenges/progress` | This month (India time): `completedChallenges`, `progressToNextShadow`, `shadowsEarned`, `shadowsClaimed`, `unclaimedShadows` (any month), `canClaim` |
+| `POST /weekly-challenges/shadow` | Claims one Shadow earned and not claimed (the oldest month first): the next Shadow, or 50 XP when all are unlocked. Nothing to claim: `409 SHADOW_NOT_EARNED` |
+
+Rules:
+
+- **Challenges**: one or several a week, published by an admin, each for one grade (its lesson's): a student sees the
+  live challenges of their country and grade only; a challenge of another country or grade answers `404 NOT_FOUND`. The live window starts at any time and lasts **7 days at
+  most**. Once published a challenge **cannot be edited** (no new name, week, lesson or exercises, no extension): it can
+  only be **closed**; closed is final. Closing ends the sessions in progress at once.
+- **One attempt**: opening a challenge creates the student's one session (two taps or two devices: still one); it can be
+  resumed while its time is left, never started again.
+- **Two clocks**, both on the server (`started_at`, `week_end_date`) and **never paused**: background, app closed, network
+  lost or reconnected change nothing. The session ends at whichever comes first: **5 minutes from its start**
+  (`status: timeout`, `endedReason: time_limit`) or **the end of the live window** (`timeout`, `window_ended`); an admin
+  closing the challenge ends it too (`exited`, `challenge_closed`). Every call checks them first (list, start, get, pause,
+  exit, actions), so a session past a clock is ended even if the app never comes back. `session.remainingSeconds` is the
+  smaller of the two; `endsAt` the latest end. An ended session keeps its answers, XP and time.
+- **End**: completed when every exercise is finished (correct, Solution or Skip), whatever the score (`completed`,
+  `countsForProgress: true`). `exit` leaves for good (`exited`, `exited`).
+- **XP**: 10 for a correct first answer, 5 after a wrong answer (with or without Hint), 0 for Solution and Skip; no joining XP
+  (`competition_question_correct_*`, `competition_type: weekly_challenge`, `source_type: WeeklyChallengeSession`).
+  A repeated `requestId` answers the first response: never twice the XP.
+- **Monthly progress**: only completed challenges count, each challenge once, whatever its number of exercises (3 exercises
+  in week 1 and 2 in week 2 = 2). The month is the calendar month in India time (Asia/Kolkata), by completion time. Every 2
+  completed challenges in a month earn 1 Shadow (4 = 2); a Shadow earned and not claimed stays claimable after the month ends.
+  Claims are serialised per student. Challenges completed in the old Rails app count too, once each, when their attempt
+  row exists (Rails could mark a session completed without an answer); a Shadow the old app already gave (a session marked
+  `shadow_unlocked`) counts as claimed in its month, so it is never given twice. The old app's own progress (Rails
+  `progress_for`: correct answers since the last Shadow, no monthly reset) is a different rule: the two can show
+  different numbers for the same student; 2.0 is the one the new app uses.
+- **Data for Monthly Rewards**: Rails rows as Rails writes them: `weekly_challenge_sessions` (`status`, `completed_at`,
+  `shadow_unlocked`), one `weekly_challenge_attempts` row per finished exercise (`status`, `is_retry`, `retry_count`,
+  `xp_earned`, `time_taken_in_seconds` at most 300, snapshot with `sub_category_id`). Finest Weekly Challenger and the profile
+  report read them unchanged. The old Rails app expects one attempt row per session: its own Shadow progress would count a
+  2.0 session once per row.
+
+## The current call (Lesson, Puzzle Mix, Training Arena, Weekly Challenge)
 
 `GET /lesson-sessions/current`, `GET /puzzle-mix-sessions/current` and `GET /training-arena-sessions/current` answer
 the user's latest session of that flow, of any status (in progress, completed or ended), in the same shape as that
@@ -410,8 +462,9 @@ when it names the exercise on screen (`{ exerciseId }`); `exit` counts nothing.
 **Network failure or app closed without the pause call** (the session stayed active): on the next start,
 open flows (Lesson, Puzzle Mix) count at most 60 seconds of the gap as time still on screen (to the next open
 exercise), the rest as time away; Training Arena counts nothing and keeps the remaining time. A Training Arena run whose 5 minutes are used up
-(by a call's stretch) ends as `timeout` and is never resumed. There is no wall-clock limit: a session can be resumed
-days later. Sessions do not expire (the Lesson's former 24-hour expiry is gone).
+(by a call's stretch) ends as `timeout` and is never resumed. There is no wall-clock limit in these three: a session can be resumed
+days later. **Weekly Challenge is the exception**: its 5 minutes and its live window are wall-clock deadlines that pause does
+not stop (see Weekly Challenge). Sessions do not expire (the Lesson's former 24-hour expiry is gone).
 
 Where it is kept: `*_session_items.time_spent_seconds` per exercise (all retries), and the Rails attempt row when the exercise is finished (`lesson_attempts` in
 full; `puzzle_mix_attempts` and `arena_attempts` at most 300, the Rails validation). Leaderboards are not changed
@@ -446,6 +499,7 @@ Link checks: 30 per 15 minutes per IP. Counters are in memory (one server).
 - Send `notificationsAllowed` (Allow / Block) and `appLanguageId` (the language selector).
 - `cityId` is optional; `countryId` and `gradeId` come from the lists (no fixed 138).
 - Time: send no seconds; Lesson: call `shown` when an exercise appears (theory and videos are not timed); call `pause` on background / leaving the screen, and the start call only when the student opens the flow again (never on foreground). Handle `409 SESSION_PAUSED` (call start, then retry the same `requestId`) and, in Training Arena, `result: time_up` and `session.remainingSeconds` for the countdown.
+- Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the monthly progress and its Shadow claim. Rails `weekly_challenges/*` routes are replaced.
 - Puzzle Mix: several lessons can each have a run in progress (`activeSessionId` per lesson); starting another lesson no longer ends the first.
 - `GET /lesson-sessions/current` is new (as Puzzle Mix and Training Arena): the latest Lesson or `null`.
 - Lesson: `complete`, `history` and `reveal` are gone: the Lesson completes on its last exercise (that answer's `session` has `grade` and `minutes`), `GET /lesson-sessions/{sid}` lists what was answered, and a memory card is `answer` with `{ "reveal": true }` (was `NOT_GRADABLE` on answer).

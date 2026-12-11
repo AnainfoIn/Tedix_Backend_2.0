@@ -25,14 +25,16 @@ const NOTES = {
 };
 const stateOf = (r?: Rec) => lifecycleState(r, FROM, TO, NOTES);
 /**
- * Live: only the end date (extend) and closing early. Closed or ended: final, unless no student
- * played it, in which case it can be edited again like a draft (new dates, then publish).
+ * Published (before or during its week): locked, it can only be closed (`live`). Closed or ended: final. The API checks
+ * the same (admin/weekly-challenges/weekly-challenge-lifecycle.ts).
  */
 const locksOf = (r?: Rec) => {
-  const l = lifecycleLocks(r, FROM, TO);
-  const reopened = l.ended && r?.played != null && Number(r.played) === 0;
-  return reopened ? { live: false, ended: false, reopened } : { ...l, reopened: false };
+  const { ended } = lifecycleLocks(r, FROM, TO);
+  const live = !!r?.id && Number(r.status) === 1 && !ended;
+  return { live, ended, reopened: false };
 };
+/** The longest live window (start to end), as the API checks it. */
+const MAX_WINDOW_DAYS = 7;
 
 /** The curriculum chain, top to bottom, with the API filter each level uses for its parent. */
 const CHAIN = [
@@ -95,7 +97,7 @@ export function WeeklyChallengeList() {
         <FunctionField label="Updated" sortBy="updatedAt" render={(r: Rec) => <Typography variant="body2" sx={{ whiteSpace: 'nowrap' }}>{fmtDate(r.updatedAt)}</Typography>} />
         <FunctionField label="" render={(r: Rec) => {
           const { live, ended } = locksOf(r);
-          return ended ? null : <EditButton label={live ? 'Extend / close' : 'Edit'} variant="outlined" size="small" sx={{ whiteSpace: 'nowrap' }} />;
+          return ended ? null : <EditButton label={live ? 'Close' : 'Edit'} variant="outlined" size="small" sx={{ whiteSpace: 'nowrap' }} />;
         }} />
       </Datagrid>
     </List>
@@ -207,14 +209,14 @@ function ScheduleSection({ record, live, ended }: { record?: Rec; live: boolean;
     if (!value) return undefined;
     const end = new Date(String(value));
     if (all[FROM] && end <= new Date(String(all[FROM]))) return 'The end must be after the start';
-    if (live && record?.[TO] && end < new Date(String(record[TO]))) return `A live challenge can only be extended (currently ends ${fmtDateTime(record[TO])})`;
+    if (all[FROM] && end.getTime() - new Date(String(all[FROM])).getTime() > MAX_WINDOW_DAYS * 86400000) return `A challenge runs ${MAX_WINDOW_DAYS} days at most from its start`;
     return undefined;
   };
   return (
     <Section title="Week" subtitle={`Times are in your time zone (${TIME_ZONE}).`}>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 0, sm: 2 }}>
-        <DateTimeInput source={FROM} label="Start" validate={[required(), startCheck]} disabled={live || ended} helperText={live ? 'Fixed once live' : 'Now or later'} fullWidth />
-        <DateTimeInput source={TO} label="End" validate={[required(), endCheck]} disabled={ended} helperText={live ? 'Can only be extended' : 'After the start'} fullWidth />
+        <DateTimeInput source={FROM} label="Start" validate={[required(), startCheck]} disabled={live || ended} helperText={live || ended ? 'Fixed once published' : 'Now or later, any day'} fullWidth />
+        <DateTimeInput source={TO} label="End" validate={[required(), endCheck]} disabled={live || ended} helperText={live || ended ? 'Fixed once published' : `After the start, ${MAX_WINDOW_DAYS} days at most`} fullWidth />
       </Stack>
     </Section>
   );
@@ -238,7 +240,7 @@ function PublishSection({ record, live, ended }: { record?: Rec; live: boolean; 
         choices={blocked ? choices.map((c) => (c.id === 1 ? { ...c, disabled: true } : c)) : choices}
         validate={[required(), publishCheck, blankCheck]}
         disabled={ended}
-        helperText={ended ? 'Closed or ended: final.' : live ? 'Close it to end the challenge early.' : blocked ? `Published is unavailable: ${blankMessage}` : 'Draft: only admins see it. Published: students see it from the start date.'}
+        helperText={ended ? 'Closed or ended: final.' : live ? 'Published: it can only be closed. Closing ends the students\' sessions in progress at once.' : blocked ? `Published is unavailable: ${blankMessage}` : 'Draft: only admins see it. Published: students see it from the start date.'}
       />
     </Section>
   );
@@ -247,8 +249,7 @@ function PublishSection({ record, live, ended }: { record?: Rec; live: boolean; 
 function LockBanner({ record }: { record?: Rec }) {
   const { live, ended } = locksOf(record);
   if (ended) return <Alert severity="warning" sx={{ mb: 2 }}><AlertTitle>Editing restricted</AlertTitle>This challenge is closed or has ended, so it can no longer be changed.</Alert>;
-  if (locksOf(record).reopened) return <Alert severity="info" sx={{ mb: 2 }}><AlertTitle>No student played this challenge</AlertTitle>It has ended or was closed, but nobody played it, so you can still change everything. Give it a new week and publish it to run it again.</Alert>;
-  if (live) return <Alert severity="warning" sx={{ mb: 2 }}><AlertTitle>This challenge is live</AlertTitle>Students are playing it, so its name, lesson and start are locked. You can extend the end date or close it early.</Alert>;
+  if (live) return <Alert severity="warning" sx={{ mb: 2 }}><AlertTitle>This challenge is published</AlertTitle>Its name, week, lesson and exercises are locked. You can only close it: students then can no longer play it, and sessions in progress end at once.</Alert>;
   return null;
 }
 
@@ -400,7 +401,7 @@ function Details() {
         note={state.note}
         actions={
           <>
-            {!ended && <EditButton label={live ? 'Extend / close' : 'Edit'} variant="contained" />}
+            {!ended && <EditButton label={live ? 'Close' : 'Edit'} variant="contained" />}
             <SafeDelete
               blockedReason={live || ended || (lifecycleLocks(r, FROM, TO).ended && Number(r.status) === 1) ? 'Live, ended or closed challenges cannot be deleted.' : null}
               confirmTitle="Delete this weekly challenge?"

@@ -206,6 +206,23 @@ export function planQuestions(exercises: ExerciseContent[], random: () => number
 }
 
 /** The categories of exercises with the Exercise tick only (category_type 0): where the other Templates are. */
+/**
+ * The questions of a fixed list (Weekly Challenge: the exercises an admin picked, in that order): each usable exercise
+ * once, in the given order; a Template with values drawn for this run. Exercises that can't be asked (memory cards, no
+ * right answer, a Template that makes no question) are left out (usableExercises).
+ */
+export function planFixed(exercises: ExerciseContent[], random: () => number): PlannedQuestion[] {
+  const seedOf = () => 1 + Math.floor(random() * (2 ** 31 - 2));
+  const out: PlannedQuestion[] = [];
+  for (const c of usableExercises(exercises)) {
+    if (isTemplate(c)) {
+      const v = variantOf(c, seedOf);
+      if (v) out.push({ content: c, seed: v.seed, generated: v.generated });
+    } else out.push({ content: c, seed: seedOf(), generated: null });
+  }
+  return out;
+}
+
 export const EXERCISE_ONLY_CATEGORIES = [0];
 
 /** Rails *Session#formatted_time: "4m 5s". */
