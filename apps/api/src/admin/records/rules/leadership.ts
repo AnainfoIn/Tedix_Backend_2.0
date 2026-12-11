@@ -3,6 +3,7 @@ import { registerHooks } from '../hooks';
 import { imageSize } from './image-size';
 import { lifecycleHooks } from './lifecycle';
 import { validateWeeklyExercises } from '../../weekly-challenges/weekly-challenge-exercises.rules';
+import { afterWeeklySave, refuseDeletePublished, validateWeeklyLock } from '../../weekly-challenges/weekly-challenge-lifecycle';
 
 const PROMO_COLUMNS = [
   'logo_on_general_page', 'logo_on_dedicated_space', 'selected_main_pages', 'all_pages_support_promo', 'notifications_enabled',
@@ -95,15 +96,20 @@ const weeklyLifecycle = lifecycleHooks({
   end: 'weekEndDate',
   locked: ['title', 'categoryId', 'subCategoryId', 'courseId', 'mainId', 'unitId', 'lessonId', 'countryId', 'weekStartDate'],
   activity: [{ table: 'weekly_challenge_sessions', column: 'weekly_challenge_id' }],
-  reopenUnplayed: true,
 });
 
 registerHooks('weekly_challenges', {
   ...weeklyLifecycle,
-  // Then the exercises picked in the form (exerciseIds), saved with the challenge.
   async validate(ctx, args) {
     await weeklyLifecycle.validate?.(ctx, args);
+    // Stricter than the other competitions: 7 days at most, locked once published (close only), closed is final.
+    validateWeeklyLock(ctx, args);
     await validateWeeklyExercises(ctx, args);
+  },
+  afterSave: afterWeeklySave,
+  async beforeDelete(ctx, id, current) {
+    refuseDeletePublished(current);
+    await weeklyLifecycle.beforeDelete?.(ctx, id, current);
   },
 });
 

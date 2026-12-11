@@ -1,3 +1,4 @@
+import { RAILS_ATTEMPT_STATUS } from '../common/competition-run';
 import { PlannedQuestion, planQuestions as planShared } from '../common/question-plan';
 import { ExerciseContent } from '../lesson/exercise-content';
 
@@ -19,7 +20,7 @@ export const PUZZLE_QUESTION_COUNT = 10;
 export const PUZZLE_STATUS = { started: 0, completed: 1, timeout: 2, exited: 3 } as const;
 export const PUZZLE_STATUS_NAME = ['started', 'completed', 'timeout', 'exited'] as const;
 /** puzzle_mix_attempts.status, as the Rails enum (timeout is never written: no time limit). */
-export const PUZZLE_ATTEMPT_STATUS = { attempted: 0, hint: 1, solution: 2, skipped: 3 } as const;
+export const PUZZLE_ATTEMPT_STATUS = RAILS_ATTEMPT_STATUS;
 
 export const PUZZLE_FLOW_VERSION = 2;
 

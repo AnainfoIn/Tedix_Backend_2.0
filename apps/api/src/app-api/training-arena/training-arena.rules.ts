@@ -1,3 +1,4 @@
+import { RAILS_ATTEMPT_STATUS } from '../common/competition-run';
 /**
  * Training Arena rules (one run in progress per unit; several units can each have one):
  * - a run asks 15 questions of ONE unit: the Challenge exercises of every lesson and micro lesson of the
@@ -28,7 +29,7 @@ export const ARENA_TYPE_TRAINING = 0;
 export const ARENA_STATUS = { started: 0, completed: 1, timeout: 2, exited: 3 } as const;
 export const ARENA_STATUS_NAME = ['started', 'completed', 'timeout', 'exited'] as const;
 /** arena_attempts.status, as the Rails enum. */
-export const ARENA_ATTEMPT_STATUS = { attempted: 0, hint: 1, solution: 2, skipped: 3 } as const;
+export const ARENA_ATTEMPT_STATUS = RAILS_ATTEMPT_STATUS;
 /** Rails ArenaSession COMPETITION_TYPES['training']: competition_type in the XP events' metadata. */
 export const COMPETITION_TYPE = 'training';
 

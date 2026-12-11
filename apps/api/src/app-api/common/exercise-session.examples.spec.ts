@@ -5,6 +5,8 @@ import * as P from '../puzzle-mix/puzzle-mix.schemas';
 import { PUZZLE_EXAMPLES as PE } from '../puzzle-mix/puzzle-mix.examples';
 import * as T from '../training-arena/training-arena.schemas';
 import { TRAINING_EXAMPLES as TE } from '../training-arena/training-arena.examples';
+import * as W from '../weekly-challenge/weekly-challenge.schemas';
+import { WEEKLY_EXAMPLES as WE } from '../weekly-challenge/weekly-challenge.examples';
 import { exerciseViewSchema } from './exercise-session.schemas';
 
 /** Every Swagger example has exactly its schema's shape: no field missing, wrong or extra (zod drops unknown keys, so equality catches them). */
@@ -38,6 +40,20 @@ const cases: Array<[string, z.ZodType, unknown]> = [
   ['training hint', T.actionResultSchema, TE.hint],
   ['training solution', T.actionResultSchema, TE.solution],
   ['training skip', T.actionResultSchema, TE.skip],
+  ['weekly list', W.listSchema, WE.list],
+  ['weekly start', W.startResultSchema, WE.start],
+  ['weekly view', W.viewSchema, WE.view],
+  ['weekly answer', W.actionResultSchema, WE.answer],
+  ['weekly completed', W.actionResultSchema, WE.completed],
+  ['weekly time up', W.actionResultSchema, WE.timeUp],
+  ['weekly challenge ended', W.actionResultSchema, WE.challengeEnded],
+  ['weekly hint', W.actionResultSchema, WE.hint],
+  ['weekly solution', W.actionResultSchema, WE.solution],
+  ['weekly skip', W.actionResultSchema, WE.skip],
+  ['weekly pause', W.summarySchema, WE.pause],
+  ['weekly exit', W.summarySchema, WE.exit],
+  ['weekly progress', W.progressResultSchema, WE.progress],
+  ['weekly claim', W.claimSchema, WE.claim],
   ['training pause', T.summarySchema, TE.pause],
   ['training exit', T.summarySchema, TE.exit],
   ['training shadow', T.shadowSchema, TE.shadow],
@@ -48,12 +64,13 @@ describe('Swagger examples of the exercise flows', () => {
     expect(schema.parse(example)).toEqual(example);
   });
 
-  it('the three flows share the same session and exercise fields', () => {
-    const common = Object.keys(LE.pause).filter((k) => k in PE.pause && k in TE.pause);
+  it('the flows share the same session and exercise fields', () => {
+    const common = Object.keys(LE.pause).filter((k) => k in PE.pause && k in TE.pause && k in WE.pause);
     expect(common).toEqual(
       expect.arrayContaining(['sessionId', 'status', 'endedReason', 'paused', 'pausedAt', 'startedAt', 'completedAt', 'languageId', 'nextExerciseId', 'nextPosition', 'timeSpentSeconds', 'timeSpent', 'xpEarned', 'progress']),
     );
     for (const k of Object.keys(LE.answer.exercise)) expect(Object.keys(PE.answer.exercise)).toContain(k);
     expect(Object.keys(PE.answer.exercise)).toEqual(Object.keys(TE.answer.exercise));
+    expect(Object.keys(WE.answer.exercise)).toEqual(Object.keys(TE.answer.exercise));
   });
 });

@@ -29,6 +29,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 010 | Weekly Challenge exercise ids (`db/changes/010-weekly-challenge-exercise-ids`, separate work) | see that change | not applied yet |
 | 011 | Session time: pause, server-counted time, Templates repeating in Puzzle Mix, one Puzzle Mix run per lesson (needs 007, 008) | not applied yet | not applied yet |
 | 012 | Training Arena: frozen questions per training run, 5-minute clock (needs 007) | not applied yet | not applied yet |
+| 013 | Weekly Challenge flow: frozen exercises per session, one session per student and challenge (needs 007, 010) | not applied yet | not applied yet |
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
@@ -657,3 +658,59 @@ The 12th exercise type of the design (Lego Build Problem) has no question type t
 knows, so it stays switched off in the type picker until the app supports it (decided
 2026-11-26). Turning it on later needs a new question type (14) in Rails and the app; no table
 change.
+
+---
+
+## 013 Weekly Challenge flow (frozen exercises, two clocks, one attempt)
+
+Needed by the 2.0 Weekly Challenge (`/api/v1/weekly-challenges`, `/api/v1/weekly-challenge-sessions/...`, see APP_API.md).
+Needs 007 (`content_versions`) and 010 (`weekly_challenges.exercise_ids`). `-- @kind additive`: a new table, nullable
+columns and indexes only; no existing row is changed or deleted.
+
+### What `up.sql` does
+
+| Object | Purpose |
+| --- | --- |
+| `weekly_challenge_session_items` | One row per exercise of a student's session (the admin's exercises, in order, frozen at start): lesson, micro lesson, exercise, frozen content version, Template seed and values, state, attempts, retries, hint used, step progress, final answer, XP, the Rails `weekly_challenge_attempts` row, time spent, last `requestId` and its response. Deleted with its session |
+| `weekly_challenge_sessions.flow_version`, `language_id`, `last_activity_at`, `ended_reason`, `paused_at` | 2 = created by the 2.0 API, session language, the server's time mark, why it ended (`completed`, `exited`, `time_limit`, `window_ended`, `challenge_closed`), paused. Nullable, no default; Rails ignores them |
+| `index_weekly_challenge_sessions_one_per_student` | Unique (account, challenge) for 2.0 sessions: a challenge is attempted once (the API also refuses when a Rails session exists) |
+| `index_weekly_challenge_sessions_on_account_status` | The monthly progress reads a student's completed sessions |
+
+The 5 minutes, the live window and the monthly Shadow rule are rules of the API, not stored. Rails keeps reading
+`weekly_challenge_sessions` and `weekly_challenge_attempts` (written in the Rails format, one attempt row per finished exercise).
+
+### Who runs it
+
+`ALTER TABLE weekly_challenge_sessions` needs its **owner**. `check-before.sql` (as the API user) shows the owner and
+`can_alter_weekly_challenge_sessions`, and whether students already have duplicate sessions of a challenge (Rails allowed it
+only by validation; the API treats any of them as "already attempted").
+
+- **t** (Dev: `tedix` owns the tables): run `up.sql` as the API user.
+- **f** (the local copy of prod: `rails` owns them): run it as the owner, then give the API user access:
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+psql "$DATABASE_URL" -f db/changes/013-weekly-challenge-flow/check-before.sql
+( echo "SET ROLE rails;"; cat db/changes/013-weekly-challenge-flow/up.sql ) | sudo -u postgres psql -p 5433 -d tedix_prod_local -v ON_ERROR_STOP=1
+sudo -u postgres psql -p 5433 -d tedix_prod_local -v ON_ERROR_STOP=1 <<'SQL'
+GRANT SELECT, INSERT, UPDATE, DELETE ON weekly_challenge_session_items TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE weekly_challenge_session_items_id_seq TO tedix;
+SQL
+psql "$DATABASE_URL" -f db/changes/013-weekly-challenge-flow/verify.sql
+```
+
+Take a backup first. The API answers `503 NEEDS_DB_CHANGE` on the Weekly Challenge routes until the table exists.
+
+### Undo
+
+`down.sql` drops the table, the two indexes and the five columns. Sessions and attempts the 2.0 API wrote stay (Rails
+format); open ones can no longer be resumed.
+
+### How it was tested
+
+On a throwaway Postgres 16 with `db/rails-full-schema.sql` and every change 001 to 013: up, verify, down, up again, a
+second up refused. `test/weekly-challenge.e2e-spec.ts` (with every change applied) covers the admin rules, the list,
+one attempt (two starts at once), XP 10 / 5 and Rails attempt rows, `requestId` replay, the 5 minutes running while paused,
+the live window ending first, closing in the admin ending sessions at once, the monthly progress, concurrent claims and
+carry-over of unclaimed Shadows.
+

@@ -7,13 +7,20 @@ import { PuzzleMixController } from '../puzzle-mix/puzzle-mix.controller';
 import { PuzzleMixService } from '../puzzle-mix/puzzle-mix.service';
 import { TrainingArenaController } from '../training-arena/training-arena.controller';
 import { TrainingArenaService } from '../training-arena/training-arena.service';
+import { WeeklyChallengeController } from '../weekly-challenge/weekly-challenge.controller';
+import { WeeklyChallengeService } from '../weekly-challenge/weekly-challenge.service';
 import { AppAuthGuard } from './app-auth.guard';
 
 /**
- * The three exercise flows answer their common routes the same way: same summaries, the same exercise
+ * The exercise flows (Lesson, Puzzle Mix, Training Arena, Weekly Challenge) answer their common routes the same way: same summaries, the same exercise
  * schema, the same common session fields, and a response example on every success answer.
  */
-const FLOWS = { lesson: '/api/v1/lesson-sessions', puzzleMix: '/api/v1/puzzle-mix-sessions', training: '/api/v1/training-arena-sessions' };
+const FLOWS = {
+  lesson: '/api/v1/lesson-sessions',
+  puzzleMix: '/api/v1/puzzle-mix-sessions',
+  training: '/api/v1/training-arena-sessions',
+  weekly: '/api/v1/weekly-challenge-sessions',
+};
 const COMMON = [
   ['get', '/current'],
   ['get', '/{sessionId}'],
@@ -30,11 +37,12 @@ describe('the exercise flows in Swagger', () => {
   let doc: any;
   beforeAll(async () => {
     const mod = await Test.createTestingModule({
-      controllers: [LessonController, PuzzleMixController, TrainingArenaController],
+      controllers: [LessonController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController],
       providers: [
         { provide: LessonService, useValue: {} },
         { provide: PuzzleMixService, useValue: {} },
         { provide: TrainingArenaService, useValue: {} },
+        { provide: WeeklyChallengeService, useValue: {} },
       ],
     })
       .overrideGuard(AppAuthGuard)
@@ -53,8 +61,8 @@ describe('the exercise flows in Swagger', () => {
     for (const [method, suffix] of COMMON) {
       const ops = Object.values(FLOWS).map((base) => op(base + suffix, method));
       expect([suffix, ops.every(Boolean)]).toEqual([suffix, true]);
-      // The same wording, naming each flow (Pause the Lesson / Pause the Puzzle Mix / Pause the Training Arena).
-      expect([suffix, new Set(ops.map((o) => o.summary.replace(/Lesson|Puzzle Mix|Training Arena/, 'FLOW'))).size]).toEqual([suffix, 1]);
+      // The same wording, naming each flow (Pause the Lesson / Pause the Puzzle Mix / ... / Pause the Weekly Challenge).
+      expect([suffix, new Set(ops.map((o) => o.summary.replace(/Lesson|Puzzle Mix|Training Arena|Weekly Challenge/, 'FLOW'))).size]).toEqual([suffix, 1]);
       expect([suffix, new Set(ops.map((o) => JSON.stringify((o.parameters ?? []).map((p: any) => p.name).sort()))).size]).toEqual([suffix, 1]);
     }
   });
@@ -80,7 +88,7 @@ describe('the exercise flows in Swagger', () => {
     }
   });
 
-  it('every success answer of the three flows has an example', () => {
+  it('every success answer of the flows has an example', () => {
     const missing: string[] = [];
     for (const [path, item] of Object.entries<any>(doc.paths)) {
       for (const [method, o] of Object.entries<any>(item)) {

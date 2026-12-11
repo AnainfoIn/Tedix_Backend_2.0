@@ -1,8 +1,9 @@
 import { Prisma } from '@prisma/client';
 
 /**
- * The server's clock for every learning session (lesson flow, Puzzle Mix, Training Arena; later the
- * time-limited Weekly Challenge, Periodic and Special Arena). The app sends no time: the server counts the
+ * The server's clock for every learning session (lesson flow, Puzzle Mix, Training Arena; later Periodic and Special
+ * Arena). Weekly Challenge counts its exercise time the same way, but its limits are wall-clock deadlines that pause does
+ * not stop (weekly-challenge/weekly-challenge.rules.ts). The app sends no time: the server counts the
  * active time itself, from its own timestamps, and credits it to what was on screen.
  *
  * Each session has a time mark (`last_activity_at`). A call that ends a stretch of activity credits the

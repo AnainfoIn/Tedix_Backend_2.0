@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { createHash, randomInt } from 'crypto';
+import { randomInt } from 'crypto';
 import { hasDbChange } from '../../common/db-changes';
 import { AppEnv } from '../../config/env';
 import { APP_ENV } from '../../config/env.module';
@@ -11,16 +11,16 @@ import { formatTime } from '../common/question-plan';
 import { ContentVersionsService } from '../lesson/content-versions.service';
 import { availabilityOf, planRun, RunAvailability, RunPool, rngOf } from '../common/question-plan';
 import { loadRunPool } from '../common/run-content';
+import { actionFingerprint, applyAction, awardCorrect, CLOSED_STATES, currentOf, replayOf, RunItemRow, RunTables, saveItem, writeRailsAttempt } from '../common/competition-run';
 import { exerciseState, progressOf, sessionFields } from '../common/exercise-session';
-import { CLOCK_COLUMNS, creditForCall, creditOnResume, RAILS_ATTEMPT_MAX_SECONDS } from '../common/session-clock';
-import { EXERCISE_TYPES, ExerciseContent } from '../lesson/exercise-content';
-import { AnswerShapeError, correctAnswerOf, grade, StepProgress } from '../lesson/grading';
+import { CLOCK_COLUMNS, creditForCall, creditOnResume } from '../common/session-clock';
+import { ExerciseContent } from '../lesson/exercise-content';
+import { correctAnswerOf } from '../lesson/grading';
 import { OptionKeys } from '../lesson/option-keys';
 import { ImageLinks, toPublic, withImages } from '../lesson/public-view';
 import { ShadowRewardService } from '../rewards/shadow-reward.service';
-import { XP_KEYS, XpService } from '../xp/xp.service';
+import { XpService } from '../xp/xp.service';
 import {
-  PUZZLE_ATTEMPT_STATUS,
   PUZZLE_FLOW_VERSION,
   PUZZLE_QUESTION_COUNT,
   PUZZLE_STATUS,
@@ -35,7 +35,8 @@ type Row = Record<string, any>;
 export type PuzzleAction = 'answer' | 'hint' | 'solution' | 'skip';
 
 export { SHADOW_FALLBACK_XP } from '../rewards/shadow-reward.service';
-const CLOSED = new Set(['correct', 'solution', 'skipped']);
+const CLOSED = CLOSED_STATES;
+const TABLES: RunTables = { sessions: 'puzzle_mix_sessions', items: 'puzzle_mix_session_items', attempts: 'puzzle_mix_attempts', sessionColumn: 'puzzle_mix_session_id', attemptColumn: 'puzzle_mix_attempt_id' };
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
 
 interface SessionRow {
@@ -54,26 +55,8 @@ interface SessionRow {
   /** Seconds since the time mark (last_activity_at), by the database clock (common/session-clock). */
   gap_seconds: number;
 }
-interface ItemRow {
-  id: bigint;
-  position: number;
-  micro_lesson_id: bigint;
-  exercise_id: bigint;
-  content_version_id: bigint;
-  seed: number;
-  generated: ExerciseContent | null;
-  state: string;
-  attempts: number;
-  retry_count: number;
-  hint_used: boolean;
-  step_progress: StepProgress | null;
-  final_answer: unknown;
-  final_correct: boolean | null;
-  xp_awarded: number;
-  time_spent_seconds: number;
-  last_request_id: string | null;
-  last_response: { fingerprint: string; response: Row } | null;
-}
+/** A question of the run: the shared exercise row (common/competition-run). */
+type ItemRow = RunItemRow;
 
 // target_correct and question_count (008) are no longer read or written: the 5 and the 10 are rules of the flow.
 const SESSION_COLUMNS = Prisma.sql`id, account_id, lesson_id, status, started_at, completed_at, total_questions, shadow_unlocked, flow_version, language_id,
@@ -337,7 +320,7 @@ export class PuzzleMixService {
    */
   async act(accountId: bigint, sessionId: bigint, exerciseId: number, action: PuzzleAction, body: { requestId: string; answer?: unknown; timeSpentSeconds?: number }) {
     await this.ready();
-    const fingerprint = createHash('sha256').update(JSON.stringify([action, body.answer ?? null])).digest('hex');
+    const fingerprint = actionFingerprint(action, body.answer);
     const outcome = await this.prisma.$transaction(async (tx) => {
       const session = await this.ownSession(tx, accountId, sessionId, true);
       // A Template can be asked more than once in a run, with other values: exerciseId names the current
@@ -345,97 +328,36 @@ export class PuzzleMixService {
       const rows = await tx.$queryRaw<ItemRow[]>`
         SELECT ${ITEM_COLUMNS} FROM puzzle_mix_session_items WHERE puzzle_mix_session_id = ${sessionId} AND exercise_id = ${exerciseId} ORDER BY position FOR UPDATE`;
       if (!rows.length) throw notFound('Exercise in this Puzzle Mix');
-      const replay = rows.find((i) => i.last_request_id === body.requestId && i.last_response);
-      if (replay) {
-        if (replay.last_response!.fingerprint !== fingerprint) throw new AppError(409, 'REQUEST_ID_REUSED', 'This requestId was already used for a different action.');
-        return { response: replay.last_response!.response, content: null };
-      }
+      const replay = replayOf(rows, body.requestId, fingerprint);
+      if (replay) return { response: replay, content: null };
       if (session.status !== PUZZLE_STATUS.started) throw sessionClosed(session);
       if (session.paused_at) throw new AppError(409, 'SESSION_PAUSED', 'This Puzzle Mix is paused: open it again (start) to continue.');
       const all = await this.items(tx, sessionId);
-      const current = all.find((i) => !CLOSED.has(i.state));
-      const item = current && rows.find((i) => i.id === current.id);
-      if (!item) {
-        if (rows.every((i) => CLOSED.has(i.state))) throw new AppError(409, 'EXERCISE_CLOSED', 'This question is already finished.');
-        throw new AppError(409, 'NOT_CURRENT_EXERCISE', `Answer the exercises in order: exercise ${current!.exercise_id} (position ${current!.position}) comes first.`, {
-          exerciseId: [`Current exercise: ${current!.exercise_id}`],
-        });
-      }
+      const item = currentOf(all, rows);
 
       const content = item.generated ?? (await this.versions.get<ExerciseContent>(tx, [item.content_version_id])).get(String(item.content_version_id))!;
       const keys = this.keys(item, content);
       // The server's clock: the stretch since the last call belongs to this question (the app sends no time).
       const { seconds } = creditForCall({ pausedAt: null, gapSeconds: session.gap_seconds });
       const next: ItemRow = { ...item, time_spent_seconds: item.time_spent_seconds + seconds };
-      const extra: Row = {};
-      let result: string;
-
-      if (action === 'answer') {
-        let g;
-        try {
-          g = grade(content, keys.answerIn(body.answer), item.step_progress);
-        } catch (e) {
-          if (e instanceof AnswerShapeError) throw new AppError(422, 'VALIDATION_FAILED', e.message, { answer: [e.message] });
-          throw e;
-        }
-        next.attempts = item.attempts + 1;
-        next.step_progress = g.progress;
-        result = g.outcome;
-        if (g.outcome === 'wrong') {
-          next.retry_count = item.retry_count + 1;
-          next.state = 'retrying';
-        } else if (g.outcome === 'correct') {
-          next.state = 'correct';
-          next.final_answer = g.answer;
-          next.final_correct = true;
-        }
-      } else {
-        if (item.state !== 'retrying') throw new AppError(409, 'RETRY_REQUIRED', 'Hint, Solution and Skip are available after a wrong answer.');
-        if (action === 'hint') {
-          next.hint_used = true;
-          extra.hint = withImages(content.hint, content, await this.imageLinks([content]));
-          result = 'hint';
-        } else {
-          next.state = action === 'solution' ? 'solution' : 'skipped';
-          next.final_correct = false;
-          if (action === 'solution') {
-            extra.solution = withImages(content.solution, content, await this.imageLinks([content]));
-            extra.correctAnswer = keys.answerOut(correctAnswerOf(content));
-          }
-          result = next.state;
-        }
-      }
+      const { result, extra } = await applyAction(item, next, action, body.answer, content, keys, (c) => this.imageLinks(c));
 
       // Closing: the Rails attempt row first, then the XP with its id in the metadata, then xp_earned (as Rails).
       let award = { baseXp: 0, creditedXp: 0, accountsEventPointId: null as bigint | null };
       let attemptId: bigint | null = null;
       if (CLOSED.has(next.state)) {
-        const status =
-          next.state === 'correct' ? (next.hint_used ? PUZZLE_ATTEMPT_STATUS.hint : PUZZLE_ATTEMPT_STATUS.attempted) : next.state === 'solution' ? PUZZLE_ATTEMPT_STATUS.solution : PUZZLE_ATTEMPT_STATUS.skipped;
-        attemptId = await this.writeAttempt(tx, session, item, content, status, next);
-        if (next.state === 'correct') {
-          const isRetry = next.retry_count > 0;
-          award = await this.xp.award(
-            tx,
-            accountId,
-            isRetry ? XP_KEYS.competitionCorrectAfterRetry : XP_KEYS.competitionCorrectFirstAttempt,
-            {
-              source_type: 'PuzzleMixAttempt',
-              source_id: Number(attemptId),
-              session_id: Number(sessionId),
-              competition_type: 'puzzle_mix',
-              lesson_id: Number(session.lesson_id),
-              is_retry: isRetry,
-              source: 'app_v2',
-              exercise_id: Number(item.exercise_id),
-              position: item.position,
-            },
-            null,
-          );
-          if (award.accountsEventPointId != null) {
-            await tx.$executeRaw`UPDATE puzzle_mix_attempts SET xp_earned = ${award.baseXp}, updated_at = ${NOW} WHERE id = ${attemptId}`;
-          }
-        }
+        attemptId = await writeRailsAttempt(tx, TABLES, session.id, session.lesson_id, false, item, content, next);
+        award = await awardCorrect(tx, this.xp, TABLES, accountId, attemptId, next, (isRetry) => ({
+          source_type: 'PuzzleMixAttempt',
+          source_id: Number(attemptId),
+          session_id: Number(sessionId),
+          competition_type: 'puzzle_mix',
+          lesson_id: Number(session.lesson_id),
+          is_retry: isRetry,
+          source: 'app_v2',
+          exercise_id: Number(item.exercise_id),
+          position: item.position,
+        }));
         next.xp_awarded = award.baseXp;
       }
 
@@ -465,19 +387,7 @@ export class PuzzleMixService {
         ...extra,
         session: this.summary(ended, merged, await this.lessonShadowUnlocked(tx, ended)),
       };
-      await tx.$executeRaw`
-        UPDATE puzzle_mix_session_items SET
-          state = ${next.state}, attempts = ${next.attempts}, retry_count = ${next.retry_count}, hint_used = ${next.hint_used},
-          step_progress = ${next.step_progress ? JSON.stringify(next.step_progress) : null}::jsonb,
-          final_answer = ${next.final_answer === undefined || next.final_answer === null ? null : JSON.stringify(next.final_answer)}::jsonb,
-          final_correct = ${next.final_correct}, xp_awarded = ${next.xp_awarded},
-          accounts_event_point_id = COALESCE(${award.accountsEventPointId}, accounts_event_point_id),
-          puzzle_mix_attempt_id = COALESCE(${attemptId}, puzzle_mix_attempt_id),
-          time_spent_seconds = ${next.time_spent_seconds},
-          first_answered_at = CASE WHEN ${action === 'answer'} THEN COALESCE(first_answered_at, now()) ELSE first_answered_at END,
-          closed_at = CASE WHEN ${CLOSED.has(next.state)} THEN now() ELSE closed_at END,
-          last_request_id = ${body.requestId}::uuid, last_response = ${JSON.stringify({ fingerprint, response })}::jsonb, updated_at = now()
-        WHERE id = ${item.id}`;
+      await saveItem(tx, TABLES, item, next, award, attemptId, action, body.requestId, fingerprint, response);
       await tx.$executeRaw`UPDATE puzzle_mix_sessions SET last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
       return { response, content };
     });
@@ -510,45 +420,6 @@ export class PuzzleMixService {
   }
 
   // ------------------------------------------------------------------ helpers
-
-  /**
-   * The Rails puzzle_mix_attempts row of a finished question (what Rails reports, monthly winners,
-   * the profile report and the subject tier worker read). The snapshot is built from the frozen content,
-   * never sent by the app; sub_category_id is in `attributes`, where SessionTierUpdateService reads it.
-   */
-  private async writeAttempt(tx: Tx, session: SessionRow, item: ItemRow, c: ExerciseContent, status: number, next: ItemRow): Promise<bigint> {
-    const [lesson] = await tx.$queryRaw<{ sub_category_id: bigint | null }[]>`SELECT sub_category_id FROM bx_block_profile_lessons WHERE id = ${session.lesson_id}`;
-    const subCategoryId = lesson?.sub_category_id == null ? null : Number(lesson.sub_category_id);
-    const snapshot = {
-      id: String(c.questionId),
-      type: 'questionbank',
-      source: 'app_v2',
-      content_version_id: String(item.content_version_id),
-      sub_category_id: subCategoryId,
-      attributes: {
-        id: c.questionId,
-        exercise_id: c.exerciseId,
-        micro_lesson_id: c.microLessonId,
-        sub_category_id: subCategoryId,
-        question_type: EXERCISE_TYPES[c.questionType]?.name ?? String(c.questionType),
-        question: c.question,
-        question_body: c.questionBody,
-        hint: c.hint,
-        solution: c.solution,
-        answer_option_groups: c.groups.map((g) => ({
-          shape_type: g.shapeType,
-          answer_options: g.options.map((o) => ({ id: o.optionId, option: o.text, is_correct: o.isCorrect, sequence_number: o.sequenceNumber })),
-        })),
-      },
-    };
-    const seconds = Math.min(next.time_spent_seconds, RAILS_ATTEMPT_MAX_SECONDS);
-    const [row] = await tx.$queryRaw<{ id: bigint }[]>`
-      INSERT INTO puzzle_mix_attempts (puzzle_mix_session_id, time_taken_in_seconds, status, is_retry, retry_count, xp_earned, question_bank_snapshot, created_at, updated_at)
-      VALUES (${session.id}, ${seconds}, ${status}, ${next.retry_count > 0}, ${next.retry_count}, 0, ${JSON.stringify(snapshot)}::jsonb, ${NOW}, ${NOW})
-      RETURNING id`;
-    await tx.$executeRaw`UPDATE puzzle_mix_sessions SET total_questions = COALESCE(total_questions, 0) + 1, updated_at = ${NOW} WHERE id = ${session.id}`;
-    return row.id;
-  }
 
   private summary(session: SessionRow, items: ItemRow[], lessonShadowUnlocked: boolean) {
     const progress = progressOf(items);

@@ -1,0 +1,124 @@
+import { applyDecorators } from '@nestjs/common';
+import { ApiParam } from '@nestjs/swagger';
+import { z } from 'zod';
+import {
+  actionResultFields,
+  actionSchema,
+  answerSchema,
+  exerciseParam,
+  exerciseViewSchema,
+  idParam,
+  progressSchema,
+  sessionFields,
+  sessionParam,
+  shadowSchema,
+} from '../common/exercise-session.schemas';
+
+// Requests: the same as the other exercise flows (common/exercise-session.schemas). Start takes no body: a challenge is attempted once.
+export { actionSchema, answerSchema, exerciseParam, sessionParam };
+export const challengeParam = z.object({ challengeId: idParam('challengeId') });
+
+// ---------- responses (documentation) ----------
+
+const ENDED_REASONS = ['completed', 'exited', 'time_limit', 'window_ended', 'challenge_closed'] as const;
+const endedReason = z.enum(ENDED_REASONS).nullable().meta({
+  description:
+    '`completed`: every exercise finished (status completed, counts for the monthly progress); `exited`: the student left (exit); ' +
+    '`time_limit`: the 5 minutes from the start ran out (status timeout); `window_ended`: the challenge\'s live window ended first (status timeout); ' +
+    '`challenge_closed`: an admin closed the challenge (status exited). Only `completed` counts; answers, XP and time are kept in every case',
+  example: null,
+});
+
+export const summarySchema = z.object({
+  ...sessionFields,
+  status: z.enum(['started', 'completed', 'timeout', 'exited']).meta({ description: 'Rails weekly_challenge_sessions.status (see endedReason)' }),
+  endedReason,
+  paused: sessionFields.paused.meta({ description: 'The app was away (pause): call start to continue. The clocks do NOT stop while paused', example: false }),
+  challengeId: z.number().int().meta({ example: 12 }),
+  title: z.string().meta({ example: 'Fractions · week of 14 Dec' }),
+  lessonId: z.number().int().meta({ description: 'The challenge\'s lesson (its exercises come from it)', example: 41 }),
+  xpEarned: sessionFields.xpEarned.meta({ description: 'Base XP of this session: 10 per first-try correct answer, 5 after a wrong answer (no joining XP)', example: 25 }),
+  progress: progressSchema,
+  timeLimitSeconds: z.number().int().meta({ description: 'Time a session has from its start: always 300', example: 300 }),
+  remainingSeconds: z.number().int().meta({
+    description:
+      'Seconds left until the session ends: the earlier of 5 minutes from its start and the end of the challenge\'s live window, by the server clock (0 once ended). ' +
+      'Never stops: the app going to the background, closing or losing the network does not pause it. The app runs its countdown from it',
+    example: 214,
+  }),
+  endsAt: z.string().nullable().meta({ description: 'When the session ends at the latest (UTC): the earlier of start + 5 minutes and windowEndsAt', example: '2026-12-14T10:07:11.000Z' }),
+  windowEndsAt: z.string().meta({ description: 'End of the challenge\'s live window (UTC)', example: '2026-12-20T18:29:00.000Z' }),
+  countsForProgress: z.boolean().meta({ description: 'true once completed: 1 for the monthly progress', example: false }),
+});
+export const viewSchema = z.object({
+  session: summarySchema,
+  exercises: z.array(exerciseViewSchema.extend({ lessonId: z.number().int().meta({ description: 'The challenge\'s lesson', example: 41 }) })),
+});
+const availability = z.enum(['AVAILABLE', 'NO_EXERCISES']).meta({
+  description: '`AVAILABLE`: the challenge has exercises to ask. `NO_EXERCISES`: none of its exercises can be asked (none picked, or none with a right answer): show a message. Never an error',
+  example: 'AVAILABLE',
+});
+export const startResultSchema = z.object({
+  availability: z.object({ challengeId: z.number().int(), availability, available: z.boolean() }),
+  session: summarySchema.nullable().meta({ description: 'null when availability is NO_EXERCISES: nothing was created' }),
+  exercises: viewSchema.shape.exercises.meta({ description: 'Empty when not available' }),
+});
+export const actionResultSchema = z.object({
+  ...actionResultFields,
+  result: z.enum(['correct', 'wrong', 'step_correct', 'hint', 'solution', 'skipped', 'time_up', 'challenge_ended']).meta({
+    description:
+      '`correct` (finished, XP awarded), `wrong` (show Retry), `step_correct` (Tap and Pair, Find the Mistake: keep going), `hint`, `solution`, `skipped`; ' +
+      '`time_up`: the 5 minutes ran out before this action, which was not taken; `challenge_ended`: the live window ended or the challenge was closed first, the action not taken. ' +
+      'After time_up and challenge_ended the session is ended (see session.endedReason)',
+    example: 'correct',
+  }),
+  session: summarySchema.meta({ description: 'After this action. `status` completed: show the result (1 for the monthly progress); timeout or exited: ended without completing' }),
+});
+export const listSchema = z.object({
+  challenges: z.array(
+    z.object({
+      id: z.number().int().meta({ example: 12 }),
+      title: z.string(),
+      lessonId: z.number().int(),
+      lessonName: z.string().nullable(),
+      weekStartDate: z.string().meta({ description: 'Start of the live window (UTC)' }),
+      weekEndDate: z.string().meta({ description: 'End of the live window (UTC): the challenge disappears then' }),
+      windowRemainingSeconds: z.number().int().meta({ description: 'Seconds left of the live window', example: 431000 }),
+      exerciseCount: z.number().int().meta({ description: 'Exercises a session asks', example: 6 }),
+      timeLimitSeconds: z.number().int().meta({ example: 300 }),
+      availability,
+      attempt: z
+        .object({
+          sessionId: z.number().int(),
+          status: z.enum(['started', 'completed', 'timeout', 'exited']),
+          endedReason: endedReason,
+          completed: z.boolean().meta({ description: 'Counts for the monthly progress' }),
+        })
+        .nullable()
+        .meta({ description: 'The student\'s one session of this challenge; null: not attempted yet' }),
+      canStart: z.boolean().meta({ description: 'Not attempted and available: POST /weekly-challenges/{id}/sessions creates the session' }),
+      canResume: z.boolean().meta({ description: 'The session is in progress: the same call resumes it' }),
+    }),
+  ),
+});
+export const progressResultSchema = z.object({
+  month: z.string().meta({ description: 'The current month, India time (YYYY-MM)', example: '2026-12' }),
+  timeZone: z.string().meta({ example: 'Asia/Kolkata' }),
+  completedChallenges: z.number().int().meta({ description: 'Weekly Challenges completed this month (each once, whatever the score or the number of exercises)', example: 3 }),
+  challengesPerShadow: z.number().int().meta({ description: 'Completed challenges per Shadow: 2', example: 2 }),
+  progressToNextShadow: z.number().int().meta({ description: 'Completed challenges toward the next Shadow this month: 0 or 1', example: 1 }),
+  shadowsEarned: z.number().int().meta({ description: 'Shadows earned this month: completedChallenges / 2', example: 1 }),
+  shadowsClaimed: z.number().int().meta({ description: 'Of those, already claimed', example: 1 }),
+  unclaimedShadows: z.number().int().meta({ description: 'Shadows earned and not claimed yet, this month or before (kept when a month ends)', example: 0 }),
+  canClaim: z.boolean().meta({ description: 'unclaimedShadows > 0: POST /weekly-challenges/shadow', example: false }),
+});
+export const claimSchema = shadowSchema.extend({ progress: progressResultSchema.meta({ description: 'The progress after the claim' }) });
+
+const PARAM_TEXT: Record<string, string> = {
+  challengeId: 'Weekly Challenge id (GET /weekly-challenges)',
+  sessionId: 'Weekly Challenge session id (`session.sessionId` from start)',
+  exerciseId: 'Exercise id (`session.nextExerciseId`, or `exercises[].exerciseId`)',
+};
+const EXAMPLE: Record<string, number> = { challengeId: 12, sessionId: 4001, exerciseId: 812 };
+export const ApiWeeklyIds = (...names: Array<keyof typeof PARAM_TEXT>) =>
+  applyDecorators(...names.map((name) => ApiParam({ name, type: 'integer', required: true, description: PARAM_TEXT[name], example: EXAMPLE[name] })));
