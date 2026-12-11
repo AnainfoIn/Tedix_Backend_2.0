@@ -86,6 +86,8 @@ class FakeDb {
     competition_question_correct_after_retry: { id: 29n, xp: 5 },
   };
   $queryRawUnsafe = async () => [{ ok: true }];
+  /** How many times a session end asked for the subject tier update. */
+  tierChecks = 0;
   $transaction = async (fn: (tx: any) => any) => fn(this);
   $executeRaw = async (s: TemplateStringsArray, ...v: unknown[]) => this.run(Prisma.sql(s, ...v));
   $queryRaw = async (s: TemplateStringsArray, ...v: unknown[]) => this.run(Prisma.sql(s, ...v));
@@ -96,6 +98,9 @@ class FakeDb {
     const session = (id: unknown) => this.sessions.find((s) => s.id === BigInt(id as any));
     const training = (s: any) => s.arena_type === 0 && s.campaign_id == null;
     if (t.includes('pg_advisory_xact_lock')) return 1;
+    // Subject tier after a session ends (common/subject-tier, covered by the e2e tests): savepoint, then the session's owner.
+    if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) subject_tier$/.test(t)) return (t.startsWith('SAVEPOINT') && this.tierChecks++, 1);
+    if (t.startsWith('SELECT account_id, status FROM arena_sessions WHERE id =')) return [];
     if (t.startsWith('SELECT country_id FROM bx_block_profile_profiles')) return [{ country_id: 1n }];
     if (t.startsWith('SELECT m.id, m.name FROM bx_block_profile_mains')) return v[0] === 5 ? [{ id: 5n, name: 'Main' }] : [];
     if (t.startsWith('SELECT u.id, u.name, u.position')) return [...byUnit.keys()].map((id) => ({ id: BigInt(id), name: `U${id}`, position: id, shadow_unlocked: false, completed_runs: 0 }));
@@ -379,9 +384,12 @@ describe('Training Arena flow (service, fake database)', () => {
   });
 
   it('fewer than 10 correct: completed (XP kept for the monthly rewards) but no Shadow', async () => {
-    const { service, play } = setup();
+    const { service, play, db } = setup();
     const { session } = await startRun(service, 7n, 7n, false);
+    expect(db.tierChecks).toBe(0);
     const end = await play(session.sessionId, 9);
+    // The run ended: the subject tier is updated once (Rails SessionTierUpdateWorker on finalize).
+    expect(db.tierChecks).toBe(1);
     expect(end.session).toMatchObject({ status: 'completed', progress: { correct: 9, skipped: 6 }, xp: { answers: 90 }, shadow: { earned: false, canClaim: false } });
     await expect(service.claimShadow(7n, BigInt(session.sessionId))).rejects.toMatchObject({ code: 'SHADOW_NOT_EARNED' });
   });

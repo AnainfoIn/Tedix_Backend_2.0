@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { afterSessionEnded } from '../common/subject-tier';
 import { randomInt } from 'crypto';
 import { hasDbChange } from '../../common/db-changes';
 import { AppEnv } from '../../config/env';
@@ -182,6 +183,7 @@ export class PuzzleMixService {
             await tx.$executeRaw`
               UPDATE puzzle_mix_sessions SET status = ${PUZZLE_STATUS.exited}, completed_at = ${NOW}, ended_reason = ${reason}, paused_at = NULL, updated_at = ${NOW}
               WHERE id = ${s.id}`;
+            await afterSessionEnded(tx, 'puzzleMix', s.id);
           }
         };
         if (resumable) {
@@ -276,6 +278,7 @@ export class PuzzleMixService {
       await tx.$executeRaw`
         UPDATE puzzle_mix_sessions SET status = ${PUZZLE_STATUS.exited}, completed_at = ${NOW}, ended_reason = 'exited', paused_at = NULL, last_activity_at = ${NOW},
           updated_at = ${NOW} WHERE id = ${sessionId}`;
+      await afterSessionEnded(tx, 'puzzleMix', sessionId);
       const done = await this.ownSession(tx, accountId, sessionId);
       return this.summary(done, await this.items(tx, sessionId), await this.lessonShadowUnlocked(tx, done));
     });
@@ -376,6 +379,7 @@ export class PuzzleMixService {
             UPDATE puzzle_mix_sessions SET status = ${PUZZLE_STATUS.exited}, completed_at = ${NOW}, ended_reason = 'out_of_questions', updated_at = ${NOW} WHERE id = ${sessionId}`;
           ended = { ...session, status: PUZZLE_STATUS.exited, ended_reason: 'out_of_questions', completed_at: new Date() };
         }
+        if (ended !== session) await afterSessionEnded(tx, 'puzzleMix', sessionId);
       }
       if (attemptId != null) ended = { ...ended, total_questions: (session.total_questions ?? 0) + 1 };
 

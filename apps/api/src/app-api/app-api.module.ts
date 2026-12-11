@@ -33,6 +33,10 @@ import { TrainingArenaService } from './training-arena/training-arena.service';
 import { PracticeService } from './practice/practice.service';
 import { WeeklyChallengeController } from './weekly-challenge/weekly-challenge.controller';
 import { WeeklyChallengeService } from './weekly-challenge/weekly-challenge.service';
+import { PeriodicArenaController, SpecialArenaController } from './campaign-arena/campaign-arena.controller';
+import { CampaignArenaService } from './campaign-arena/campaign-arena.service';
+import { SponsorsController } from './sponsors/sponsors.controller';
+import { SponsorsService } from './sponsors/sponsors.service';
 
 /**
  * The app API (/api/v1): what the Tedix app calls. Separate from the admin API (/admin/api):
@@ -41,7 +45,7 @@ import { WeeklyChallengeService } from './weekly-challenge/weekly-challenge.serv
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -64,6 +68,8 @@ import { WeeklyChallengeService } from './weekly-challenge/weekly-challenge.serv
     PuzzleMixService,
     TrainingArenaService,
     WeeklyChallengeService,
+    CampaignArenaService,
+    SponsorsService,
     ShadowRewardService,
     CurriculumService,
   ],

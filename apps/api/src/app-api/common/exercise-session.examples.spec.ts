@@ -7,6 +7,8 @@ import * as T from '../training-arena/training-arena.schemas';
 import { TRAINING_EXAMPLES as TE } from '../training-arena/training-arena.examples';
 import * as W from '../weekly-challenge/weekly-challenge.schemas';
 import { WEEKLY_EXAMPLES as WE } from '../weekly-challenge/weekly-challenge.examples';
+import * as A from '../campaign-arena/campaign-arena.schemas';
+import { ARENA_EXAMPLES as AE } from '../campaign-arena/campaign-arena.examples';
 import { exerciseViewSchema } from './exercise-session.schemas';
 
 /** Every Swagger example has exactly its schema's shape: no field missing, wrong or extra (zod drops unknown keys, so equality catches them). */
@@ -57,6 +59,21 @@ const cases: Array<[string, z.ZodType, unknown]> = [
   ['training pause', T.summarySchema, TE.pause],
   ['training exit', T.summarySchema, TE.exit],
   ['training shadow', T.shadowSchema, TE.shadow],
+  ['arena access', A.accessSchema, AE.access],
+  ['arena list', A.listSchema, AE.list],
+  ['arena start', A.startResultSchema, AE.start],
+  ['arena view', A.viewSchema, AE.view],
+  ['arena answer', A.actionResultSchema, AE.answer],
+  ['arena completed', A.actionResultSchema, AE.completed],
+  ['arena time up', A.actionResultSchema, AE.timeUp],
+  ['arena campaign ended', A.actionResultSchema, AE.campaignEnded],
+  ['arena hint', A.actionResultSchema, AE.hint],
+  ['arena solution', A.actionResultSchema, AE.solution],
+  ['arena skip', A.actionResultSchema, AE.skip],
+  ['arena pause', A.summarySchema, AE.pause],
+  ['arena exit', A.summarySchema, AE.exit],
+  ['arena leaderboard', A.leaderboardSchema, AE.leaderboard],
+  ['sponsors', A.sponsorListSchema, AE.sponsors],
 ];
 
 describe('Swagger examples of the exercise flows', () => {

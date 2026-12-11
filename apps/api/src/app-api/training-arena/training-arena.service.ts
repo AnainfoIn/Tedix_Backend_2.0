@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { afterSessionEnded } from '../common/subject-tier';
 import { randomInt } from 'crypto';
 import { hasDbChange } from '../../common/db-changes';
 import { AppEnv } from '../../config/env';
@@ -243,6 +244,7 @@ export class TrainingArenaService {
           await tx.$executeRaw`
             UPDATE arena_sessions SET status = ${ARENA_STATUS.exited}, completed_at = ${NOW}, ended_reason = ${reason}, paused_at = NULL, updated_at = ${NOW}
             WHERE id = ${s.id} AND status = ${ARENA_STATUS.started}`;
+          await afterSessionEnded(tx, 'arena', s.id);
         }
         const plan = planRun(pool, rngOf(randomInt(1, 2 ** 31 - 1)), TRAINING_QUESTION_COUNT);
         const [session] = await tx.$queryRaw<{ id: bigint }[]>`
@@ -319,6 +321,7 @@ export class TrainingArenaService {
         await tx.$executeRaw`
           UPDATE arena_sessions SET status = ${ARENA_STATUS.exited}, completed_at = ${NOW}, ended_reason = 'exited', paused_at = NULL, last_activity_at = ${NOW},
             updated_at = ${NOW} WHERE id = ${sessionId}`;
+        await afterSessionEnded(tx, 'arena', sessionId);
       }
       const done = await this.ownSession(tx, accountId, sessionId);
       return this.summary(done, await this.items(tx, sessionId), await this.unitShadowUnlocked(tx, done));
@@ -350,6 +353,7 @@ export class TrainingArenaService {
     await tx.$executeRaw`
       UPDATE arena_sessions SET status = ${ARENA_STATUS.timeout}, completed_at = ${NOW}, ended_reason = 'time_limit', paused_at = NULL, last_activity_at = ${NOW},
         updated_at = ${NOW} WHERE id = ${sessionId} AND status = ${ARENA_STATUS.started}`;
+    await afterSessionEnded(tx, 'arena', sessionId);
   }
 
   /** Adds server-counted seconds to the current question (the first not finished). */
@@ -439,6 +443,7 @@ export class TrainingArenaService {
         await tx.$executeRaw`
           UPDATE arena_sessions SET status = ${ARENA_STATUS.completed}, completed_at = ${NOW}, ended_reason = 'completed', paused_at = NULL, updated_at = ${NOW} WHERE id = ${sessionId}`;
         ended = { ...session, status: ARENA_STATUS.completed, ended_reason: 'completed', completed_at: new Date() };
+        await afterSessionEnded(tx, 'arena', sessionId);
       }
       if (attemptId != null) ended = { ...ended, total_questions: (session.total_questions ?? 0) + 1 };
       // The time since the last call is now counted (in merged): nothing is open on the clock any more.

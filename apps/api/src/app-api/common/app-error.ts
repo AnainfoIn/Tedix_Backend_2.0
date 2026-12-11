@@ -49,6 +49,8 @@ export const ERROR_CODES = {
   REQUEST_ID_REUSED: 'This requestId was already used for a different action',
   ALREADY_ATTEMPTED: 'This Weekly Challenge was already attempted: it can be attempted only once',
   CHALLENGE_NOT_AVAILABLE: 'This Weekly Challenge is not live (not started yet, ended or closed)',
+  CAMPAIGN_NOT_AVAILABLE: 'This competition is not live (not started yet, ended or closed)',
+  PAYMENT_REQUIRED: 'A subscription is needed to enter (Paid or Learning subscription)',
   INTERNAL_ERROR: 'Something went wrong on our side',
 } as const;
 

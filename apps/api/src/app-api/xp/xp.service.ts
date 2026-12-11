@@ -13,6 +13,9 @@ export const XP_KEYS = {
   competitionCorrectAfterRetry: 'competition_question_correct_after_retry',
   /** Training Arena joining XP (Rails ArenaSession ENTRY_EVENT_KEYS['training']). */
   trainingCompetitionJoined: 'training_competition_joined',
+  /** Periodic / Special Arena joining XP (Rails ArenaSession ENTRY_EVENT_KEYS['periodic'] / ['special']). */
+  periodicCompetitionJoined: 'main_stage_competition_joined',
+  specialCompetitionJoined: 'special_arena_competition_joined',
 } as const;
 
 export interface XpAward {
