@@ -30,6 +30,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 011 | Session time: pause, server-counted time, Templates repeating in Puzzle Mix, one Puzzle Mix run per lesson (needs 007, 008) | not applied yet | not applied yet |
 | 012 | Training Arena: frozen questions per training run, 5-minute clock (needs 007) | not applied yet | not applied yet |
 | 013 | Weekly Challenge flow: frozen exercises per session, one session per student and challenge (needs 007, 010) | not applied yet | not applied yet |
+| 014 | Periodic / Special Arena: each campaign's 20 frozen questions, one 2.0 session per student and campaign (needs 012) | not applied yet | not applied yet |
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
@@ -713,4 +714,72 @@ second up refused. `test/weekly-challenge.e2e-spec.ts` (with every change applie
 one attempt (two starts at once), XP 10 / 5 and Rails attempt rows, `requestId` replay, the 5 minutes running while paused,
 the live window ending first, closing in the admin ending sessions at once, the monthly progress, concurrent claims and
 carry-over of unclaimed Shadows.
+
+## 014 Periodic and Special Arena (the campaign's 20 questions, one session per student)
+
+Needed by the 2.0 Periodic Arena and Special Arena (`/api/v1/periodic-arena...`, `/api/v1/special-arena...`, see APP_API.md)
+and by the admin's campaign questions (Admin > Campaigns: the lessons' Challenge exercises, the 20 questions frozen on save).
+Needs 012 (`arena_session_items`, `arena_sessions.flow_version`...; 012 needs 007). `-- @kind additive`: two nullable columns
+and an index only; no existing row is changed or deleted.
+
+### What `up.sql` does
+
+| Object | Purpose |
+| --- | --- |
+| `campaigns.question_plan` (jsonb) | The campaign's 20 questions, the same for every student, in their order: each slot's exercise, lesson, micro lesson and whether it is a Challenge exercise or an extra question of a Template (values drawn per session). Written by the admin when the lessons are saved or the campaign is published (only when valid), or by the API at the first session of a campaign that has none (published by Rails). Rails ignores it |
+| `campaigns.question_plan_at` | When it was frozen |
+| `index_arena_sessions_one_per_campaign` | Unique (account, campaign) for 2.0 sessions (`campaign_id` set, `flow_version = 2`): a campaign is played once (the API also refuses when a Rails session exists) |
+
+The sessions' questions use the existing `arena_session_items` (012); the sessions and answers are written in the Rails
+format (`arena_sessions` with `arena_type` 1 periodic / 2 special and `campaign_id`, `arena_attempts`), so the Rails
+leaderboard build, reward distribution, `FinalizeStaleSessionsWorker` and auto-close keep working. The free entries use the
+existing `accounts.freemium_arena_attempts_count`. The 5 minutes, the entry rules and the 20 are rules of the API.
+
+### Who runs it
+
+`ALTER TABLE campaigns` and `CREATE INDEX` on `arena_sessions` need the **owner** of both tables, and that role also needs
+`CREATE` on schema `public` for the index. `check-before.sql` (as the API user) shows the owners, `can_alter_*`, the XP events
+the arenas award, and students who already have two Rails sessions of one campaign (the copy of prod data has 1: the
+index covers 2.0 sessions only, so it is not a problem; the API treats such a student as "already played").
+
+- **Dev** (`tedix` owns the tables, as for 012 and 013): run `up.sql` as the API user.
+- **Local copy of prod** (`rails` owns them, and on the copy `rails` has no `CREATE` on `public`): run it through the
+  `postgres` superuser. No grant is needed afterwards: no new table or sequence.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+# 1. Backup first (pg_dump of the server's major version)
+# 2. Check, as the API user (read-only)
+psql "$DATABASE_URL" -f db/changes/014-campaign-arenas/check-before.sql
+# 3a. Dev (the API user owns the tables)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/changes/014-campaign-arenas/up.sql
+# 3b. Local copy of prod (owner rails): as the superuser
+sudo -u postgres psql -p 5433 -d tedix_dev_baseline_20261210 -v ON_ERROR_STOP=1 -f db/changes/014-campaign-arenas/up.sql
+# 4. Verify, as the API user (read-only): 2 | t | 0, then t | t
+psql "$DATABASE_URL" -f db/changes/014-campaign-arenas/verify.sql
+```
+
+The API answers `503 NEEDS_DB_CHANGE` on the arena routes until 014 is applied; the admin keeps checking the lessons (and
+refusing invalid ones) without it, but freezes nothing. No restart is needed after applying it.
+
+### Undo
+
+`down.sql` drops the two columns and the index. Sessions and answers the 2.0 API wrote stay (Rails format); open ones can
+no longer be resumed; frozen questions are lost (the admin freezes them again on the next save, the API at the next start).
+
+### How it was tested
+
+On a throwaway Postgres 16 with `db/rails-full-schema.sql` and every change 001 to 014: `test/campaign-arena.e2e-spec.ts`
+(10 tests) covers lesson eligibility and the 20-question breakdown (Templates making up the rest, never past their range;
+invalid selections refused, drafts included), the list (audience, countdown, active sponsors only), the first start (free
+entry, joining XP once, the same 20 for every student, different questions for a Template's slots), resume, playing to the
+end (XP 10 / 5, Rails attempt rows, leaderboard), the free-entry limit and both subscriptions, Special's paywall, the
+5 minutes, exit, closing early in the admin (sessions ended at once, the campaign ended now), a Rails campaign frozen at the
+first start, and sponsors switched off. Every other e2e suite gives the same results as before the change.
+
+On a copy of prod data (`before-006` restore with 012 and 013 applied): check-before, up (as the superuser; as `rails` it is
+refused for lack of `CREATE` on `public`, and the whole change rolls back), verify, down, up again, a second up refused
+("already applied"). `campaigns`, `arena_sessions`, `arena_attempts` and `accounts` rows are identical before and after
+(md5, the new columns aside). The two live Periodic campaigns of that copy have 42 Challenge exercises (17 Templates) in their
+5 lessons: their 20 questions freeze at the first start.
 

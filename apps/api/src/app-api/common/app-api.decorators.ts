@@ -19,6 +19,9 @@ export const APP_TAGS = {
   puzzleMix: 'App - Puzzle Mix',
   trainingArena: 'App - Training Arena',
   weeklyChallenge: 'App - Weekly Challenge',
+  periodicArena: 'App - Periodic Arena',
+  specialArena: 'App - Special Arena',
+  sponsors: 'App - Sponsors',
 } as const;
 
 /** An app API controller: /api/v1/<path>, its Swagger group and the app error format. */

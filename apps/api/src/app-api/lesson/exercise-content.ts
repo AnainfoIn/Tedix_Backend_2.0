@@ -306,7 +306,16 @@ async function loadTranslations(db: Db, exerciseIds: bigint[], optionIds: bigint
  * exercise is left out of the session rather than shown with its placeholders).
  */
 export function generateVariant(c: ExerciseContent, seed: number): ExerciseContent | null {
-  if (!c.variables?.length) return null;
+  return generateVariants(c, seed, 1)[0] ?? null;
+}
+
+/**
+ * Up to `count` DIFFERENT questions of a template exercise (as the student sees them: text and options), drawn from
+ * `seed`; fewer when its ranges and conditions allow fewer (never one twice). Empty when it is not a template or
+ * cannot produce any. generateVariant is the first of them.
+ */
+export function generateVariants(c: ExerciseContent, seed: number, count: number): ExerciseContent[] {
+  if (!c.variables?.length || count < 1) return [];
   const template: QuestionTemplate = {
     questionType: c.questionType,
     question: c.question,
@@ -319,10 +328,9 @@ export function generateVariant(c: ExerciseContent, seed: number): ExerciseConte
   };
   try {
     // distinct: two options of a group never come out the same (e.g. both "12").
-    const [v] = generate(template, { count: 1, seed, strict: false, distinct: true }).variants;
-    if (!v) return null;
+    const { variants } = generate(template, { count, seed, strict: false, distinct: true });
     const { variables: _vars, shuffleOptions: _shuffle, ...rest } = c;
-    return {
+    return variants.map((v) => ({
       ...rest,
       question: v.question,
       questionBody: v.questionBody,
@@ -333,9 +341,9 @@ export function generateVariant(c: ExerciseContent, seed: number): ExerciseConte
         shapeType: g.shapeType ?? null,
         options: g.options.map((o, oi) => ({ key: optionKey(gi, oi), optionId: null, text: o.option, isCorrect: o.isCorrect, sequenceNumber: o.sequenceNumber })),
       })),
-    };
+    }));
   } catch (e) {
     logger.warn(`Template exercise ${c.exerciseId} cannot generate a question: ${(e as Error).message}`);
-    return null;
+    return [];
   }
 }

@@ -8,10 +8,11 @@ import {
   AutocompleteArrayInput, CreateButton, Create, Datagrid, DateInput, DateTimeInput, DeleteWithConfirmButton, Edit, EditButton,
   ExportButton, FilterButton, FunctionField, HttpError, List, Loading, NumberInput, RadioButtonGroupInput, SaveButton,
   SearchInput, SelectInput, Show, SimpleForm, TextInput, Toolbar, TopToolbar, maxLength, minLength, minValue, required, useDataProvider, useGetList,
-  useGetMany, useListContext, useNotify, useRecordContext, useRedirect,
+  useGetMany, useListContext, useNotify, useRecordContext, useRedirect, useRefresh, Confirm,
 } from 'react-admin';
 import { Link } from 'react-router-dom';
 import { CampaignRewardsPanel } from './campaignRewards';
+import { FrozenQuestions, QuestionPlanPreview, eligibilityText, fetchPlanLessons } from './CampaignQuestions';
 import {
   CAMPAIGN_STATUS, ChipList, Facts, Muted, Option, Rec, Section, StateBadge, TIME_ZONE, campaignLocks, campaignState, fetchAll,
   fetchForEach, fmtDate, fmtDateTime, sponsorState, startOfToday, toOptions, todayIso, uniq,
@@ -263,7 +264,8 @@ function DependentMulti({
   const extra = current
     .filter((v) => !known.has(String(v)))
     .map((v) => ({ id: v, name: `${labels?.get(String(v)) ?? `#${v}`}${options && ready ? ' (outside the current selection)' : ''}` }));
-  const choices = [...(options ?? []).map((o) => ({ id: o.id, name: describe ? describe(o) : o.name })), ...extra];
+  const selected = new Set(current.map(String));
+  const choices = [...(options ?? []).map((o) => ({ id: o.id, name: describe ? describe(o) : o.name, disabled: !!(o as Rec).disabled && !selected.has(String(o.id)) })), ...extra];
   const helper = !ready ? waitText : options === null ? 'Loading…' : options.length === 0 ? 'Nothing available for the selection above' : hint;
   return (
     <AutocompleteArrayInput
@@ -533,16 +535,18 @@ function CurriculumSection({ record, locked }: { record?: Rec; locked: boolean }
             deps={[unitIds]}
             ready={!!unitIds?.length}
             waitText="Pick the units first"
-            load={async () => toOptions(await fetchForEach('lessons', 'unitId', unitIds))}
+            load={async () => (await fetchPlanLessons({ unitIds })).map((l) => ({ ...l, disabled: !l.eligible }) as unknown as Option)}
             labels={labelMap(record, 'lessonIds')}
             disabled={locked}
             validate={required()}
-            describe={(o) => `${o.name} · ${fmtDate(o.startDate)} – ${fmtDate(o.endDate)}`}
+            describe={(o) => `${o.name} · ${eligibilityText(o as unknown as { challengeExercises: number })} · ${fmtDate(o.startDate)} – ${fmtDate(o.endDate)}`}
+            hint="Only lessons with Challenge exercises can be picked; the questions below show what the selection makes"
           />
         </>
       ) : (
         <AutoLessons record={record} locked={locked} />
       )}
+      <QuestionPlanPreview locked={locked} />
     </Section>
   );
 }
@@ -601,6 +605,18 @@ function AutoLessons({ record, locked }: { record?: Rec; locked: boolean }) {
 
   const selected = new Set(((lessonIds ?? []) as unknown[]).map(String));
   const saved = labelMap(record, 'lessonIds');
+  const [counts, setCounts] = useState<Map<string, number>>(new Map());
+  const selectedKey = [...selected].sort().join(',');
+  useEffect(() => {
+    if (!selected.size) {
+      setCounts(new Map());
+      return;
+    }
+    fetchPlanLessons({ ids: [...selected] })
+      .then((rows) => setCounts(new Map(rows.map((r) => [String(r.id), r.challengeExercises]))))
+      .catch(() => setCounts(new Map()));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedKey]);
   const differs = !!found && (found.length !== selected.size || found.some((l) => !selected.has(String(l.id))));
   return (
     <Box sx={{ mt: 1 }}>
@@ -629,6 +645,9 @@ function AutoLessons({ record, locked }: { record?: Rec; locked: boolean }) {
                 <TableRow key={id}>
                   <TableCell sx={{ pl: 0 }}>{l?.name ?? saved.get(id) ?? `Lesson #${id}`}</TableCell>
                   <TableCell sx={{ whiteSpace: 'nowrap', color: 'text.secondary' }}>{l ? `${fmtDate(l.startDate)} – ${fmtDate(l.endDate)}` : ''}</TableCell>
+                  <TableCell align="right" sx={{ whiteSpace: 'nowrap', color: counts.get(id) === 0 ? 'error.main' : 'text.secondary' }}>
+                    {counts.has(id) ? eligibilityText({ challengeExercises: counts.get(id)! }) : ''}
+                  </TableCell>
                 </TableRow>
               );
             })}
@@ -729,7 +748,7 @@ function PublishSection({ record, live, ended }: { record?: Rec; live: boolean; 
         disabled={ended}
         helperText={
           ended ? 'Closed or ended: final.'
-            : live ? 'Close it to end the campaign early; the winners are then calculated.'
+            : live ? 'Closed ends the campaign NOW: sessions in progress end at once (answers kept), and the winners and rewards are calculated within 5 minutes.'
               : 'Draft: only admins see it. Published: students see it from the start date.'
         }
       />
@@ -954,6 +973,45 @@ function CampaignTitle({ prefix = 'Campaign' }: { prefix?: string }) {
 
 // ------------------------------------------------------------------ detail page
 
+/**
+ * Close a live campaign now. The server ends it at once (end date = now, sessions in progress end with their answers kept);
+ * Rails' auto-close then finalizes the leaderboard, winners and rewards within 5 minutes.
+ */
+function CloseNowButton({ record }: { record: Rec }) {
+  const dataProvider = useDataProvider();
+  const notify = useNotify();
+  const refresh = useRefresh();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const close = async () => {
+    setBusy(true);
+    try {
+      await dataProvider.update('campaigns', { id: record.id, data: { status: 2 }, previousData: record as any });
+      notify('Campaign ended now: winners and rewards are calculated within 5 minutes', { type: 'success' });
+      setOpen(false);
+      refresh();
+    } catch (e) {
+      notify(messageOf(e), { type: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <MuiButton color="warning" variant="outlined" onClick={() => setOpen(true)}>Close now</MuiButton>
+      <Confirm
+        isOpen={open}
+        loading={busy}
+        title="Close this campaign now?"
+        content="It ends immediately: students in a session are stopped (their answers and XP are kept) and nobody can start it any more. The leaderboard, winners and rewards are calculated within 5 minutes. This cannot be undone."
+        confirm="Close now"
+        onConfirm={close}
+        onClose={() => setOpen(false)}
+      />
+    </>
+  );
+}
+
 export function CampaignShow() {
   return (
     <Show component="div" actions={false} title={<CampaignTitle />}>
@@ -1004,6 +1062,7 @@ function CampaignDetails() {
               <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>{state.note}</Typography>
             </Box>
             <Stack direction="row" spacing={1} alignItems="flex-start">
+              {live && <CloseNowButton record={r} />}
               {!ended && <EditButton label={live ? 'Extend / edit' : 'Edit'} variant="contained" />}
               {ended && <EditButton label="Edit notes" />}
               {!live && !ended && <DeleteWithConfirmButton confirmTitle="Delete this campaign?" confirmContent="Its sponsor links and rewards must be removed first; live or played campaigns cannot be deleted." redirect="list" />}
@@ -1050,6 +1109,8 @@ function CampaignDetails() {
               [`Lessons (${uniq(r.lessonIds).length})`, <ChipList key="l" ids={r.lessonIds} labels={r.lessonIdsLabels} empty="No lessons" />],
             ]} />
           </Section>
+
+          <FrozenQuestions record={r} />
         </Box>
 
         <Box>

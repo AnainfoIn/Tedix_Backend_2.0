@@ -9,10 +9,12 @@ import { TrainingArenaController } from '../training-arena/training-arena.contro
 import { TrainingArenaService } from '../training-arena/training-arena.service';
 import { WeeklyChallengeController } from '../weekly-challenge/weekly-challenge.controller';
 import { WeeklyChallengeService } from '../weekly-challenge/weekly-challenge.service';
+import { PeriodicArenaController, SpecialArenaController } from '../campaign-arena/campaign-arena.controller';
+import { CampaignArenaService } from '../campaign-arena/campaign-arena.service';
 import { AppAuthGuard } from './app-auth.guard';
 
 /**
- * The exercise flows (Lesson, Puzzle Mix, Training Arena, Weekly Challenge) answer their common routes the same way: same summaries, the same exercise
+ * The exercise flows (Lesson, Puzzle Mix, Training Arena, Weekly Challenge, Periodic Arena, Special Arena) answer their common routes the same way: same summaries, the same exercise
  * schema, the same common session fields, and a response example on every success answer.
  */
 const FLOWS = {
@@ -20,6 +22,8 @@ const FLOWS = {
   puzzleMix: '/api/v1/puzzle-mix-sessions',
   training: '/api/v1/training-arena-sessions',
   weekly: '/api/v1/weekly-challenge-sessions',
+  periodic: '/api/v1/periodic-arena-sessions',
+  special: '/api/v1/special-arena-sessions',
 };
 const COMMON = [
   ['get', '/current'],
@@ -37,12 +41,13 @@ describe('the exercise flows in Swagger', () => {
   let doc: any;
   beforeAll(async () => {
     const mod = await Test.createTestingModule({
-      controllers: [LessonController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController],
+      controllers: [LessonController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController],
       providers: [
         { provide: LessonService, useValue: {} },
         { provide: PuzzleMixService, useValue: {} },
         { provide: TrainingArenaService, useValue: {} },
         { provide: WeeklyChallengeService, useValue: {} },
+        { provide: CampaignArenaService, useValue: {} },
       ],
     })
       .overrideGuard(AppAuthGuard)
@@ -62,7 +67,7 @@ describe('the exercise flows in Swagger', () => {
       const ops = Object.values(FLOWS).map((base) => op(base + suffix, method));
       expect([suffix, ops.every(Boolean)]).toEqual([suffix, true]);
       // The same wording, naming each flow (Pause the Lesson / Pause the Puzzle Mix / ... / Pause the Weekly Challenge).
-      expect([suffix, new Set(ops.map((o) => o.summary.replace(/Lesson|Puzzle Mix|Training Arena|Weekly Challenge/, 'FLOW'))).size]).toEqual([suffix, 1]);
+      expect([suffix, new Set(ops.map((o) => o.summary.replace(/Lesson|Puzzle Mix|Training Arena|Weekly Challenge|Periodic Arena|Special Arena/, 'FLOW'))).size]).toEqual([suffix, 1]);
       expect([suffix, new Set(ops.map((o) => JSON.stringify((o.parameters ?? []).map((p: any) => p.name).sort()))).size]).toEqual([suffix, 1]);
     }
   });

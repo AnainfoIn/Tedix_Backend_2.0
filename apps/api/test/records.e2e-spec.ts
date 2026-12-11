@@ -271,6 +271,21 @@ describeDb('generic admin resources (e2e)', () => {
     const grade = (await api().get('/grades')).body.data[0];
     await prisma.$executeRawUnsafe(`INSERT INTO sub_categories (id, name, country_id, created_at, updated_at) VALUES (1, 'Math', ${countryId}, now(), now())`);
     await prisma.$executeRawUnsafe(`INSERT INTO bx_block_profile_lessons (id, name, unit_id, course_id, category_id, sub_category_id, main_id, country_id, start_date, end_date, created_at, updated_at) VALUES (1, 'L1', 1, 1, 1, 1, 1, 1, now(), now(), now(), now())`);
+    // A lesson without Challenge exercises cannot make the campaign's 20 questions (Periodic / Special Arena): refused.
+    const empty = await api().post('/campaigns', { ...campaign, gradeIds: [grade.id] });
+    expect(empty.body.errors.lessonIds[0]).toMatch(/“L1” has no Challenge exercise, so it is not eligible/);
+    // 20 Challenge exercises (true / false, "Yes" right) make it valid.
+    await prisma.$executeRawUnsafe(`INSERT INTO bx_block_profile_micro_lessons (id, name, lesson_id, course_id, category_id, sub_category_id, main_id, unit_id, micro_lesson_type, country_id, created_at, updated_at)
+      VALUES (901, 'Cup ML', 1, 1, 1, 1, 1, 1, 1, 1, now(), now())`);
+    for (let i = 1; i <= 20; i++) {
+      const [{ id: exId }] = await prisma.$queryRawUnsafe<{ id: bigint }[]>(`INSERT INTO bx_block_assessmenttest_assessments (name, lesson_id, micro_lesson_id, category_type, category_id, sub_category_id, course_id, main_id, unit_id, country_id, created_at, updated_at)
+        VALUES ('Cup ${i}', 1, 901, 1, 1, 1, 1, 1, 1, 1, now(), now()) RETURNING id`);
+      const [qb] = await prisma.$queryRawUnsafe<{ id: bigint }[]>(`INSERT INTO bx_block_assessmenttest_questionbanks (assessment_id, question, solution, hint, question_type, questionbank_type, created_at, updated_at)
+        VALUES (${exId}, 'Cup question ${i}?', 'Yes', 'Think', 2, 'regular', now(), now()) RETURNING id`);
+      const [g] = await prisma.$queryRawUnsafe<{ id: bigint }[]>(`INSERT INTO answer_option_groups (questionbank_id, created_at, updated_at) VALUES (${qb.id}, now(), now()) RETURNING id`);
+      await prisma.$executeRawUnsafe(`INSERT INTO bx_block_assessmenttest_answer_options (answer_option_group_id, option, is_correct, sequence_number, created_at, updated_at)
+        VALUES (${g.id}, 'Yes', true, 1, now(), now()), (${g.id}, 'No', false, 2, now(), now())`);
+    }
     const created = await api().post('/campaigns', { ...campaign, gradeIds: [grade.id] });
     expect(created.status).toBe(201);
     expect(created.body.data).toMatchObject({ sponsorIds: [ok.body.data.id], sponsorIdsLabels: ['Acme'], countryIds: [countryId], audience: ['Students'] });

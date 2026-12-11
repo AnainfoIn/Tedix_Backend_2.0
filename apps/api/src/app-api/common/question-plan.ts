@@ -1,4 +1,4 @@
-import { ExerciseContent, generateVariant, isGradable, kindOf } from '../lesson/exercise-content';
+import { ExerciseContent, generateVariant, generateVariants, isGradable, kindOf } from '../lesson/exercise-content';
 import { correctAnswerOf } from '../lesson/grading';
 
 /**
@@ -81,7 +81,7 @@ export function usableExercises(exercises: ExerciseContent[]): ExerciseContent[]
   });
 }
 
-const isTemplate = (c: ExerciseContent) => !!c.variables?.length;
+export const isTemplate = (c: ExerciseContent) => !!c.variables?.length;
 
 /** What a generated question looks like to the student: two variants with the same signature are the same question. */
 const signatureOf = (g: ExerciseContent) => JSON.stringify([g.question, g.questionBody, g.groups.map((x) => x.options.map((o) => o.text))]);
@@ -224,6 +224,50 @@ export function planFixed(exercises: ExerciseContent[], random: () => number): P
 }
 
 export const EXERCISE_ONLY_CATEGORIES = [0];
+
+/** The seed templateCapacity draws with: the same count for the same template every time (admin preview, publish, API). */
+const CAPACITY_SEED = 20261211;
+
+/**
+ * How many DIFFERENT questions (text and options, each with a right answer) a Template can make, counted up to `max`:
+ * its ranges and conditions decide it (e.g. a + b with a, b in 1..2 makes 4 at most). 0 for a Regular exercise.
+ */
+export function templateCapacity(c: ExerciseContent, max: number): number {
+  if (!isTemplate(c) || max < 1) return 0;
+  return generateVariants(c, CAPACITY_SEED, max).filter(hasCorrectAnswer).length;
+}
+
+/**
+ * A fixed list of slots (Periodic / Special Arena: the campaign's frozen questions, in order) made into one session's
+ * questions: a Regular exercise as saved; a Template with values drawn for this session, and when the same Template has
+ * several slots, a DIFFERENT question for each (repeated only when it cannot make enough, which the admin plan prevents).
+ * Slots whose exercise cannot be asked any more (null content, memory card, no right answer) are left out.
+ */
+export function planSlots(slots: Array<ExerciseContent | null>, random: () => number): PlannedQuestion[] {
+  const seedOf = () => 1 + Math.floor(random() * (2 ** 31 - 2));
+  const usable = new Set(usableExercises(slots.filter((c): c is ExerciseContent => !!c)).map((c) => c.exerciseId));
+  const wanted = new Map<number, number>();
+  for (const c of slots) if (c && isTemplate(c) && usable.has(c.exerciseId)) wanted.set(c.exerciseId, (wanted.get(c.exerciseId) ?? 0) + 1);
+  const drawn = new Map<number, ExerciseContent[]>();
+  const out: PlannedQuestion[] = [];
+  for (const c of slots) {
+    if (!c || !usable.has(c.exerciseId)) continue;
+    if (!isTemplate(c)) {
+      out.push({ content: c, seed: seedOf(), generated: null });
+      continue;
+    }
+    if (!drawn.has(c.exerciseId)) drawn.set(c.exerciseId, generateVariants(c, seedOf(), wanted.get(c.exerciseId)!).filter(hasCorrectAnswer));
+    const list = drawn.get(c.exerciseId)!;
+    const next = list.shift();
+    if (next) {
+      out.push({ content: c, seed: seedOf(), generated: next });
+      continue;
+    }
+    const v = variantOf(c, seedOf);
+    if (v) out.push({ content: c, seed: v.seed, generated: v.generated });
+  }
+  return out;
+}
 
 /** Rails *Session#formatted_time: "4m 5s". */
 export const formatTime = (seconds: number) => `${Math.floor(seconds / 60)}m ${seconds % 60}s`;

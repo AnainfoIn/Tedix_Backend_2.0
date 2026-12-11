@@ -314,7 +314,7 @@ function SponsorFormBody({ record, campaigns, fixedIds }: { record?: Rec; campai
           <DateInput source="fromDateOfContract" label="Contract start" validate={required()} fullWidth />
           <DateInput source="toDateOfContract" label="Contract end" validate={[required(), contractEnd]} fullWidth />
         </Stack>
-        <BooleanInput source="status" label="Active" helperText="Inactive sponsors are hidden in the app and cannot be added to new campaigns. Existing campaign links stay." />
+        <BooleanInput source="status" label="Active (shown in the app)" helperText="Shown in the app only while Active AND inside the contract dates. Switching it off hides the sponsor in the app at once (campaigns included) and it cannot be added to new campaigns; existing campaign links stay." />
         <ContractNote />
       </Section>
 

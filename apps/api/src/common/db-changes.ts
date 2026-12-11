@@ -27,6 +27,9 @@ const CHECKS: Record<string, string> = {
   weeklyExercises: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'weekly_challenges' AND column_name = 'exercise_ids') AS ok`,
   // 013: weekly_challenge_session_items (+ weekly_challenge_sessions.flow_version, paused_at...): the Weekly Challenge flow; needs 007 and 010
   weeklyChallengeFlow: `SELECT to_regclass('weekly_challenge_session_items') IS NOT NULL AND to_regclass('content_versions') IS NOT NULL AS ok`,
+  // 014: campaigns.question_plan (+ one 2.0 arena session per student and campaign): Periodic and Special Arena; needs 007 and 012
+  campaignArenas: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'campaigns' AND column_name = 'question_plan')
+    AND to_regclass('arena_session_items') IS NOT NULL AND to_regclass('content_versions') IS NOT NULL AS ok`,
 };
 
 export type DbChange = keyof typeof CHECKS;

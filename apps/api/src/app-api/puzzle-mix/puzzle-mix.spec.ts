@@ -97,6 +97,8 @@ class FakeDb {
   /** The server clock as the database reports it: seconds since a run's time mark. */
   gap = 20;
   $queryRawUnsafe = async () => [{ ok: true }];
+  /** How many times a session end asked for the subject tier update. */
+  tierChecks = 0;
   $transaction = async (fn: (tx: any) => any) => fn(this);
   $executeRaw = async (s: TemplateStringsArray, ...v: unknown[]) => this.run(Prisma.sql(s, ...v));
   $queryRaw = async (s: TemplateStringsArray, ...v: unknown[]) => this.run(Prisma.sql(s, ...v));
@@ -106,6 +108,9 @@ class FakeDb {
     const v = q.values as any[];
     const session = (id: unknown) => this.sessions.find((s) => s.id === BigInt(id as any));
     if (t.includes('pg_advisory_xact_lock')) return 1;
+    // Subject tier after a session ends (common/subject-tier, covered by the e2e tests): savepoint, then the session's owner.
+    if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) subject_tier$/.test(t)) return (t.startsWith('SAVEPOINT') && this.tierChecks++, 1);
+    if (t.startsWith('SELECT account_id, status FROM puzzle_mix_sessions WHERE id =')) return [];
     if (t.startsWith('SELECT country_id FROM bx_block_profile_lessons WHERE id')) return v[0] === 999n ? [] : [{ country_id: 1n }];
     if (t.startsWith('SELECT country_id FROM bx_block_profile_profiles')) return [{ country_id: 1n }];
     if (t.startsWith('SELECT u.id, u.name FROM bx_block_profile_units')) return [{ id: BigInt(v[0]), name: 'Unit' }];
@@ -290,6 +295,8 @@ describe('Puzzle Mix flow (service, fake database)', () => {
     for (const p of [3, 4]) await answer(session.sessionId, p, true);
     const last = await answer(session.sessionId, 5, true);
     expect(last.session).toMatchObject({ status: 'completed', endedReason: 'completed', nextExerciseId: null, xpEarned: 45, shadow: { canClaim: true } });
+    // The run ended: the subject tier is updated once (Rails SessionTierUpdateWorker on finalize).
+    expect(db.tierChecks).toBe(1);
     expect(db.attempts.map((a) => [a.status, a.is_retry, a.xp_earned])).toEqual([
       [PUZZLE_ATTEMPT_STATUS.attempted, false, 10],
       [PUZZLE_ATTEMPT_STATUS.hint, true, 5],
