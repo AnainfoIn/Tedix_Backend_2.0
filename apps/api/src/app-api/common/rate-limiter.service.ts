@@ -16,6 +16,7 @@ export interface RateRule {
 export const RATE_RULES = {
   loginPerIpEmail: { name: 'login:ip+email', limit: 10, windowSeconds: 15 * 60 },
   loginPerIp: { name: 'login:ip', limit: 50, windowSeconds: 15 * 60 },
+  googlePerIp: { name: 'google:ip', limit: 30, windowSeconds: 15 * 60 },
   signupStartPerIp: { name: 'signup-start:ip', limit: 20, windowSeconds: 60 * 60 },
   signupCompletePerIp: { name: 'signup-complete:ip', limit: 20, windowSeconds: 60 * 60 },
   /** Verification / reset emails: one per minute and five per hour for an email, 20 per hour for an IP. */

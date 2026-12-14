@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { randomBytes } from 'crypto';
 import { z } from 'zod';
 import { hashPassword } from '../../admin/auth/password';
 import { AppEnv } from '../../config/env';
@@ -19,10 +20,20 @@ import { AccessTokenService } from '../tokens/access-token.service';
 import { AuthTokensService } from '../tokens/auth-tokens.service';
 import { SignupTokenService } from '../tokens/signup-token.service';
 import { passwordVersion, TOKEN_POLICY } from '../tokens/token-policy';
-import { completeSignupSchema, resendVerificationSchema, startSignupSchema, verifyEmailSchema } from './signup.schemas';
+import { completeGoogleSignupSchema, completeSignupSchema, resendVerificationSchema, startSignupSchema, verifyEmailSchema } from './signup.schemas';
 
 type StartInput = z.output<typeof startSignupSchema>;
-type CompleteInput = z.output<typeof completeSignupSchema>;
+/** The profile of screen 2: email sign-up and Google sign-up send the same fields. */
+type CompleteInput = z.output<typeof completeSignupSchema> | z.output<typeof completeGoogleSignupSchema>;
+type CompleteGoogleInput = z.output<typeof completeGoogleSignupSchema>;
+
+/**
+ * How an account is written: an email sign-up (not verified until the link), or a Google sign-up
+ * (verified by Google, no usable password: Rails' `SocialAccount` / `social_auto`).
+ */
+const EMAIL_ACCOUNT = { activated: false, type: 'EmailAccount', passwordSource: 'user_set' } as const;
+const GOOGLE_ACCOUNT = { activated: true, type: 'SocialAccount', passwordSource: 'social_auto' } as const;
+type AccountKind = typeof EMAIL_ACCOUNT | typeof GOOGLE_ACCOUNT;
 
 const RESEND_MESSAGE = "If this email is waiting for verification, we've sent a new link. Check your inbox and spam folder.";
 
@@ -127,6 +138,53 @@ export class SignupService {
     });
   }
 
+  /**
+   * Google sign-up, profile screen: the `signupToken` of POST /auth/google carries the checked Google
+   * account. Creates the account verified (Google verified the email), or finishes a sign-up that was
+   * waiting for email verification (its details stay as the user confirms them; its password is
+   * replaced), or adds the profile to a verified account that has none. Links Google and signs in.
+   */
+  async completeGoogle(input: CompleteGoogleInput, client: ClientInfo) {
+    this.access.secret();
+    await this.tokens.ensureReady();
+    this.rate.hit([[RATE_RULES.signupCompletePerIp, client.ip]]);
+    const signup = this.signupTokens.readGoogle(input.signupToken);
+    if (!signup) {
+      throw new AppError(400, 'SIGNUP_TOKEN_INVALID', 'Your sign-up session has expired. Please sign in with Google again.', { signupToken: ['Sign in with Google again'] });
+    }
+    await this.accounts.ensureSocialIdentities(this.prisma);
+    const { email, googleId } = signup;
+    const refs = await this.checkReferences(input, email);
+    // A password nobody knows (Rails' social_auto): password sign-in stays off until "Forgot password" sets one.
+    const unusablePassword = await hashPassword(randomBytes(32).toString('base64url'));
+
+    return this.prisma.$transaction(async (tx) => {
+      // Same locks, same order, as email sign-up and Google sign-in: one change per email and Google account at a time.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`app-signup:${email}`}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`app-google:${googleId}`}))`;
+      const linked = await this.accounts.findByGoogleId(tx, googleId, true);
+      const existing = linked ?? (await this.accounts.findByEmail(tx, email, true));
+      if (existing && this.accounts.isDisabled(existing)) throw new AppError(403, 'ACCOUNT_DISABLED', 'This account is suspended. Contact support.');
+      const profile = existing ? await this.accounts.profileForSignup(tx, existing.id) : null;
+      // Set up meanwhile (a double tap, or the email link was opened), or a verified account Google may not take over.
+      if (existing?.activated && (profile?.complete || !linked)) {
+        throw new AppError(409, 'EMAIL_ALREADY_REGISTERED', 'This account is already set up. Please sign in.', { signupToken: ['This account is already set up. Please sign in.'] });
+      }
+      if (await this.accounts.userNameTaken(tx, input.userName, existing?.id ?? null)) {
+        const suggestion = await this.accounts.suggestUserName(tx, input.userName, existing?.id ?? null);
+        throw new AppError(409, 'USER_NAME_TAKEN', `This user name is taken. Try "${suggestion}".`, { userName: [`This user name is taken. Try "${suggestion}".`] });
+      }
+      const accountId = !existing
+        ? await this.insertAccount(tx, email, unusablePassword, input, refs, client, GOOGLE_ACCOUNT)
+        : await this.updatePending(tx, existing, unusablePassword, input, refs, client, existing.activated ? 'profile' : 'google');
+      await this.accounts.linkGoogle(tx, accountId, googleId);
+      const account = (await this.accounts.findById(tx, accountId, true))!;
+      await this.loginEffects.apply(tx, account);
+      const fresh = (await this.accounts.findById(tx, accountId))!;
+      return this.sessions.start(tx, fresh, input.rememberMe, client);
+    });
+  }
+
   /** Same answer whether or not the email has a pending sign-up (no account discovery). */
   async resendVerification(input: z.output<typeof resendVerificationSchema>, client: ClientInfo) {
     this.access.secret();
@@ -217,13 +275,21 @@ export class SignupService {
     };
   }
 
-  private async insertAccount(tx: Prisma.TransactionClient, email: string, passwordHash: string, input: CompleteInput, refs: Awaited<ReturnType<SignupService['checkReferences']>>, client: ClientInfo) {
+  private async insertAccount(
+    tx: Prisma.TransactionClient,
+    email: string,
+    passwordHash: string,
+    input: CompleteInput,
+    refs: Awaited<ReturnType<SignupService['checkReferences']>>,
+    client: ClientInfo,
+    kind: AccountKind = EMAIL_ACCOUNT,
+  ) {
     const uniqueAuthId = await this.accounts.newUniqueAuthId(tx);
     let accountId: bigint;
     try {
       [{ id: accountId }] = await tx.$queryRaw<{ id: bigint }[]>`
         INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, platform, unique_auth_id, password_source, login_count, created_at, updated_at)
-        VALUES (${email}, ${passwordHash}, false, 'EmailAccount', ${refs.roleId}, ${refs.languageId}, 0, ${client.platform}, ${uniqueAuthId}, 'user_set', 0, now(), now())
+        VALUES (${email}, ${passwordHash}, ${kind.activated}, ${kind.type}, ${refs.roleId}, ${refs.languageId}, 0, ${client.platform}, ${uniqueAuthId}, ${kind.passwordSource}, 0, now(), now())
         RETURNING id`;
     } catch (e) {
       // The unique email index: another request created it a moment ago.
@@ -245,12 +311,37 @@ export class SignupService {
     return accountId;
   }
 
-  /** Signing up again before verifying: the new details and password replace the pending ones. */
-  private async updatePending(tx: Prisma.TransactionClient, account: AccountRow, passwordHash: string, input: CompleteInput, refs: Awaited<ReturnType<SignupService['checkReferences']>>, client: ClientInfo) {
-    await tx.$executeRaw`
-      UPDATE accounts SET password_digest = ${passwordHash}, role_id = ${refs.roleId}, app_language_id = ${refs.languageId},
-        platform = COALESCE(${client.platform}, platform), password_source = 'user_set', updated_at = now()
-      WHERE id = ${account.id}`;
+  /**
+   * Signing up again before verifying: the new details and password replace the pending ones.
+   * `google`: the pending sign-up is finished with Google instead (verified, Rails' SocialAccount); its password,
+   * chosen by whoever started that sign-up, is replaced so it can't be used. `profile`: a verified account
+   * without a profile (Rails created Google accounts before their profile): only the profile and settings change.
+   */
+  private async updatePending(
+    tx: Prisma.TransactionClient,
+    account: AccountRow,
+    passwordHash: string | null,
+    input: CompleteInput,
+    refs: Awaited<ReturnType<SignupService['checkReferences']>>,
+    client: ClientInfo,
+    mode: 'email' | 'google' | 'profile' = 'email',
+  ) {
+    if (mode === 'profile') {
+      await tx.$executeRaw`
+        UPDATE accounts SET role_id = ${refs.roleId}, app_language_id = ${refs.languageId}, platform = COALESCE(${client.platform}, platform), updated_at = now()
+        WHERE id = ${account.id}`;
+    } else if (mode === 'google') {
+      await tx.$executeRaw`
+        UPDATE accounts SET password_digest = ${passwordHash}, role_id = ${refs.roleId}, app_language_id = ${refs.languageId},
+          platform = COALESCE(${client.platform}, platform), password_source = ${GOOGLE_ACCOUNT.passwordSource},
+          activated = ${GOOGLE_ACCOUNT.activated}, type = ${GOOGLE_ACCOUNT.type}, updated_at = now()
+        WHERE id = ${account.id}`;
+    } else {
+      await tx.$executeRaw`
+        UPDATE accounts SET password_digest = ${passwordHash}, role_id = ${refs.roleId}, app_language_id = ${refs.languageId},
+          platform = COALESCE(${client.platform}, platform), password_source = 'user_set', updated_at = now()
+        WHERE id = ${account.id}`;
+    }
     const p = this.profileValues(input, refs);
     const [profile] = await tx.$queryRaw<{ id: bigint; unitid: string | null }[]>`SELECT id, unitid FROM bx_block_profile_profiles WHERE account_id = ${account.id} ORDER BY id LIMIT 1`;
     let profileId: bigint;
@@ -280,9 +371,11 @@ export class SignupService {
       SELECT ${account.id}, (SELECT COALESCE(MAX(ranking), 0) + 1 FROM bx_block_educational_gamification_main_leaderboards), now(), now()
       WHERE NOT EXISTS (SELECT 1 FROM bx_block_educational_gamification_main_leaderboards WHERE account_id = ${account.id})`;
     if (!profile?.unitid) await this.defaultUnit.apply(tx, profileId, Number(refs.country.id), Number(refs.grade.id));
-    // The pending account's earlier links and sessions end (its password changed).
-    await this.tokens.revokeOpen(tx, account.id, 'email_verification', 'resignup');
-    await this.tokens.revokeAllSessions(tx, account.id, 'resignup');
+    if (mode !== 'profile') {
+      // The pending account's earlier links and sessions end (its password changed).
+      await this.tokens.revokeOpen(tx, account.id, 'email_verification', mode === 'google' ? 'google' : 'resignup');
+      await this.tokens.revokeAllSessions(tx, account.id, mode === 'google' ? 'google' : 'resignup');
+    }
     return account.id;
   }
 }

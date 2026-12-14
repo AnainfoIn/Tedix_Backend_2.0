@@ -15,6 +15,7 @@ every field, rule, answer and error code; this page is the overview.
 | `MAIL_FOOTER_ADDRESS`, `MAIL_TIKTOK_URL`, `MAIL_X_URL`, `MAIL_INSTAGRAM_URL` | email footer; a social icon is shown only when its link is set |
 | `MAIL_REDIRECT_ALL_TO` | local only: every email goes to this inbox (ignored when `NODE_ENV=production`) |
 | `TRUST_PROXY` | behind nginx: `1`, so rate limits see the real client IP |
+| `GOOGLE_CLIENT_ID` | Google sign-in: the OAuth **Web** client ID of the web app (`…apps.googleusercontent.com`; not a secret, no client secret needed). Without it the Google endpoints answer 503. In Google Cloud Console, the client's "Authorized JavaScript origins" must list the web app address |
 | DB change 007 | `content_versions`, `lesson_session_items` ([DB_CHANGES.md](DB_CHANGES.md)); without it the Lesson answers 503 `NEEDS_DB_CHANGE` |
 | DB change 006 | `app_auth_tokens` ([DB_CHANGES.md](DB_CHANGES.md)); without it the auth endpoints answer 503 `NEEDS_DB_CHANGE`. The API's database user needs `REFERENCES` on `accounts` to apply it (see the 006 steps) |
 
@@ -101,6 +102,26 @@ Send `Authorization: Bearer <accessToken>`. On 401 `ACCESS_TOKEN_INVALID`: `POST
 → new access AND refresh token (store both). Remember Me: keep the refresh token in persistent storage (30 days
 after last use, 90 at most); otherwise session storage (24 hours). Never store the password.
 `POST /auth/logout` `{ refreshToken }`; `POST /auth/logout-all` (token) for every device; `GET /auth/me`.
+
+**Sign in with Google** (web: Google Identity Services, the "Sign in with Google" button or One Tap, for the Web client ID)
+1. `POST /auth/google` `{ idToken, rememberMe }` with the button's `credential`. The API checks the token itself (Google's signature,
+   issuer, our client ID, expiry, verified email); nothing else in it is trusted.
+2. `status: signed_in` → `session` (the same as login) → home.
+3. `status: profile_required` → the sign-up profile screen, prefilled from `prefill` (the email is Google's and not editable) →
+   `POST /signup/google/complete` `{ signupToken, userName, countryId, gradeId, …the same fields as /signup/complete, rememberMe }`
+   → signed in (201). No verification email: Google verified the address. Nothing is created until this call.
+
+How the account is chosen: by the linked Google account (Rails' `social_identities`, provider `google`), then by the email:
+- a verified account: linked and signed in, but only for Gmail and Google Workspace addresses (where Google owns the address).
+  Other addresses answer 409 `GOOGLE_LINK_NEEDS_PASSWORD`: sign in with the password, then `POST /auth/google/link` `{ idToken }`;
+- a sign-up still waiting for email verification: `profile_required` with its details as `prefill`. On complete it becomes
+  verified, its old verification link stops working and its password (chosen by whoever started that sign-up) is replaced:
+  the user signs in with Google, or sets a password with "Forgot password". No data is cleared;
+- a verified account without a profile (Rails created Google accounts before their profile): `profile_required`, then the profile is added;
+- no account: `profile_required`; complete creates a verified account (Rails' `SocialAccount`, `password_source` `social_auto`).
+
+A Google account (`social_auto`) can't sign in with a password (403 `PASSWORD_LOGIN_NOT_AVAILABLE`) until "Forgot password" sets one.
+Suspended accounts: 403 `ACCOUNT_DISABLED`, as with login.
 
 **Sign-in times in `user`** (login, verify-email, refresh and `GET /auth/me`, UTC ISO times):
 `loginCount` (every sign-in, verify-email included), `activeSessionLoginAt` (when the current session
@@ -559,6 +580,7 @@ by this.
 | access (JWT) | 15 minutes | ends at once on logout, password change or suspension |
 | refresh | 24 hours, or 30 days after last use with Remember Me (90 days at most) | new one on every refresh; reusing a replaced one after 30 s ends the session; within 30 s: 409 `REFRESH_TOKEN_ROTATED` (use the newest) |
 | sign-up | 30 minutes | encrypted; holds the email and the password hash between the two screens |
+| Google sign-up (`sg_`) | 30 minutes | encrypted; holds the Google-verified email and Google user id until the profile screen is sent; never accepted where an email sign-up token is expected, or the other way round |
 | email verification | 24 hours | single use, only the newest link works |
 | password reset | 30 minutes | single use, only the newest link works; resetting ends every session |
 
@@ -568,7 +590,7 @@ Only hashes of refresh, verification and reset tokens are stored.
 
 Sign-in: 10 per 15 minutes for an email from one IP, 50 per IP. Sign-up: 20 per hour per IP (each screen).
 Verification / reset emails: 1 per minute and 5 per hour per address (each kind), 20 per hour per IP.
-Link checks: 30 per 15 minutes per IP. Counters are in memory (one server).
+Link checks: 30 per 15 minutes per IP. Google sign-in: 30 per 15 minutes per IP. Counters are in memory (one server).
 
 ## Changes for the app (frontend)
 
@@ -578,6 +600,7 @@ Link checks: 30 per 15 minutes per IP. Counters are in memory (one server).
 - `CreateNewPassword?token=`: only `token` now (no `otp_code`); verify on load, then reset.
 - Remember Me: store the refresh token, never the password (remove the `email` / `password` cookies).
 - Teacher: shown from `/roles` with `signupEnabled: false`; `roleId` can be left out (Student).
+- Google sign-in (see "Sign in with Google"): send the button's `credential` to `POST /auth/google` (was `account_block/accounts` with type `social_account`); show the profile screen on `profile_required` and send it to `POST /signup/google/complete`; handle `GOOGLE_LINK_NEEDS_PASSWORD`. The account is no longer created before the profile, and the Google client ID must not be hard-coded differently from the server's `GOOGLE_CLIENT_ID`.
 - Send `notificationsAllowed` (Allow / Block) and `appLanguageId` (the language selector).
 - `cityId` is optional; `countryId` and `gradeId` come from the lists (no fixed 138).
 - Time: send no seconds; Lesson: call `shown` when an exercise appears (theory and videos are not timed); call `pause` on background / leaving the screen, and the start call only when the student opens the flow again (never on foreground). Handle `409 SESSION_PAUSED` (call start, then retry the same `requestId`) and, in Training Arena, `result: time_up` and `session.remainingSeconds` for the countdown.

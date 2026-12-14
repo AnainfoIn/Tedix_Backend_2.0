@@ -6,7 +6,15 @@ import { Client, ClientInfo } from '../common/client-info';
 import { PASSWORD_RULES } from '../common/fields';
 import { emailSentSchema, sessionSchema } from '../common/schemas';
 import { ApiData, ApiErrors, ApiJsonBody, ZodPipe } from '../common/validation';
-import { completeSignupResponse, completeSignupSchema, resendVerificationSchema, startSignupResponse, startSignupSchema, verifyEmailSchema } from './signup.schemas';
+import {
+  completeGoogleSignupSchema,
+  completeSignupResponse,
+  completeSignupSchema,
+  resendVerificationSchema,
+  startSignupResponse,
+  startSignupSchema,
+  verifyEmailSchema,
+} from './signup.schemas';
 import { SignupService } from './signup.service';
 
 const NOT_CONFIGURED: [number, 'SERVICE_NOT_CONFIGURED', string] = [503, 'SERVICE_NOT_CONFIGURED', 'APP_JWT_SECRET or APP_WEB_URL is not set on the server'];
@@ -61,6 +69,34 @@ export class SignupController {
   )
   async complete(@Body(new ZodPipe(completeSignupSchema)) body: z.output<typeof completeSignupSchema>, @Client() client: ClientInfo) {
     return { data: await this.signup.complete(body, client) };
+  }
+
+  @Post('google/complete')
+  @HttpCode(201)
+  @ApiOperation({
+    summary: 'Google sign-up: save the profile and sign in',
+    description:
+      'After POST /auth/google answered `profile_required`: the same fields as POST /signup/complete, with that `signupToken`. ' +
+      'Creates the account verified (no verification email), or finishes a sign-up that was waiting for email verification ' +
+      '(its password is replaced: the user signs in with Google, or sets a password with "Forgot password"), or adds the profile ' +
+      'to an account that has none. Links the Google account and answers the same session as login.',
+  })
+  @ApiJsonBody(completeGoogleSignupSchema)
+  @ApiData(201, 'Account ready and signed in', sessionSchema)
+  @ApiErrors(
+    [
+      [400, 'SIGNUP_TOKEN_INVALID', 'The sign-up token is invalid or older than 30 minutes: sign in with Google again'],
+      [409, 'EMAIL_ALREADY_REGISTERED', 'The account was set up meanwhile: sign in'],
+      [409, 'USER_NAME_TAKEN', 'The user name is taken; the message suggests a free one'],
+      [422, 'ROLE_NOT_AVAILABLE', 'A role that is not open for sign-up (Teacher)'],
+      [403, 'ACCOUNT_DISABLED', 'The account is suspended'],
+      NOT_CONFIGURED,
+      NO_DB_CHANGE,
+    ],
+    { rateLimit: true },
+  )
+  async completeGoogle(@Body(new ZodPipe(completeGoogleSignupSchema)) body: z.output<typeof completeGoogleSignupSchema>, @Client() client: ClientInfo) {
+    return { data: await this.signup.completeGoogle(body, client) };
   }
 
   @Post('verify-email')

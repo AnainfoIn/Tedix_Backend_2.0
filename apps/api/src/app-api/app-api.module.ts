@@ -6,6 +6,8 @@ import { LoginEffectsService } from './accounts/login-effects.service';
 import { SessionService } from './accounts/session.service';
 import { AuthController } from './auth/auth.controller';
 import { AuthService } from './auth/auth.service';
+import { GoogleAuthService } from './auth/google-auth.service';
+import { GoogleIdTokenService, GoogleKeysService } from './auth/google-id-token.service';
 import { PasswordResetService } from './auth/password-reset.service';
 import { AppAuthGuard } from './common/app-auth.guard';
 import { RateLimiterService } from './common/rate-limiter.service';
@@ -52,6 +54,9 @@ import { SponsorsService } from './sponsors/sponsors.service';
     LoginEffectsService,
     SessionService,
     AuthService,
+    GoogleAuthService,
+    GoogleIdTokenService,
+    GoogleKeysService,
     PasswordResetService,
     MasterDataService,
     SignupService,

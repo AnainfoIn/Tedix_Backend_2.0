@@ -7,8 +7,20 @@ import { Client, ClientInfo } from '../common/client-info';
 import { PASSWORD_RULES } from '../common/fields';
 import { emailSentSchema, messageSchema, sessionSchema, userSummarySchema } from '../common/schemas';
 import { ApiData, ApiErrors, ApiJsonBody, ZodPipe } from '../common/validation';
-import { forgotPasswordSchema, loginSchema, refreshSchema, resetPasswordSchema, resetTokenInfoSchema, resetTokenSchema } from './auth.schemas';
+import {
+  forgotPasswordSchema,
+  googleLinkResponse,
+  googleLinkSchema,
+  googleSignInResponse,
+  googleSignInSchema,
+  loginSchema,
+  refreshSchema,
+  resetPasswordSchema,
+  resetTokenInfoSchema,
+  resetTokenSchema,
+} from './auth.schemas';
 import { AuthService } from './auth.service';
+import { GoogleAuthService } from './google-auth.service';
 import { PasswordResetService } from './password-reset.service';
 
 const NOT_READY: Array<[number, 'SERVICE_NOT_CONFIGURED' | 'NEEDS_DB_CHANGE', string]> = [
@@ -29,6 +41,7 @@ export class AuthController {
   constructor(
     private readonly auth: AuthService,
     private readonly reset: PasswordResetService,
+    private readonly googleAuth: GoogleAuthService,
   ) {}
 
   @Post('login')
@@ -53,6 +66,59 @@ export class AuthController {
   )
   async login(@Body(new ZodPipe(loginSchema)) body: z.output<typeof loginSchema>, @Client() client: ClientInfo) {
     return { data: await this.auth.login(body, client) };
+  }
+
+  @Post('google')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Sign in (or sign up) with Google',
+    description:
+      'Send the Google ID token (`credential`) of the "Sign in with Google" button for the Web client ID. ' +
+      '`status: signed_in`: the same session as login. `status: profile_required`: a new user, a sign-up still waiting for ' +
+      'email verification, or an account without a profile: show the sign-up profile screen (prefilled from `prefill`) and send it ' +
+      'to POST /signup/google/complete with `signupToken`. Nothing is created until then. An existing account is found by its ' +
+      'linked Google account, then by the Google-verified email (linked only for Gmail and Google Workspace addresses). ' +
+      'Limit: 30 per 15 minutes per IP.',
+  })
+  @ApiJsonBody(googleSignInSchema)
+  @ApiData(200, 'Signed in, or the profile screen is next', googleSignInResponse)
+  @ApiErrors(
+    [
+      [401, 'GOOGLE_TOKEN_INVALID', 'Invalid, expired or for another client ID: sign in with Google again'],
+      [403, 'GOOGLE_EMAIL_NOT_VERIFIED', 'The Google account has no verified email'],
+      [403, 'ACCOUNT_DISABLED', 'The account is suspended or disabled'],
+      [409, 'GOOGLE_LINK_NEEDS_PASSWORD', 'An account with this (non-Gmail) email exists: sign in with the password, then POST /auth/google/link'],
+      [503, 'GOOGLE_UNAVAILABLE', 'Google could not be reached to check the token: try again'],
+      [503, 'SERVICE_NOT_CONFIGURED', 'GOOGLE_CLIENT_ID or APP_JWT_SECRET is not set on the server'],
+      NOT_READY[1],
+    ],
+    { rateLimit: true },
+  )
+  async google(@Body(new ZodPipe(googleSignInSchema)) body: z.output<typeof googleSignInSchema>, @Client() client: ClientInfo) {
+    return { data: await this.googleAuth.signIn(body, client) };
+  }
+
+  @Post('google/link')
+  @HttpCode(200)
+  @AppAuth()
+  @ApiOperation({
+    summary: 'Link a Google account to the signed-in user',
+    description: 'Send the Google ID token. Afterwards "Sign in with Google" signs in to this account. Linking the same Google account again is fine.',
+  })
+  @ApiJsonBody(googleLinkSchema)
+  @ApiData(200, 'Linked', googleLinkResponse)
+  @ApiErrors(
+    [
+      [401, 'GOOGLE_TOKEN_INVALID', 'Invalid, expired or for another client ID'],
+      [403, 'GOOGLE_EMAIL_NOT_VERIFIED', 'The Google account has no verified email'],
+      [409, 'GOOGLE_ACCOUNT_IN_USE', 'This Google account is linked to another Tedix account'],
+      [503, 'GOOGLE_UNAVAILABLE', 'Google could not be reached: try again'],
+      [503, 'SERVICE_NOT_CONFIGURED', 'GOOGLE_CLIENT_ID is not set on the server'],
+    ],
+    { rateLimit: true },
+  )
+  async linkGoogle(@CurrentPrincipal() principal: AppPrincipal, @Body(new ZodPipe(googleLinkSchema)) body: z.output<typeof googleLinkSchema>) {
+    return { data: await this.googleAuth.link(principal, body) };
   }
 
   @Post('refresh')

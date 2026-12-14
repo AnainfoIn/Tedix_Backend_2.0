@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AppError } from '../common/app-error';
 
 type Db = Prisma.TransactionClient | PrismaService;
 
@@ -48,6 +49,72 @@ export class AccountsRepository {
       ? await db.$queryRaw<AccountRow[]>`SELECT ${ACCOUNT_COLUMNS} FROM accounts WHERE id = ${id} FOR UPDATE`
       : await db.$queryRaw<AccountRow[]>`SELECT ${ACCOUNT_COLUMNS} FROM accounts WHERE id = ${id}`;
     return rows[0] ?? null;
+  }
+
+  // ------------------------------------------------------------------ Google (Rails table social_identities)
+
+  private socialTableChecked = false;
+
+  /** 503 when the Rails table social_identities is missing (it exists wherever Rails has run its migrations). */
+  async ensureSocialIdentities(db: Db): Promise<void> {
+    if (this.socialTableChecked) return;
+    const [row] = await db.$queryRaw<{ ok: boolean }[]>`SELECT to_regclass('public.social_identities') IS NOT NULL AS ok`;
+    if (!row?.ok) throw new AppError(503, 'SERVICE_NOT_CONFIGURED', 'Google sign-in needs the Rails table social_identities.');
+    this.socialTableChecked = true;
+  }
+
+  /** The account linked to this Google user id (`sub`), as Rails links it: provider 'google'. */
+  async findByGoogleId(db: Db, googleId: string, lock = false): Promise<AccountRow | null> {
+    const [link] = await db.$queryRaw<{ account_id: bigint }[]>`
+      SELECT account_id FROM social_identities WHERE provider = 'google' AND unique_auth_id = ${googleId} ORDER BY id LIMIT 1`;
+    return link ? this.findById(db, link.account_id, lock) : null;
+  }
+
+  /** Links a Google user id to an account (once; the caller holds the Google id lock and checked it is free). */
+  async linkGoogle(db: Db, accountId: bigint, googleId: string): Promise<void> {
+    await db.$executeRaw`
+      INSERT INTO social_identities (account_id, provider, unique_auth_id, created_at, updated_at)
+      SELECT ${accountId}, 'google', ${googleId}, now(), now()
+      WHERE NOT EXISTS (SELECT 1 FROM social_identities WHERE provider = 'google' AND unique_auth_id = ${googleId})`;
+  }
+
+  /**
+   * The profile the sign-up screen needs (Rails' rule: a user name and a country), and what it already
+   * holds, to prefill that screen. Null when the account has no profile row.
+   */
+  async profileForSignup(db: Db, accountId: bigint) {
+    const [p] = await db.$queryRaw<
+      Array<{
+        user_name: string | null; first_name: string | null; last_name: string | null; country_id: bigint | null; category_id: bigint | null;
+        city_id: bigint | null; school_id: bigint | null; phone: string | null; parent_phone: string | null; parent_email: string | null;
+        teacher_email: string | null; daily_notification: boolean | null; role_id: bigint | null; app_language_id: bigint | null;
+      }>
+    >`
+      SELECT p.user_name, p.first_name, p.last_name, p.country_id, p.category_id, p.city_id, p.school_id, p.phone, p.parent_phone,
+             p.parent_email, p.teacher_email, p.daily_notification, a.role_id, a.app_language_id
+      FROM accounts a LEFT JOIN bx_block_profile_profiles p ON p.account_id = a.id
+      WHERE a.id = ${accountId} ORDER BY p.id LIMIT 1`;
+    if (!p) return null;
+    const id = (v: bigint | null) => (v == null ? null : Number(v));
+    return {
+      complete: !!p.user_name?.trim() && p.country_id != null,
+      values: {
+        userName: p.user_name?.trim() || null,
+        firstName: p.first_name?.trim() || null,
+        lastName: p.last_name?.trim() || null,
+        roleId: id(p.role_id),
+        countryId: id(p.country_id),
+        gradeId: id(p.category_id),
+        cityId: id(p.city_id),
+        schoolId: id(p.school_id),
+        studentPhone: p.phone?.trim() || null,
+        parentPhone: p.parent_phone?.trim() || null,
+        parentEmail: p.parent_email?.trim() || null,
+        teacherEmail: p.teacher_email?.trim() || null,
+        appLanguageId: id(p.app_language_id),
+        notificationsAllowed: p.daily_notification ?? false,
+      },
+    };
   }
 
   /** Suspended, deleted or blacklisted accounts can't sign in (Rails never checked this). */

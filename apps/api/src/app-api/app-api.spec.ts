@@ -91,6 +91,15 @@ describe('app API building blocks', () => {
     expect(() => env({ APP_EXPOSE_VERIFICATION_TOKEN: 'yes' })).toThrow('true or false');
   });
 
+  it('reads GOOGLE_CLIENT_ID (the Web client ID) and refuses anything else at startup', () => {
+    expect(env().app.googleClientId).toBeNull();
+    expect(env({ GOOGLE_CLIENT_ID: ' 123456789012-tedixtestwebclient.apps.googleusercontent.com ' }).app.googleClientId).toBe(
+      '123456789012-tedixtestwebclient.apps.googleusercontent.com',
+    );
+    expect(() => env({ GOOGLE_CLIENT_ID: 'GOCSPX-a-client-secret' })).toThrow(/GOOGLE_CLIENT_ID must be a Google OAuth client ID/);
+    expect(() => env({ GOOGLE_CLIENT_ID: 'https://accounts.google.com' })).toThrow(/GOOGLE_CLIENT_ID/);
+  });
+
   it('issues access tokens only it accepts', () => {
     const access = new AccessTokenService(env(APP_SECRET));
     const { token } = access.issue(7n, '11111111-1111-1111-1111-111111111111', 'pv1');

@@ -24,6 +24,11 @@ export interface AppEnv {
     /** Pages of the web app that email links open (?token=... is added). */
     verifyEmailPath: string;
     resetPasswordPath: string;
+    /**
+     * Google sign-in: the OAuth Web client ID (GOOGLE_CLIENT_ID), the only audience accepted in Google
+     * ID tokens. Not a secret. Without it the Google endpoints answer 503.
+     */
+    googleClientId: string | null;
   };
   mail: {
     /** smtp: send; log: write emails to the server log (development); memory: kept for tests. */
@@ -76,6 +81,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
       defaultLanguageName: (source.APP_DEFAULT_LANGUAGE ?? 'Romanian').trim(),
       verifyEmailPath: appPath(source.APP_VERIFY_EMAIL_PATH, '/EmailLogin'),
       resetPasswordPath: appPath(source.APP_RESET_PASSWORD_PATH, '/CreateNewPassword'),
+      googleClientId: googleClientId(source),
     },
     mail: {
       transport: mailTransport(source),
@@ -104,6 +110,16 @@ function appSecret(source: NodeJS.ProcessEnv): string | null {
   if (secret.length < 32) throw new Error('APP_JWT_SECRET must be at least 32 characters');
   if (secret === source.ADMIN_JWT_SECRET) throw new Error('APP_JWT_SECRET must differ from ADMIN_JWT_SECRET');
   return secret;
+}
+
+/** The Google OAuth Web client ID, like 123-abc.apps.googleusercontent.com (one ID: the web app). */
+function googleClientId(source: NodeJS.ProcessEnv): string | null {
+  const value = source.GOOGLE_CLIENT_ID?.trim();
+  if (!value) return null;
+  if (!/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(value)) {
+    throw new Error(`GOOGLE_CLIENT_ID must be a Google OAuth client ID, like 123-abc.apps.googleusercontent.com (got "${value}")`);
+  }
+  return value;
 }
 
 function appWebUrl(source: NodeJS.ProcessEnv): string {

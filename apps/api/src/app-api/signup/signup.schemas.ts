@@ -17,29 +17,47 @@ export const startSignupResponse = z.object({
   suggestedUserName: z.string().meta({ description: 'A free user name from the email, to prefill the second screen', example: 'maria.popescu' }),
 });
 
+/** The profile of sign-up screen 2 (email and Google sign-up alike). */
+const profileFields = {
+  roleId: optional(idField('role')).meta({ description: 'Optional: Student is used when missing. Only roles with signupEnabled are accepted.' }),
+  userName: userNameField,
+  countryId: idField('country'),
+  gradeId: idField('grade').meta({ description: 'From GET /api/v1/countries/{countryId}/grades' }),
+  cityId: optional(idField('city')),
+  schoolId: optional(idField('school')).meta({ description: 'Needs cityId; the school must be in that city' }),
+  firstName: optional(personNameField('First name')),
+  lastName: optional(personNameField('Last name')),
+  studentPhone: optional(phoneField('Student phone')),
+  parentPhone: optional(phoneField('Parent phone')),
+  parentEmail: optional(emailField('parent email')),
+  teacherEmail: optional(emailField('teacher email')),
+  appLanguageId: optional(idField('language')).meta({ description: 'The language chosen in the app; the default language (Romanian) when missing' }),
+  notificationsAllowed: z.boolean({ error: 'notificationsAllowed must be true or false' }).default(false).meta({
+    description: 'The Allow / Block choice on the sign-up screen, stored for later (notifications are not sent yet)',
+  }),
+};
+const schoolNeedsCity = (d: { schoolId?: number; cityId?: number }, ctx: z.RefinementCtx) => {
+  if (d.schoolId && !d.cityId) ctx.addIssue({ code: 'custom', path: ['cityId'], message: 'Choose the city of the school' });
+};
+
 export const completeSignupSchema = z
   .object({
     signupToken: z.string({ error: 'The sign-up session is missing: start again' }).min(1, 'The sign-up session is missing: start again'),
-    roleId: optional(idField('role')).meta({ description: 'Optional: Student is used when missing. Only roles with signupEnabled are accepted.' }),
-    userName: userNameField,
-    countryId: idField('country'),
-    gradeId: idField('grade').meta({ description: 'From GET /api/v1/countries/{countryId}/grades' }),
-    cityId: optional(idField('city')),
-    schoolId: optional(idField('school')).meta({ description: 'Needs cityId; the school must be in that city' }),
-    firstName: optional(personNameField('First name')),
-    lastName: optional(personNameField('Last name')),
-    studentPhone: optional(phoneField('Student phone')),
-    parentPhone: optional(phoneField('Parent phone')),
-    parentEmail: optional(emailField('parent email')),
-    teacherEmail: optional(emailField('teacher email')),
-    appLanguageId: optional(idField('language')).meta({ description: 'The language chosen in the app; the default language (Romanian) when missing' }),
-    notificationsAllowed: z.boolean({ error: 'notificationsAllowed must be true or false' }).default(false).meta({
-      description: 'The Allow / Block choice on the sign-up screen, stored for later (notifications are not sent yet)',
-    }),
+    ...profileFields,
   })
-  .superRefine((d, ctx) => {
-    if (d.schoolId && !d.cityId) ctx.addIssue({ code: 'custom', path: ['cityId'], message: 'Choose the city of the school' });
-  });
+  .superRefine(schoolNeedsCity);
+
+/** Google sign-up: the same profile screen, with the `signupToken` of POST /auth/google. Signs the user in. */
+export const completeGoogleSignupSchema = z
+  .object({
+    signupToken: z
+      .string({ error: 'The sign-up session is missing: sign in with Google again' })
+      .min(1, 'The sign-up session is missing: sign in with Google again')
+      .meta({ description: 'The `signupToken` of POST /api/v1/auth/google (status profile_required). Valid 30 minutes.' }),
+    ...profileFields,
+    rememberMe: z.boolean({ error: 'rememberMe must be true or false' }).default(false).meta({ description: 'Keep the user signed in for 30 days' }),
+  })
+  .superRefine(schoolNeedsCity);
 
 export const completeSignupResponse = z.object({
   email: z.string(),
