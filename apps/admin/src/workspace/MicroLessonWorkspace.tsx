@@ -7,7 +7,7 @@ import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 're
 import {
   DeleteWithConfirmButton, EditButton, RecordContextProvider, Show, TopToolbar, useCanAccess, useGetOne, useNotify, useRecordContext, useSidebarState,
 } from 'react-admin';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ApiError, apiFetch } from '../api';
 import { AddExerciseDialog } from './AddExerciseDialog';
 import { ExportToWeeklyDialog } from './ExportToWeeklyDialog';
@@ -18,27 +18,13 @@ import { DVar, flagsOf, TYPES, typeOf } from './exerciseModel';
 import { FilesPane } from './FilesPane';
 import { TextPane } from './TextPane';
 import { TranslateDialog } from './TranslateDialog';
+import { Code, MICRO_LESSON, shortCode, ToneChip } from './workspaceUi';
 import {
-  Language, loadWorkspace, statusOf, summarize, Tone, TONES, Workspace,
+  Language, loadWorkspace, prefetchWorkspace, statusOf, summarize, Tone, TONES, Workspace,
 } from './types';
 
 type Rec = Record<string, any>;
-export const MICRO_LESSON = 'BxBlockProfile::MicroLesson';
-
-export function ToneChip({ tone, label, sx }: { tone: Tone; label: ReactNode; sx?: object }) {
-  const c = TONES[tone];
-  return <Chip size="small" label={label} sx={{ bgcolor: c.bg, color: c.fg, fontWeight: 500, height: 22, ...sx }} />;
-}
-
-export function Code({ children }: { children: ReactNode }) {
-  return (
-    <Box component="span" sx={{ font: "500 11px 'Roboto Mono', ui-monospace, monospace", bgcolor: '#eceff1', color: '#263238', borderRadius: '3px', px: '5px', py: '1px' }}>
-      {children}
-    </Box>
-  );
-}
-
-export const shortCode = (l: Language) => (l.code ?? '').slice(0, 2).toUpperCase();
+export { Code, MICRO_LESSON, shortCode, ToneChip };
 
 const PATH: Array<[string, string]> = [
   ['countryId', 'country'], ['categoryId', 'grade'], ['subCategoryId', 'subject'], ['courseId', 'master'],
@@ -58,6 +44,9 @@ const curriculumAt = (record: Rec, upTo?: string) => {
 
 /** Micro lesson page: one language bar for the whole lesson, its content, files and exercises. */
 export function MicroLessonShow() {
+  const { id } = useParams();
+  // During render, so it is asked before the workspace's own load (child effects run before the parent's).
+  useMemo(() => id && prefetchWorkspace(id), [id]);
   // The micro lesson uses the full width: the side menu is hidden here (the menu button still opens it).
   const [sidebarOpen, setSidebarOpen] = useSidebarState();
   const wasOpen = useRef(sidebarOpen);
@@ -94,6 +83,9 @@ export type Selection = { kind: 'text' } | { kind: 'files' } | { kind: 'exercise
  * language bar, then Content / Exercises / Files as tabs (Exercises first).
  */
 export function MicroLessonPanel({ id, onEditDetails, onChanged }: { id: number; onEditDetails?: () => void; onChanged?: () => void }) {
+  // The exercises start loading now, alongside the micro lesson record (not after it).
+  // During render, so it is asked before the workspace's own load (child effects run before the parent's).
+  useMemo(() => prefetchWorkspace(id), [id]);
   const { data, error, isPending } = useGetOne('micro_lessons', { id });
   if (error) return <Alert severity="error">{(error as Error).message}</Alert>;
   if (isPending || !data) return <Box sx={{ p: 4, textAlign: 'center' }}><CircularProgress /></Box>;
@@ -406,6 +398,11 @@ function ExerciseList(props: {
   const byId = new Map(ws.exercises.map((e) => [e.id, e]));
   const exercises = order.map((id) => byId.get(id)).filter((e): e is NonNullable<typeof e> => !!e);
   const typeOfExercise = (e: (typeof exercises)[number]) => (e.questions[0] ? typeOf(e.questions[0].questionType) : null);
+  // The Template tags check every question's generation: worked out once per load, not on every render.
+  const modeTagsById = useMemo(
+    () => new Map(ws.exercises.map((e) => [e.id, e.questions.map(modeTagOf).filter((t): t is NonNullable<typeof t> => !!t)])),
+    [ws.exercises],
+  );
   const shown = filter === 'all' ? exercises : exercises.filter((e) => typeOfExercise(e)?.n === filter);
   const toReview = exercises.filter((e) => e.needsReview).length;
   const challengeIds = exercises.filter((e) => flagsOf(e).isChallenge).map((e) => e.id);
@@ -486,7 +483,7 @@ function ExerciseList(props: {
             const tr = !isOriginal && language ? ws.translations.find((t) => t.itemType === 'exercise' && t.itemId === e.id && t.field === 'name' && t.languageId === language.id) : null;
             const q = e.questions[0];
             const ty = typeOfExercise(e);
-            const modeTags = e.questions.map(modeTagOf).filter((t): t is NonNullable<typeof t> => !!t);
+            const modeTags = modeTagsById.get(e.id) ?? [];
             return (
               <Box key={e.id} draggable={canDrag} onDragStart={() => setDragId(e.id)} onDragEnd={() => setDragId(null)}
                 onDragOver={(ev) => { if (canDrag && dragId != null) ev.preventDefault(); }} onDrop={() => void drop(e.id)}

@@ -4,7 +4,7 @@ import { imageSize } from './image-size';
 import { lifecycleHooks } from './lifecycle';
 import { validateWeeklyExercises } from '../../weekly-challenges/weekly-challenge-exercises.rules';
 import { afterWeeklySave, refuseDeletePublished, validateWeeklyLock } from '../../weekly-challenges/weekly-challenge-lifecycle';
-import { afterCampaignSave, closeEarly, validateCampaignPlan } from '../../campaigns/campaign-lifecycle';
+import { afterCampaignSave, closeEarly, validateCampaignPlan, validateCampaignSponsors } from '../../campaigns/campaign-lifecycle';
 
 const PROMO_COLUMNS = [
   'logo_on_general_page', 'logo_on_dedicated_space', 'selected_main_pages', 'all_pages_support_promo', 'notifications_enabled',
@@ -68,6 +68,7 @@ registerHooks('campaigns', {
         if (!rows.some((r) => Number(r.reward_type) === type)) add('base', `At least one reward must be added for ${label}.`);
       }
     }
+    await validateCampaignSponsors(ctx, args);
     // The 20 questions of the selected lessons (frozen when valid), then closing early = ends now (campaigns/campaign-lifecycle).
     let failed = false;
     await validateCampaignPlan(ctx, { ...args, add: (field, message) => ((failed = true), add(field, message)) });

@@ -305,7 +305,8 @@ export function modeTagOf(q: Question): null | { label: string; problem: boolean
   };
   const vars = (q.variables ?? []).map((v) => ({ name: v.name, min: v.min, max: v.max, formula: v.formula }));
   const mode = modeOf(q.questionbankType);
-  const c = checkExercise(texts, mode, mode === 'template' ? vars : vars.map((v) => ({ name: v.name })));
+  // Quick: the tag only needs to know whether the Template can make a question (the editor shows the full check).
+  const c = checkExercise(texts, mode, mode === 'template' ? vars : vars.map((v) => ({ name: v.name })), { quick: true });
   if (mode === 'template') return c.problems.length ? { label: 'Template needs fixing', problem: true, title: c.problems.join('\n') } : { label: 'Template', problem: false };
   return c.problems.length ? { label: 'Needs fixed values', problem: true, title: c.problems.join('\n') } : null;
 }

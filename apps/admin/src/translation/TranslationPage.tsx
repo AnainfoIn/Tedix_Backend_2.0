@@ -4,6 +4,7 @@ import { Title, useCanAccess, useNotify } from 'react-admin';
 import { Link, useSearchParams } from 'react-router-dom';
 import { apiFetch } from '../api';
 import { Curriculum, loadCurriculum, Named, Path, PATH_KEYS, PathKey, pathFromServer, useCountry } from '../curriculum/api';
+import { useCountrySync } from '../curriculum/useCountrySync';
 import { C } from '../theme';
 import { Language, translateLesson } from '../workspace/types';
 
@@ -34,6 +35,7 @@ export function TranslationPage() {
     if (!p.country && globalCountry) p.country = globalCountry;
     return p;
   }, [params, globalCountry]);
+  useCountrySync(params, setParams, ['lang']);
   const langParam = Number(params.get('lang')) || null;
   const [data, setData] = useState<Curriculum | null>(null);
   const [cov, setCov] = useState<{ languages: Language[]; data: MicroCoverage[] } | null>(null);

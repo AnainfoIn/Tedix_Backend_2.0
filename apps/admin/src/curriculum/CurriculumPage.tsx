@@ -9,7 +9,8 @@ import { Fragment, ReactNode, useCallback, useEffect, useMemo, useRef, useState 
 import { Title, useCanAccess } from 'react-admin';
 import { Link, useSearchParams } from 'react-router-dom';
 import { C } from '../theme';
-import { Curriculum, loadCurriculum, Named, Path, PATH_KEYS, PathKey, pathFromServer, setCountry, useCountry } from './api';
+import { Curriculum, loadCurriculum, Named, Path, PATH_KEYS, PathKey, pathFromServer, useCountry } from './api';
+import { useCountrySync } from './useCountrySync';
 import { ItemDialog, LevelKey, MicroDialog, Parent } from './dialogs';
 import { EditPanel } from './EditPanel';
 
@@ -44,9 +45,7 @@ export function CurriculumPage() {
   const [dialog, setDialog] = useState<Dialog>(null);
   const [tick, setTick] = useState(0);
 
-  useEffect(() => {
-    if (path.country && path.country !== globalCountry) setCountry(path.country);
-  }, [path.country, globalCountry]);
+  useCountrySync(params, setParams);
 
   const settled = useRef<string>('');
   const lastTick = useRef(0);

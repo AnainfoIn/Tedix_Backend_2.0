@@ -432,6 +432,13 @@ Rules:
   past the different questions their ranges allow; a selection that cannot make 20 is refused in the admin). A Template's
   values are drawn per session, a different question for each of its slots. A campaign made in the old admin gets its 20 at
   the first student's start; if its lessons cannot make them, start answers `NO_QUESTIONS` and nothing is used.
+- **Admin: choosing the lessons.** Admin > Campaigns follows the weekly challenge chain, several choices at every level:
+  Countries > Grades > Subjects (required), then Masters > Mains > Units (optional, to narrow). With countries, grades and
+  subjects picked, the lessons are selected automatically: the lessons with Challenge exercises that ran in the last 3 months,
+  the 10 most recent (Rails `auto_lessons_by_subject`); when none ran then, the most recent ones. The admin can tick or untick
+  any eligible lesson (Customised / Reset to automatic); lessons without Challenge exercises cannot be picked. Saved as Rails
+  `lesson_selection_mode` `manual` when masters, mains and units are all picked, else `auto`. Only sponsors that are Active and
+  inside their contract today can be added to a campaign.
 - **One attempt, two clocks.** One session per student and campaign (two taps or two devices: still one). Both clocks on the
   server and never paused: **5 minutes** from the start (`timeout`, `time_limit`) and **the campaign's end** (`timeout`,
   `campaign_ended`); an admin closing it ends it too (`timeout`, `campaign_closed`, as Rails `FinalizeStaleSessionsWorker`).

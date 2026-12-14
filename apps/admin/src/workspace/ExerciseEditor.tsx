@@ -9,7 +9,7 @@ import {
   blankCount, bodyOf, DGroup, Draft, draftOf, DVar, FLAG_LABELS, Flags, flagsOf, group, opt, problemsOf, sameDraft, TYPES, typeOf, withFlag,
 } from './exerciseModel';
 import { ChipTone, ContentField, FormRow, LangCode, Segmented, Shown, StatusChip, X } from './exerciseUi';
-import { shortCode } from './MicroLessonWorkspace';
+import { shortCode } from './workspaceUi';
 import { modeCheckOf, previewOf, TemplatePanel } from './TemplatePanel';
 import {
   deleteExercise, indexTranslations, ItemType, Language, QUESTION_FIELDS, saveExercise, saveTranslation, Status, statusOf, summarize,

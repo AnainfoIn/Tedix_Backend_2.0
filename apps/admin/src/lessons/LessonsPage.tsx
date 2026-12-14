@@ -13,7 +13,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Title, useCanAccess, useDataProvider, useNotify } from 'react-admin';
 import { useSearchParams } from 'react-router-dom';
 import { C } from '../theme';
-import { Curriculum, loadCurriculum, Named, Path, PATH_KEYS, pathFromServer, setCountry, useCountry } from '../curriculum/api';
+import { Curriculum, loadCurriculum, Named, Path, PATH_KEYS, pathFromServer, useCountry } from '../curriculum/api';
+import { useCountrySync } from '../curriculum/useCountrySync';
 import { MicroDialog, Parent } from '../curriculum/dialogs';
 import { MicroLessonPanel } from '../workspace/MicroLessonWorkspace';
 import { ChooseLesson, fmtRange, pushRecent } from './ChooseLesson';
@@ -52,9 +53,7 @@ export function LessonsPage() {
   const [busy, setBusy] = useState(false);
   const [micro, setMicro] = useState<{ id?: number } | null>(null);
 
-  useEffect(() => {
-    if (path.country && path.country !== globalCountry) setCountry(path.country);
-  }, [path.country, globalCountry]);
+  useCountrySync(params, setParams, ['lang']);
 
   const key = JSON.stringify(path);
   useEffect(() => {

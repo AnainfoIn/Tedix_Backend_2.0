@@ -86,7 +86,29 @@ export const QUESTION_TYPE_LABELS: Record<number, string> = {
 };
 export const CATEGORY_LABELS: Record<number, string> = { 0: 'Exercise', 1: 'Challenge', 2: 'Both' };
 
-export const loadWorkspace = (id: number | string) => apiFetch<{ data: Workspace }>(`/workspace/micro_lessons/${id}`).then((r) => r.data);
+const fetchWorkspace = (id: number | string) => apiFetch<{ data: Workspace }>(`/workspace/micro_lessons/${id}`).then((r) => r.data);
+
+/**
+ * A workspace asked for ahead (prefetchWorkspace), used once by the next loadWorkspace of the same micro lesson if it is
+ * at most a few seconds old: the page starts loading the exercises while it is still loading the micro lesson record,
+ * instead of one after the other. Every later load (after a save) fetches fresh.
+ */
+const early = new Map<string, { at: number; promise: Promise<Workspace> }>();
+const EARLY_MS = 10_000;
+export function prefetchWorkspace(id: number | string) {
+  const key = String(id);
+  const hit = early.get(key);
+  if (hit && Date.now() - hit.at < EARLY_MS) return;
+  const promise = fetchWorkspace(id);
+  promise.catch(() => early.delete(key));
+  early.set(key, { at: Date.now(), promise });
+}
+export const loadWorkspace = (id: number | string) => {
+  const key = String(id);
+  const hit = early.get(key);
+  early.delete(key);
+  return hit && Date.now() - hit.at < EARLY_MS ? hit.promise : fetchWorkspace(id);
+};
 
 export const saveTranslation = (body: { itemType: ItemType; itemId: number; field: string; languageId: number; value: string; status?: Status }) =>
   apiFetch('/workspace/translations', { method: 'PUT', body: JSON.stringify(body) });

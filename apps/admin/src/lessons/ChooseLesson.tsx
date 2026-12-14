@@ -1,6 +1,6 @@
 import CloseIcon from '@mui/icons-material/Close';
 import { Alert, Box, Button, ButtonBase, CircularProgress, Dialog, IconButton, Stack, TextField, Typography } from '@mui/material';
-import { ReactNode, useEffect, useMemo, useState } from 'react';
+import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useDataProvider } from 'react-admin';
 import { C } from '../theme';
 import { Curriculum, loadCurriculum, Named, Path, PATH_KEYS, PathKey, pathFromServer } from '../curriculum/api';
@@ -43,6 +43,14 @@ export function ChooseLesson({ start, onClose, onPick }: { start: Path; onClose:
   const [q, setQ] = useState('');
   const [found, setFound] = useState<Rec[] | null>(null);
   const recent = useMemo(() => readRecent().filter((r) => r.path.country === start.country), [start.country]);
+  // The country changed in the top bar while the dialog is open: browse that country's curriculum, here.
+  const firstCountry = useRef(start.country);
+  useEffect(() => {
+    if (start.country === firstCountry.current) return;
+    firstCountry.current = start.country;
+    setPath({ country: start.country });
+    setQ('');
+  }, [start.country]);
 
   useEffect(() => {
     let live = true;

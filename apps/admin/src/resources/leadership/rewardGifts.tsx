@@ -4,7 +4,7 @@ import {
   useRecordContext,
 } from 'react-admin';
 import { Link } from 'react-router-dom';
-import { REWARD_TYPES } from './campaigns';
+import { REWARD_TYPES } from './rewardTypes';
 import { METRICS } from './monthlyRewards';
 import { DetailHeader, EmptyState, Facts, FormButtons, FormColumn, IMAGE_RULE, ImagePicker, ImageView, ListToolbar, Muted, Rec, SafeDelete, Section, Thumb, fmtDateTime, useAll } from './shared';
 
