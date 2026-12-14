@@ -9,11 +9,21 @@ import { CampaignPlanService } from './campaign-plan.service';
 export class CampaignPlanController {
   constructor(private readonly service: CampaignPlanService) {}
 
-  /** ?unitIds=1,2 (or ?ids=) — lessons with their Challenge exercise count; 0 = not eligible. */
+  /**
+   * Lessons with their Challenge exercise count (0 = not eligible) and the automatic selection (`auto`): ?countryIds=
+   * &gradeIds=&subjectIds= (lists), optionally &masterIds=&mainIds=&unitIds=; or ?unitIds= alone; or ?ids=.
+   */
   @Get('lessons')
   @RequirePermission('read', 'campaigns')
   lessons(@Query() query: Record<string, string>) {
     return this.service.lessons(query);
+  }
+
+  /** ?level=grades|subjects|masters|mains|units with the parent lists (countryIds, gradeIds, subjectIds, masterIds, mainIds). */
+  @Get('levels')
+  @RequirePermission('read', 'campaigns')
+  levels(@Query() query: Record<string, string>) {
+    return this.service.levels(String(query.level ?? ''), query);
   }
 
   /** Body { lessonIds } — the 20 questions these lessons make, by lesson and Template, and why not when they can't. */

@@ -80,6 +80,34 @@ describe('Template checks', () => {
     expect(few.problems).toEqual([]);
     expect(few.warnings.join(' ')).toMatch(/Only 2 different questions/);
   });
+  it('quick (the list tag) gives the same problems as the full check, without the count', () => {
+    const rare = [{ name: 'a', min: 1, max: 100 }, { name: 'b', min: 1, max: 100 }, { name: 'c', formula: 'a + b', min: 199 }];
+    const cases: TemplateVariable[][] = [
+      vars,
+      rare,
+      [vars[0], vars[1], { name: 'c', formula: 'a + b', min: 100 }],
+      [{ name: 'a', min: 1, max: 1 }, { name: 'b', min: 1, max: 2 }, vars[2]],
+      [...vars, { name: 'd', min: 1, max: 5 }],
+      [],
+    ];
+    for (const v of cases) {
+      const full = checkExercise(ex(), 'template', v);
+      const quick = checkExercise(ex(), 'template', v, { quick: true });
+      expect(quick.problems).toEqual(full.problems);
+      expect(quick.possible).toBeUndefined();
+    }
+    // Rare values need the full attempt budget: asking for one question only would miss them.
+    expect(checkExercise(ex(), 'template', rare, { quick: true }).problems).toEqual([]);
+    expect(generate({ ...ex(), questionBody: ex().questionBody ?? null, variables: rare }, { count: 1, seed: 1, strict: false, distinct: true }).variants).toHaveLength(0);
+    // Regular exercises are not generated: the same result either way.
+    expect(checkExercise(ex(), 'regular', vars, { quick: true })).toEqual(checkExercise(ex(), 'regular', vars));
+  });
+  it('stopAfter keeps the first questions of the full run', () => {
+    const t = { ...ex(), questionBody: ex().questionBody ?? null, variables: vars };
+    const full = generate(t, { count: 50, seed: 1, strict: false, distinct: true });
+    const first = generate(t, { count: 50, seed: 1, strict: false, distinct: true, stopAfter: 1 });
+    expect(first.variants).toEqual(full.variants.slice(0, 1));
+  });
   it('samples have distinct options and the same seed gives the same samples', () => {
     const s1 = samplesOf(ex(), vars, 3, 7);
     expect(s1).toHaveLength(3);

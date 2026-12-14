@@ -3,7 +3,7 @@ import { Alert, Box, Button, ButtonBase, CircularProgress, MenuItem, Stack, Text
 import { useEffect, useState } from 'react';
 import { apiFetch } from '../api';
 import { C } from '../theme';
-import { Code, shortCode, ToneChip } from '../workspace/MicroLessonWorkspace';
+import { Code, shortCode, ToneChip } from '../workspace/workspaceUi';
 import { Language, STATUS_LABEL, STATUS_TONE, Translation } from '../workspace/types';
 import { LevelKey, SINGULAR } from './dialogs';
 

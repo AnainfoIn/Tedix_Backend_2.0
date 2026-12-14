@@ -5,7 +5,7 @@ import { useDataProvider, useNotify, useRefresh } from 'react-admin';
 import { LatexPreview } from '../latex/LatexInput';
 import { checkLatex } from '../latex/insertContent';
 import { LatexEditor } from './LatexEditor';
-import { Code, MICRO_LESSON, shortCode, ToneChip } from './MicroLessonWorkspace';
+import { Code, MICRO_LESSON, shortCode, ToneChip } from './workspaceUi';
 import { indexTranslations, Language, saveTranslation, Status, STATUS_LABEL, STATUS_TONE, summarize, translateLesson, Workspace } from './types';
 
 type Rec = Record<string, any>;

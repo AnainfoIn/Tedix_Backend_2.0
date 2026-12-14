@@ -84,11 +84,14 @@ export class RecordsService {
     const sortField = query.sortField === 'position' && def.position ? ({ name: 'position', type: 'integer' } as FieldDef) : fields.find((f) => f.name === query.sortField && !isFile(f));
     const order = sortField ? `${sortField.name === 'position' && !fields.includes(sortField) ? 't.position' : sqlOf(sortField)} ${query.sortOrder === 'desc' ? 'DESC' : 'ASC'} NULLS LAST, t.id ${query.sortOrder === 'desc' ? 'DESC' : 'ASC'}` : 't.id ASC';
     const from = `FROM ${quote(def.table)} t ${def.joins ?? ''}`;
-    const [{ count }] = await this.prisma.$queryRawUnsafe<{ count: bigint }[]>(`SELECT COUNT(*)::bigint AS count ${from} ${where}`, ...params);
-    const rows = await this.prisma.$queryRawUnsafe<Row[]>(
-      `SELECT ${this.selectList(fields, !!def.position)} ${from} ${where} ORDER BY ${order} LIMIT ${query.take} OFFSET ${query.skip}`,
-      ...params,
-    );
+    // The count and the page at once (two round trips before).
+    const [[{ count }], rows] = await Promise.all([
+      this.prisma.$queryRawUnsafe<{ count: bigint }[]>(`SELECT COUNT(*)::bigint AS count ${from} ${where}`, ...params),
+      this.prisma.$queryRawUnsafe<Row[]>(
+        `SELECT ${this.selectList(fields, !!def.position)} ${from} ${where} ORDER BY ${order} LIMIT ${query.take} OFFSET ${query.skip}`,
+        ...params,
+      ),
+    ]);
     return { data: await this.present(def, fields, rows), total: Number(count) };
   }
 
@@ -324,36 +327,37 @@ export class RecordsService {
       }
       return record;
     });
-    for (const f of fields.filter((x) => x.type === 'reference' && x.ref)) {
-      const ids = [...new Set(out.map((r) => r[f.name]).filter((v) => v !== null && v !== undefined))];
-      if (!ids.length) continue;
-      const labelSql = f.ref!.labelExpr ?? quote(f.ref!.labelColumn);
-      const labels = await this.prisma
-        .$queryRawUnsafe<{ id: bigint; label: unknown }[]>(
-          `SELECT id, (${labelSql})::text AS label FROM ${quote(f.ref!.table)} WHERE id = ANY($1::bigint[])`,
-          ids.map((v) => BigInt(v as number)),
-        )
-        .catch(() => []);
-      const map = new Map(labels.map((l) => [Number(l.id), l.label]));
-      for (const r of out) if (r[f.name] != null) r[`${f.name}Label`] = map.get(Number(r[f.name])) ?? null;
-    }
     for (const f of fields.filter((x) => x.type === 'references')) {
       // Some Rails rows hold text in these id arrays (campaign 6 has a lesson name in lesson_ids); skip those.
       for (const r of out) if (Array.isArray(r[f.name])) r[f.name] = r[f.name].map(Number).filter(Number.isInteger);
     }
-    for (const f of fields.filter((x) => x.type === 'references' && x.ref)) {
-      const ids = [...new Set(out.flatMap((r) => (Array.isArray(r[f.name]) ? r[f.name] : [])))];
-      if (!ids.length) continue;
+    // The labels of every reference field at once (one query per field, as before, but not one after another).
+    const labelsOf = (f: FieldDef, ids: unknown[]) => {
       const labelSql = f.ref!.labelExpr ?? quote(f.ref!.labelColumn);
-      const labels = await this.prisma
+      return this.prisma
         .$queryRawUnsafe<{ id: bigint; label: unknown }[]>(
           `SELECT id, (${labelSql})::text AS label FROM ${quote(f.ref!.table)} WHERE id = ANY($1::bigint[])`,
           ids.map((v) => BigInt(v as number)),
         )
-        .catch(() => []);
-      const map = new Map(labels.map((l) => [Number(l.id), l.label]));
-      for (const r of out) if (Array.isArray(r[f.name])) r[`${f.name}Labels`] = r[f.name].map((v: number) => map.get(Number(v)) ?? `#${v}`);
-    }
+        .catch(() => [] as { id: bigint; label: unknown }[])
+        .then((labels) => new Map(labels.map((l) => [Number(l.id), l.label])));
+    };
+    const single = fields.filter((x) => x.type === 'reference' && x.ref);
+    const multiple = fields.filter((x) => x.type === 'references' && x.ref);
+    await Promise.all([
+      ...single.map(async (f) => {
+        const ids = [...new Set(out.map((r) => r[f.name]).filter((v) => v !== null && v !== undefined))];
+        if (!ids.length) return;
+        const map = await labelsOf(f, ids);
+        for (const r of out) if (r[f.name] != null) r[`${f.name}Label`] = map.get(Number(r[f.name])) ?? null;
+      }),
+      ...multiple.map(async (f) => {
+        const ids = [...new Set(out.flatMap((r) => (Array.isArray(r[f.name]) ? r[f.name] : [])))];
+        if (!ids.length) return;
+        const map = await labelsOf(f, ids);
+        for (const r of out) if (Array.isArray(r[f.name])) r[`${f.name}Labels`] = r[f.name].map((v: number) => map.get(Number(v)) ?? `#${v}`);
+      }),
+    ]);
     const fileFields = fields.filter(isFile);
     if (withFiles && fileFields.length && def.railsClass && out.length) {
       const names = fileFields.map(attachmentName);

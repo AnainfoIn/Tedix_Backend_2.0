@@ -282,13 +282,18 @@ export class TranslationsService implements OnModuleInit {
   /** Everything the micro lesson workspace shows: content items in the original and their translations. */
   async workspace(microLessonId: number) {
     await this.ensureReady();
-    const [lesson] = await this.prisma.$queryRawUnsafe<Row[]>(
-      `SELECT id, name, description, micro_lesson_type, position, updated_at FROM bx_block_profile_micro_lessons WHERE id = $1`,
-      microLessonId,
-    );
+    // Independent reads at once (each was a round trip of its own before): the micro lesson, whether exercises have an
+    // order, the languages and the micro lesson's original language.
+    const [[lesson], ordered, [languages, originalLanguageId]] = await Promise.all([
+      this.prisma.$queryRawUnsafe<Row[]>(
+        `SELECT id, name, description, micro_lesson_type, position, updated_at FROM bx_block_profile_micro_lessons WHERE id = $1`,
+        microLessonId,
+      ),
+      hasDbChange(this.prisma, 'exerciseOrder'),
+      this.languages().then(async (l) => [l, await this.originalLanguageId(microLessonId, l)] as const),
+    ]);
     if (!lesson) throw new NotFoundException('Micro lesson not found');
 
-    const ordered = await hasDbChange(this.prisma, 'exerciseOrder');
     const exercises = await this.prisma.$queryRawUnsafe<Row[]>(
       ordered
         ? `SELECT id, name, category_type, is_aha, position, needs_review, review_note FROM exercises WHERE micro_lesson_id = $1 ORDER BY position, id`
@@ -298,37 +303,47 @@ export class TranslationsService implements OnModuleInit {
     );
     const exerciseIds = exercises.map((e) => e.id);
     // The Use as ticks; an exercise saved before they were kept apart reads them from category_type / is_aha.
-    const flagRows = exerciseIds.length
-      ? await this.prisma.$queryRawUnsafe<Row[]>('SELECT exercise_id, is_exercise, is_challenge FROM admin_exercise_flags WHERE exercise_id = ANY($1::bigint[])', exerciseIds)
-          .catch(() => [] as Row[])
-      : [];
+    const [flagRows, questions] = exerciseIds.length
+      ? await Promise.all([
+          this.prisma.$queryRawUnsafe<Row[]>('SELECT exercise_id, is_exercise, is_challenge FROM admin_exercise_flags WHERE exercise_id = ANY($1::bigint[])', exerciseIds)
+            .catch(() => [] as Row[]),
+          this.prisma.$queryRawUnsafe<Row[]>(
+            `SELECT id, assessment_id, question, question_body, hint, solution, question_type, questionbank_type FROM bx_block_assessmenttest_questionbanks
+             WHERE assessment_id = ANY($1::bigint[]) ORDER BY id`,
+            exerciseIds,
+          ),
+        ])
+      : [[] as Row[], [] as Row[]];
     const flagsById = new Map(flagRows.map((r) => [Number(r.exercise_id), r]));
-    const questions = exerciseIds.length
-      ? await this.prisma.$queryRawUnsafe<Row[]>(
-          `SELECT id, assessment_id, question, question_body, hint, solution, question_type, questionbank_type FROM bx_block_assessmenttest_questionbanks
-           WHERE assessment_id = ANY($1::bigint[]) ORDER BY id`,
-          exerciseIds,
-        )
-      : [];
     const questionIds = questions.map((q) => q.id);
-    const options = questionIds.length
-      ? await this.prisma.$queryRawUnsafe<Row[]>(
-          `SELECT o.id, o.option, o.is_correct, o.sequence_number, g.id AS group_id, g.shape_type, g.questionbank_id
-           FROM bx_block_assessmenttest_answer_options o JOIN answer_option_groups g ON g.id = o.answer_option_group_id
-           WHERE g.questionbank_id = ANY($1::bigint[]) ORDER BY g.id, o.sequence_number NULLS LAST, o.id`,
-          questionIds,
-        )
-      : [];
-
-    const variables = questionIds.length
-      ? await this.prisma.$queryRawUnsafe<Row[]>(
-          'SELECT questionbank_id, name, value_type, min_val, max_val, formula FROM bx_block_assessmenttest_variables WHERE questionbank_id = ANY($1::bigint[]) ORDER BY id',
-          questionIds,
-        )
-      : [];
-
-    const languages = await this.languages();
-    const originalLanguageId = await this.originalLanguageId(microLessonId, languages);
+    const [options, variables] = questionIds.length
+      ? await Promise.all([
+          this.prisma.$queryRawUnsafe<Row[]>(
+            `SELECT o.id, o.option, o.is_correct, o.sequence_number, g.id AS group_id, g.shape_type, g.questionbank_id
+             FROM bx_block_assessmenttest_answer_options o JOIN answer_option_groups g ON g.id = o.answer_option_group_id
+             WHERE g.questionbank_id = ANY($1::bigint[]) ORDER BY g.id, o.sequence_number NULLS LAST, o.id`,
+            questionIds,
+          ),
+          this.prisma.$queryRawUnsafe<Row[]>(
+            'SELECT questionbank_id, name, value_type, min_val, max_val, formula FROM bx_block_assessmenttest_variables WHERE questionbank_id = ANY($1::bigint[]) ORDER BY id',
+            questionIds,
+          ),
+        ])
+      : [[] as Row[], [] as Row[]];
+    // Grouped once (each exercise / question used to scan every row).
+    const groupBy = (rows: Row[], key: string) => {
+      const m = new Map<number, Row[]>();
+      for (const r of rows) {
+        const k = Number(r[key]);
+        const list = m.get(k);
+        if (list) list.push(r);
+        else m.set(k, [r]);
+      }
+      return m;
+    };
+    const questionsOf = groupBy(questions, 'assessment_id');
+    const optionsOf = groupBy(options, 'questionbank_id');
+    const variablesOf = groupBy(variables, 'questionbank_id');
 
     const items: Item[] = [
       { type: 'micro_lesson', id: Number(lesson.id), fields: { name: lesson.name, description: lesson.description } },
@@ -372,8 +387,7 @@ export class TranslationsService implements OnModuleInit {
           position: e.position == null ? null : Number(e.position),
           needsReview: !!e.needs_review,
           reviewNote: e.review_note ?? null,
-          questions: questions
-            .filter((q) => Number(q.assessment_id) === Number(e.id))
+          questions: (questionsOf.get(Number(e.id)) ?? [])
             .map((q) => ({
               id: Number(q.id),
               questionType: q.question_type,
@@ -383,8 +397,7 @@ export class TranslationsService implements OnModuleInit {
               hint: q.hint,
               solution: q.solution,
               // Template variables (kept on a Regular question too, so switching back restores them).
-              variables: variables
-                .filter((v) => Number(v.questionbank_id) === Number(q.id))
+              variables: (variablesOf.get(Number(q.id)) ?? [])
                 .map((v) => ({
                   name: String(v.name).trim(),
                   type: v.value_type === 'float' ? 'float' : 'integer',
@@ -392,8 +405,7 @@ export class TranslationsService implements OnModuleInit {
                   max: v.max_val == null ? null : Number(v.max_val),
                   formula: v.formula?.trim() ? String(v.formula).trim() : null,
                 })),
-              options: options
-                .filter((o) => Number(o.questionbank_id) === Number(q.id))
+              options: (optionsOf.get(Number(q.id)) ?? [])
                 .map((o) => ({ id: Number(o.id), groupId: Number(o.group_id), option: o.option, isCorrect: !!o.is_correct, sequenceNumber: o.sequence_number, shapeType: o.shape_type ?? null })),
             })),
         })),
@@ -488,22 +500,21 @@ export class TranslationsService implements OnModuleInit {
     if (!items.length) return [];
     const byType = new Map<string, number[]>();
     for (const i of items) byType.set(i.type, [...(byType.get(i.type) ?? []), i.id]);
-    const rows: Row[] = [];
     const exerciseTables = await this.exerciseTables();
-    for (const [type, ids] of byType) {
-      if (exerciseTables && isExerciseItem(type)) {
-        rows.push(...(await this.prisma.$queryRawUnsafe<Row[]>(EXERCISE_TRANSLATIONS_SQL[type], ids)));
-        continue;
-      }
-      rows.push(
-        ...(await this.prisma.$queryRawUnsafe<Row[]>(
-          `SELECT item_type, item_id, field, language_id, value, status, source_hash, updated_by, updated_at
-           FROM admin_content_translations WHERE item_type = $1 AND item_id = ANY($2::bigint[])`,
-          type,
-          ids,
-        )),
-      );
-    }
+    // One query per item type, all at once; the rows keep the order they had (types in order of appearance).
+    const perType = await Promise.all(
+      [...byType].map(([type, ids]) =>
+        exerciseTables && isExerciseItem(type)
+          ? this.prisma.$queryRawUnsafe<Row[]>(EXERCISE_TRANSLATIONS_SQL[type], ids)
+          : this.prisma.$queryRawUnsafe<Row[]>(
+              `SELECT item_type, item_id, field, language_id, value, status, source_hash, updated_by, updated_at
+               FROM admin_content_translations WHERE item_type = $1 AND item_id = ANY($2::bigint[])`,
+              type,
+              ids,
+            ),
+      ),
+    );
+    const rows: Row[] = perType.flat();
     const source = new Map<string, string | null>(items.flatMap((i) => Object.entries(i.fields).map(([f, v]) => [`${i.type}:${i.id}:${f}`, v] as [string, string | null])));
     return rows.map((r) => {
       const original = source.get(`${r.item_type}:${r.item_id}:${r.field}`);

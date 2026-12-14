@@ -76,7 +76,11 @@ export interface ModeCheck {
 const GRADED_BY_OPTIONS = (questionType: number) => ![9].includes(questionType);
 
 /** The checks of one exercise for its mode. Same messages in the editor and on the server. */
-export function checkExercise(c: ExerciseTexts, mode: ExerciseMode, variables: TemplateVariable[] = []): ModeCheck {
+/**
+ * Checks an exercise for its mode. `quick` (the exercise list's tags) only asks whether a Template can make a
+ * question: the same problems, without the "only N questions" warning and the `possible` count.
+ */
+export function checkExercise(c: ExerciseTexts, mode: ExerciseMode, variables: TemplateVariable[] = [], opts: { quick?: boolean } = {}): ModeCheck {
   const problems: string[] = [];
   const warnings: string[] = [];
   const names = new Set(variables.map((v) => v.name));
@@ -116,8 +120,9 @@ export function checkExercise(c: ExerciseTexts, mode: ExerciseMode, variables: T
     if (asked && !answers) warnings.push('The question changes but no answer uses a {{placeholder}}: the answer would stay the same. Check the answers.');
   }
   if (problems.length) return { problems, warnings };
-  const r = generate(template, { count: 50, seed: 1, strict: false, distinct: true });
+  const r = generate(template, { count: 50, seed: 1, strict: false, distinct: true, ...(opts.quick ? { stopAfter: 1 } : {}) });
   if (!r.variants.length) problems.push('No values fit these ranges and conditions. Widen the ranges or relax the conditions.');
+  if (opts.quick) return { problems, warnings };
   else if (r.variants.length < 3) warnings.push(`Only ${r.variants.length} different question${r.variants.length === 1 ? '' : 's'} fit these ranges and conditions.`);
   return { problems, warnings, possible: r.variants.length };
 }

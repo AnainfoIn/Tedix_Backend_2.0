@@ -1,5 +1,5 @@
 import InsightsIcon from '@mui/icons-material/Insights';
-import { ANALYTICS_PAGES } from './analytics/AnalyticsPage';
+import { ANALYTICS_PAGES } from './analytics/pages';
 import TranslateIcon from '@mui/icons-material/Translate';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';

@@ -1,4 +1,4 @@
-import { Alert, AlertTitle, Box, Button as MuiButton, Card, CardContent, Chip, IconButton, LinearProgress, Link as MuiLink, Stack, Table, TableBody, TableCell, TableHead, TableRow, Tooltip, Typography } from '@mui/material';
+import { Alert, AlertTitle, Box, Button as MuiButton, Card, CardContent, Checkbox, Chip, IconButton, LinearProgress, Link as MuiLink, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import RefreshIcon from '@mui/icons-material/Refresh';
@@ -12,7 +12,9 @@ import {
 } from 'react-admin';
 import { Link } from 'react-router-dom';
 import { CampaignRewardsPanel } from './campaignRewards';
-import { FrozenQuestions, QuestionPlanPreview, eligibilityText, fetchPlanLessons } from './CampaignQuestions';
+import { REWARD_TYPES } from './rewardTypes';
+import { apiFetch } from '../../api';
+import { FrozenQuestions, PlanLessonOption, QuestionPlanPreview } from './CampaignQuestions';
 import {
   CAMPAIGN_STATUS, ChipList, Facts, Muted, Option, Rec, Section, StateBadge, TIME_ZONE, campaignLocks, campaignState, fetchAll,
   fetchForEach, fmtDate, fmtDateTime, sponsorState, startOfToday, toOptions, todayIso, uniq,
@@ -20,12 +22,7 @@ import {
 
 // ------------------------------------------------------------------ constants (from the Rails models)
 
-export const REWARD_TYPES = [
-  { id: 0, name: 'XP Points Ranking', hint: 'Most XP earned in the campaign' },
-  { id: 1, name: 'Quick Solver', hint: 'Fastest clean arena sessions' },
-  { id: 2, name: 'Five in a Row', hint: 'Longest streak of correct answers (5 or more)' },
-  { id: 3, name: 'Best per Minute', hint: 'Most correct answers per minute (3+ attempts)' },
-];
+export { REWARD_TYPES };
 const PRIZE_TYPES = [
   { id: 0, name: 'Physical prize' },
   { id: 1, name: 'XP points' },
@@ -33,10 +30,6 @@ const PRIZE_TYPES = [
 const ARENA_TYPES = [
   { id: 'periodic', name: 'Periodic' },
   { id: 'special', name: 'Special' },
-];
-const MODES = [
-  { id: 'auto', name: 'Auto: the latest lessons of the chosen grades and subjects' },
-  { id: 'manual', name: 'Manual: pick masters, mains, units and lessons' },
 ];
 
 /** Romanian cities are stored as "(AB) ABRUD": the county code is part of the name, there is no county table. */
@@ -355,17 +348,23 @@ function SponsorsSection({ record, locked }: { record?: Rec; locked: boolean }) 
   const sponsors = useAll('sponsors');
   const selected = ((useWatch({ name: 'sponsorIds' }) as unknown[] | undefined) ?? []).map(String);
   const [from, to] = useWatch({ name: ['fromDate', 'toDate'] }) as unknown[];
-  // Rails offers active sponsors, plus the ones already on the campaign.
+  // Only sponsors that can be shown now: Active and inside their contract today. The ones already on the campaign stay
+  // listed (with why they no longer qualify), so a saved campaign never loses a sponsor by being opened.
+  const today = todayIso();
+  const usable = (s: Rec) => !!s.status && String(s.fromDateOfContract ?? '').slice(0, 10) <= today && String(s.toDateOfContract ?? '').slice(0, 10) >= today;
   const choices = (sponsors ?? [])
-    .filter((s) => s.status || selected.includes(String(s.id)))
-    .map((s) => ({ id: Number(s.id), name: `${s.name}${s.status ? '' : ' (inactive)'} · contract ${fmtDate(s.fromDateOfContract)} – ${fmtDate(s.toDateOfContract)}` }))
+    .filter((s) => usable(s) || selected.includes(String(s.id)))
+    .map((s) => ({
+      id: Number(s.id),
+      name: `${s.name}${usable(s) ? '' : !s.status ? ' (inactive)' : ' (contract not current)'} · contract ${fmtDate(s.fromDateOfContract)} – ${fmtDate(s.toDateOfContract)}`,
+    }))
     .sort((a, b) => a.name.localeCompare(b.name));
   const warnings = (sponsors ?? [])
     .filter((s) => selected.includes(String(s.id)))
     .map((s) => sponsorWarning(s, from, to))
     .filter((w): w is string => !!w);
   return (
-    <Section title="Sponsors" subtitle="At least one. Only active sponsors can be added.">
+    <Section title="Sponsors" subtitle="At least one. Only active sponsors whose contract covers today can be added.">
       <AutocompleteArrayInput
         source="sponsorIds"
         label="Sponsors"
@@ -415,8 +414,8 @@ function WhereSection({ record, locked }: { record?: Rec; locked: boolean }) {
   const citiesReady = !!others.length || (!!romania && !!counties?.length);
 
   return (
-    <Section title="Where" subtitle="Countries are required. Leave cities and schools empty to include all of them.">
-      <AutocompleteArrayInput source="countryIds" label="Countries" choices={countryOptions} validate={required()} disabled={locked} helperText={countries === null ? 'Loading…' : undefined} fullWidth />
+    <Section title="Where" subtitle="Who takes part, within the countries chosen above. Leave cities and schools empty to include all of them.">
+      {!selectedCountries.length && <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Pick the countries in Curriculum first.</Typography>}
       {romania && (
         <AutocompleteArrayInput
           source="_counties"
@@ -453,209 +452,235 @@ function WhereSection({ record, locked }: { record?: Rec; locked: boolean }) {
   );
 }
 
+/** The options of one curriculum level for several parents at once (GET /campaign-plan/levels). */
+const levelOptions = async (level: string, parents: Record<string, unknown[] | undefined>): Promise<Option[]> => {
+  const q = new URLSearchParams({ level });
+  for (const [k, v] of Object.entries(parents)) if (v?.length) q.set(k, uniq(v).join(','));
+  return (await apiFetch<Rec[]>(`/campaign-plan/levels?${q}`)).map((r) => ({ ...r, id: Number(r.id), name: String(r.name ?? `#${r.id}`) }));
+};
+
+/**
+ * Curriculum, the same chain as a weekly challenge, with several choices at every level: Countries > Grades > Subjects,
+ * then optionally Masters > Mains > Units to narrow it, then the Lessons. Countries, grades and subjects are enough: the
+ * lessons are then selected automatically (see CampaignLessons), and the admin can add or remove lessons.
+ */
 function CurriculumSection({ record, locked }: { record?: Rec; locked: boolean }) {
-  const { setValue } = useFormContext();
-  const [countryIds, gradeIds, subjectIds, mode, masterIds, mainIds, unitIds] = useWatch({
-    name: ['countryIds', 'gradeIds', 'subjectIds', 'lessonSelectionMode', 'masterIds', 'mainIds', 'unitIds'],
-  }) as [unknown[], unknown[], unknown[], string, unknown[], unknown[], unknown[]];
-  const grades = (gradeIds ?? []).map(String);
+  const countries = useAll('countries');
+  const countryOptions = useMemo(() => toOptions(countries ?? []), [countries]);
+  const [countryIds, gradeIds, subjectIds, masterIds, mainIds] = useWatch({
+    name: ['countryIds', 'gradeIds', 'subjectIds', 'masterIds', 'mainIds'],
+  }) as [unknown[], unknown[], unknown[], unknown[], unknown[]];
   return (
-    <Section title="Curriculum" subtitle="Which lessons the campaign's questions come from.">
+    <Section title="Curriculum" subtitle="Which lessons the campaign's questions come from. Pick countries, grades and subjects: the lessons are then selected for you, and you can change them.">
+      <AutocompleteArrayInput source="countryIds" label="Countries" choices={countryOptions} validate={required()} disabled={locked}
+        helperText={countries === null ? 'Loading…' : 'Also who takes part (cities and schools below narrow it)'} fullWidth />
       <DependentMulti
         source="gradeIds"
         label="Grades"
         deps={[countryIds]}
         ready={!!countryIds?.length}
         waitText="Pick the countries first"
-        load={async () => toOptions(await fetchForEach('grades', 'countryId', countryIds))}
+        load={() => levelOptions('grades', { countryIds })}
         labels={labelMap(record, 'gradeIds')}
         disabled={locked}
         validate={required()}
-        describe={(o) => `${o.name}${o.countryName ? ` · ${o.countryName}` : ''}`}
-        hint="Grades belong to a country"
+        describe={(o) => `${o.name}${o.countryName && (countryIds?.length ?? 0) > 1 ? ` · ${o.countryName}` : ''}`}
       />
       <DependentMulti
         source="subjectIds"
         label="Subjects"
-        deps={[gradeIds]}
+        deps={[gradeIds, countryIds]}
         ready={!!gradeIds?.length}
         waitText="Pick the grades first"
-        load={async () => toOptions(await fetchForEach('subjects', 'gradeId', gradeIds))}
+        load={() => levelOptions('subjects', { gradeIds, countryIds })}
         labels={labelMap(record, 'subjectIds')}
         disabled={locked}
         validate={required()}
+        describe={(o) => `${o.name}${o.countryName && (countryIds?.length ?? 0) > 1 ? ` · ${o.countryName}` : ''}`}
       />
-      <RadioButtonGroupInput
-        source="lessonSelectionMode"
-        label="Lesson selection"
-        choices={MODES}
-        row={false}
-        disabled={locked}
-        validate={required()}
-        onChange={() => ['masterIds', 'mainIds', 'unitIds', 'lessonIds'].forEach((name) => setValue(name, [], { shouldDirty: true }))}
-      />
-      {mode === 'manual' ? (
-        <>
-          <DependentMulti
-            source="masterIds"
-            label="Masters"
-            deps={[subjectIds, gradeIds]}
-            ready={!!subjectIds?.length}
-            waitText="Pick the subjects first"
-            load={async () => toOptions((await fetchForEach('masters', 'subjectId', subjectIds)).filter((m) => !grades.length || grades.includes(String(m.gradeId))))}
-            labels={labelMap(record, 'masterIds')}
-            disabled={locked}
-            validate={required()}
-          />
-          <DependentMulti
-            source="mainIds"
-            label="Mains"
-            deps={[masterIds]}
-            ready={!!masterIds?.length}
-            waitText="Pick the masters first"
-            load={async () => toOptions(await fetchForEach('mains', 'masterId', masterIds))}
-            labels={labelMap(record, 'mainIds')}
-            disabled={locked}
-            validate={required()}
-          />
-          <DependentMulti
-            source="unitIds"
-            label="Units"
-            deps={[mainIds]}
-            ready={!!mainIds?.length}
-            waitText="Pick the mains first"
-            load={async () => toOptions(await fetchForEach('units', 'mainId', mainIds))}
-            labels={labelMap(record, 'unitIds')}
-            disabled={locked}
-            validate={required()}
-          />
-          <DependentMulti
-            source="lessonIds"
-            label="Lessons"
-            deps={[unitIds]}
-            ready={!!unitIds?.length}
-            waitText="Pick the units first"
-            load={async () => (await fetchPlanLessons({ unitIds })).map((l) => ({ ...l, disabled: !l.eligible }) as unknown as Option)}
-            labels={labelMap(record, 'lessonIds')}
-            disabled={locked}
-            validate={required()}
-            describe={(o) => `${o.name} · ${eligibilityText(o as unknown as { challengeExercises: number })} · ${fmtDate(o.startDate)} – ${fmtDate(o.endDate)}`}
-            hint="Only lessons with Challenge exercises can be picked; the questions below show what the selection makes"
-          />
-        </>
-      ) : (
-        <AutoLessons record={record} locked={locked} />
-      )}
+      <Box sx={{ mt: 1, mb: 1, p: 1.5, border: 1, borderColor: 'divider', borderRadius: 2 }}>
+        <Typography variant="subtitle2">Narrow down (optional)</Typography>
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 1 }}>
+          Leave empty to use every master, main and unit of the subjects. Each level narrows the lessons offered below.
+        </Typography>
+        <DependentMulti
+          source="masterIds"
+          label="Masters"
+          deps={[subjectIds, gradeIds]}
+          ready={!!subjectIds?.length && !!gradeIds?.length}
+          waitText="Pick the subjects first"
+          load={() => levelOptions('masters', { gradeIds, subjectIds })}
+          labels={labelMap(record, 'masterIds')}
+          disabled={locked}
+          describe={(o) => `${o.name}${o.gradeName && (gradeIds?.length ?? 0) > 1 ? ` · ${o.gradeName}` : ''}`}
+        />
+        <DependentMulti
+          source="mainIds"
+          label="Mains"
+          deps={[masterIds]}
+          ready={!!masterIds?.length}
+          waitText="Pick masters to narrow by main"
+          load={() => levelOptions('mains', { masterIds })}
+          labels={labelMap(record, 'mainIds')}
+          disabled={locked}
+          describe={(o) => `${o.name}${o.masterName && (masterIds?.length ?? 0) > 1 ? ` · ${o.masterName}` : ''}`}
+        />
+        <DependentMulti
+          source="unitIds"
+          label="Units"
+          deps={[mainIds]}
+          ready={!!mainIds?.length}
+          waitText="Pick mains to narrow by unit"
+          load={() => levelOptions('units', { mainIds })}
+          labels={labelMap(record, 'unitIds')}
+          disabled={locked}
+          describe={(o) => `${o.name}${o.mainName && (mainIds?.length ?? 0) > 1 ? ` · ${o.mainName}` : ''}`}
+        />
+      </Box>
+      <CampaignLessons record={record} locked={locked} />
       <QuestionPlanPreview locked={locked} />
     </Section>
   );
 }
 
-/**
- * Rails auto_lessons_by_subject: the 10 most recent lessons of the chosen grades and subjects whose
- * dates overlap the last 3 months. Recalculated when grades or subjects change; saved values are kept
- * when the form opens.
- */
-function AutoLessons({ record, locked }: { record?: Rec; locked: boolean }) {
-  const { setValue } = useFormContext();
-  const [gradeIds, subjectIds, lessonIds] = useWatch({ name: ['gradeIds', 'subjectIds', 'lessonIds'] }) as [unknown[], unknown[], unknown[]];
-  const [found, setFound] = useState<Rec[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const prevKey = useRef<string | null>(null);
-  const key = JSON.stringify([uniq(gradeIds), uniq(subjectIds)]);
+type ScopeLesson = PlanLessonOption & { auto: boolean; countryId: number | null };
 
-  const calculate = async (apply: boolean) => {
-    if (!gradeIds?.length || !subjectIds?.length) {
-      setFound([]);
-      if (apply) setValue('lessonIds', [], { shouldDirty: true });
-      return;
-    }
-    setBusy(true);
-    try {
-      const to = todayIso();
-      const d = new Date();
-      d.setMonth(d.getMonth() - 3);
-      const from = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const lists = await Promise.all(
-        uniq(gradeIds).flatMap((g) => uniq(subjectIds).map((s) => fetchAll('lessons', { gradeId: g, subjectId: s }, 2000))),
-      );
-      const picked = [...new Map(lists.flat().map((l) => [String(l.id), l])).values()]
-        .filter((l) => l.startDate && l.endDate && String(l.startDate) <= to && String(l.endDate) >= from)
-        .sort((a, b) => String(b.startDate).localeCompare(String(a.startDate)))
-        .slice(0, 10);
-      setFound(picked);
-      if (apply) setValue('lessonIds', picked.map((l) => Number(l.id)), { shouldDirty: true });
-    } catch (e) {
-      console.error('Auto lessons', e);
-      setFound([]);
-    } finally {
-      setBusy(false);
-    }
-  };
+/**
+ * The lessons: every lesson of the chosen countries, grades and subjects (narrowed by masters, mains and units when
+ * picked). The automatic selection (eligible lessons that ran in the last 3 months, the most recent 10; else the most
+ * recent eligible ones) is ticked when the scope changes, on a new campaign or when asked (Reset); the admin can tick or
+ * untick any eligible lesson. A saved campaign keeps its lessons when opened. Lessons without Challenge exercises can't
+ * be used (they make no questions): they are listed apart, not selectable.
+ */
+function CampaignLessons({ record, locked }: { record?: Rec; locked: boolean }) {
+  const { setValue } = useFormContext();
+  const [countryIds, gradeIds, subjectIds, masterIds, mainIds, unitIds, lessonIds] = useWatch({
+    name: ['countryIds', 'gradeIds', 'subjectIds', 'masterIds', 'mainIds', 'unitIds', 'lessonIds'],
+  }) as unknown[][];
+  const ready = !!countryIds?.length && !!gradeIds?.length && !!subjectIds?.length;
+  const scope = { countryIds, gradeIds, subjectIds, masterIds, mainIds, unitIds };
+  const key = JSON.stringify(Object.values(scope).map((v) => uniq(v ?? []).map(String).sort()));
+  const [rows, setRows] = useState<ScopeLesson[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [q, setQ] = useState('');
+  const [showIneligible, setShowIneligible] = useState(false);
+  const prevKey = useRef<string | null>(null);
+  const selected = new Set(((lessonIds ?? []) as unknown[]).map(String));
+  const autoIds = (rows ?? []).filter((l) => l.auto).map((l) => l.id);
+  const setLessons = (ids: number[]) => setValue('lessonIds', ids, { shouldDirty: true, shouldValidate: true });
 
   useEffect(() => {
-    const changed = prevKey.current !== null && prevKey.current !== key;
     const first = prevKey.current === null;
+    const changed = !first && prevKey.current !== key;
     prevKey.current = key;
-    if (locked) return;
-    // On a new campaign (or when grades/subjects change) the selection follows; a saved one is kept.
-    void calculate(changed || (first && !record?.id));
+    if (!ready) {
+      setRows([]);
+      if (changed && !locked) setLessons([]);
+      return;
+    }
+    let live = true;
+    setBusy(true);
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(scope)) if (v?.length) params.set(k, uniq(v).join(','));
+    apiFetch<ScopeLesson[]>(`/campaign-plan/lessons?${params}`)
+      .then((list) => {
+        if (!live) return;
+        setRows(list);
+        // The selection follows the scope: when it changed, and on a new campaign with nothing picked yet.
+        const fresh = !record?.id && !((lessonIds ?? []) as unknown[]).length;
+        if (!locked && (changed || (first && fresh))) setLessons(list.filter((l) => l.auto).map((l) => l.id));
+      })
+      .catch(() => live && setRows([]))
+      .finally(() => live && setBusy(false));
+    return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  const selected = new Set(((lessonIds ?? []) as unknown[]).map(String));
+  const inScope = new Set((rows ?? []).map((l) => String(l.id)));
   const saved = labelMap(record, 'lessonIds');
-  const [counts, setCounts] = useState<Map<string, number>>(new Map());
-  const selectedKey = [...selected].sort().join(',');
-  useEffect(() => {
-    if (!selected.size) {
-      setCounts(new Map());
-      return;
-    }
-    fetchPlanLessons({ ids: [...selected] })
-      .then((rows) => setCounts(new Map(rows.map((r) => [String(r.id), r.challengeExercises]))))
-      .catch(() => setCounts(new Map()));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedKey]);
-  const differs = !!found && (found.length !== selected.size || found.some((l) => !selected.has(String(l.id))));
+  const outside = [...selected].filter((id) => !inScope.has(id));
+  const eligible = (rows ?? []).filter((l) => l.eligible);
+  const ineligible = (rows ?? []).filter((l) => !l.eligible);
+  const text = q.trim().toLowerCase();
+  const shown = eligible.filter((l) => !text || l.name.toLowerCase().includes(text) || String(l.unitName ?? '').toLowerCase().includes(text));
+  const isAuto = rows !== null && autoIds.length === selected.size && autoIds.every((id) => selected.has(String(id)));
+  const toggle = (id: number) => setLessons(selected.has(String(id)) ? [...selected].map(Number).filter((x) => x !== id) : [...[...selected].map(Number), id]);
   return (
     <Box sx={{ mt: 1 }}>
-      <Alert severity="info" variant="outlined" sx={{ mb: 1 }}>
-        Lessons are chosen automatically: the 10 most recent lessons of the chosen grades and subjects that ran in the last 3 months.
-      </Alert>
-      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.5 }}>
-        <Typography variant="subtitle2">Selected lessons ({selected.size})</Typography>
-        {!locked && (
-          <MuiButton size="small" startIcon={<RefreshIcon />} disabled={busy || !gradeIds?.length || !subjectIds?.length} onClick={() => calculate(true)}>
-            Recalculate
+      <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.5 }} gap={1} flexWrap="wrap">
+        <Stack direction="row" alignItems="center" gap={1}>
+          <Typography variant="subtitle2">Lessons ({selected.size} selected)</Typography>
+          {ready && rows !== null && selected.size > 0 && (
+            <Chip size="small" color={isAuto ? 'success' : 'default'} variant="outlined" label={isAuto ? 'Automatic' : 'Customised'} />
+          )}
+        </Stack>
+        {!locked && ready && (
+          <MuiButton size="small" startIcon={<RefreshIcon />} disabled={busy || !rows || isAuto} onClick={() => setLessons(autoIds)}>
+            Reset to automatic
           </MuiButton>
         )}
       </Stack>
+      <Typography variant="caption" color="text.secondary" component="div" sx={{ mb: 1 }}>
+        Selected automatically: the lessons with Challenge exercises that ran in the last 3 months (the 10 most recent; when none did, the most recent ones).
+        Tick or untick lessons to change the selection.
+      </Typography>
       {busy && <LinearProgress sx={{ mb: 1 }} />}
-      {!selected.size ? (
-        <Typography variant="body2" color={gradeIds?.length && subjectIds?.length && found ? 'error' : 'text.secondary'}>
-          {!gradeIds?.length || !subjectIds?.length ? 'Pick grades and subjects to see the lessons.' : found ? 'No lessons of these grades and subjects ran in the last 3 months. Choose other subjects or use Manual.' : ''}
-        </Typography>
+      {!ready ? (
+        <Typography variant="body2" color="text.secondary">Pick countries, grades and subjects to see the lessons.</Typography>
+      ) : rows !== null && !eligible.length ? (
+        <Alert severity="warning">No lesson of this selection has Challenge exercises{ineligible.length ? ` (${ineligible.length} lesson${ineligible.length === 1 ? '' : 's'} without)` : ''}: choose other subjects or narrow differently.</Alert>
       ) : (
-        <Table size="small">
-          <TableBody>
-            {[...selected].map((id) => {
-              const l = found?.find((x) => String(x.id) === id);
-              return (
-                <TableRow key={id}>
-                  <TableCell sx={{ pl: 0 }}>{l?.name ?? saved.get(id) ?? `Lesson #${id}`}</TableCell>
-                  <TableCell sx={{ whiteSpace: 'nowrap', color: 'text.secondary' }}>{l ? `${fmtDate(l.startDate)} – ${fmtDate(l.endDate)}` : ''}</TableCell>
-                  <TableCell align="right" sx={{ whiteSpace: 'nowrap', color: counts.get(id) === 0 ? 'error.main' : 'text.secondary' }}>
-                    {counts.has(id) ? eligibilityText({ challengeExercises: counts.get(id)! }) : ''}
-                  </TableCell>
+        <>
+          {eligible.length > 8 && (
+            <TextField size="small" placeholder="Filter lessons by name or unit" value={q} onChange={(e) => setQ(e.target.value)} sx={{ mb: 1 }} fullWidth />
+          )}
+          <Box sx={{ maxHeight: 360, overflow: 'auto', border: 1, borderColor: 'divider', borderRadius: 1 }}>
+            <Table size="small" stickyHeader>
+              <TableHead>
+                <TableRow>
+                  <TableCell padding="checkbox" />
+                  <TableCell>Lesson</TableCell>
+                  <TableCell>Unit</TableCell>
+                  <TableCell>Dates</TableCell>
+                  <TableCell align="right">Challenge exercises</TableCell>
                 </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
+              </TableHead>
+              <TableBody>
+                {shown.map((l) => (
+                  <TableRow key={l.id} hover={!locked} onClick={() => !locked && toggle(l.id)} sx={{ cursor: locked ? 'default' : 'pointer' }}>
+                    <TableCell padding="checkbox"><Checkbox size="small" checked={selected.has(String(l.id))} disabled={locked} /></TableCell>
+                    <TableCell>
+                      {l.name}
+                      {l.auto && <Chip size="small" variant="outlined" label="auto" sx={{ ml: 0.75, height: 18, fontSize: 11 }} />}
+                    </TableCell>
+                    <TableCell sx={{ color: 'text.secondary' }}>{l.unitName ?? '—'}</TableCell>
+                    <TableCell sx={{ whiteSpace: 'nowrap', color: 'text.secondary' }}>{l.startDate ? `${fmtDate(l.startDate)} – ${fmtDate(l.endDate)}` : 'No dates'}</TableCell>
+                    <TableCell align="right">{l.challengeExercises}</TableCell>
+                  </TableRow>
+                ))}
+                {!shown.length && rows !== null && (
+                  <TableRow><TableCell colSpan={5}><Typography variant="body2" color="text.secondary">No lesson matches “{q}”.</Typography></TableCell></TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </Box>
+          {ineligible.length > 0 && (
+            <Box sx={{ mt: 0.5 }}>
+              <MuiLink component="button" type="button" variant="caption" onClick={() => setShowIneligible((v) => !v)}>
+                {showIneligible ? 'Hide' : 'Show'} {ineligible.length} lesson{ineligible.length === 1 ? '' : 's'} without Challenge exercises (not eligible)
+              </MuiLink>
+              {showIneligible && (
+                <Typography variant="caption" color="text.secondary" component="div">{ineligible.map((l) => l.name).join(' · ')}</Typography>
+              )}
+            </Box>
+          )}
+        </>
       )}
-      {differs && record?.id && !locked && selected.size > 0 && (
-        <Typography variant="caption" color="warning.main">The saved selection differs from today's automatic one. Use Recalculate to update it.</Typography>
+      {outside.length > 0 && (
+        <Alert severity="info" variant="outlined" sx={{ mt: 1 }}
+          action={!locked ? <MuiButton size="small" onClick={() => setLessons([...selected].filter((id) => inScope.has(id)).map(Number))}>Remove</MuiButton> : undefined}>
+          {outside.length} saved lesson{outside.length === 1 ? ' is' : 's are'} outside this selection: {outside.map((id) => saved.get(id) ?? `Lesson #${id}`).join(', ')}.
+        </Alert>
       )}
       <HiddenRequired source="lessonIds" message="Lessons are required" />
     </Box>
@@ -773,8 +798,8 @@ function CampaignFormBody({ record }: { record?: Rec }) {
       <BasicsSection locked={locked} />
       <ScheduleSection record={record} live={live} ended={ended} />
       <SponsorsSection record={record} locked={locked} />
-      <WhereSection record={record} locked={locked} />
       <CurriculumSection record={record} locked={locked} />
+      <WhereSection record={record} locked={locked} />
       <RewardsSection live={live} ended={ended} />
       <PublishSection record={record} live={live} ended={ended} />
       <NotesSection />
@@ -792,15 +817,23 @@ const sameValue = (a: unknown, b: unknown, field: string) => {
 
 const toIso = (v: unknown) => (v ? new Date(String(v)).toISOString() : v);
 
-function campaignPayload(values: Rec): Rec {
+/** The fields that decide lesson_selection_mode. */
+const SELECTION_FIELDS = ['masterIds', 'mainIds', 'unitIds', 'lessonIds'];
+
+function campaignPayload(values: Rec, record?: Rec): Rec {
   const out: Rec = {};
   for (const f of CAMPAIGN_FIELDS) if (f in values) out[f] = values[f];
   out.fromDate = toIso(out.fromDate);
   out.toDate = toIso(out.toDate);
-  if (out.lessonSelectionMode === 'auto') {
-    out.masterIds = [];
-    out.mainIds = [];
-    out.unitIds = [];
+  // Rails lesson_selection_mode: manual when the lessons were narrowed down to units (masters, mains and units all
+  // picked: what Rails requires of manual), else auto (grades, subjects and lessons). Both keep the lessons chosen here.
+  // Worked out only for a new campaign or when those levels or the lessons change: an existing campaign keeps its saved
+  // mode otherwise (some were saved as manual without masters, mains or units; the mode is locked once live).
+  const levelsChanged = !record?.id || SELECTION_FIELDS.some((f) => !sameValue(out[f], record[f], f));
+  if ('lessonIds' in out) {
+    out.lessonSelectionMode = levelsChanged
+      ? [out.masterIds, out.mainIds, out.unitIds].every((v) => Array.isArray(v) && v.length) ? 'manual' : 'auto'
+      : record?.lessonSelectionMode;
   }
   return out;
 }
@@ -882,7 +915,7 @@ function useCampaignSave(record?: Rec, savedRewards: Rec[] = []) {
     }
 
     // Edit: send only what changed, so unchanged locked fields never trip the "live" checks.
-    const payload = campaignPayload(values);
+    const payload = campaignPayload(values, record);
     const changed: Rec = {};
     for (const [k, v] of Object.entries(payload)) if (!sameValue(v, record[k], k)) changed[k] = v;
     if (wantsPublish) delete changed.status;
@@ -1094,18 +1127,14 @@ function CampaignDetails() {
             ]} />
           </Section>
 
-          <Section title="Curriculum" subtitle={r.lessonSelectionMode === 'manual' ? 'Lessons picked by hand.' : 'Lessons chosen automatically from the grades and subjects.'}>
+          <Section title="Curriculum" subtitle="Countries, grades and subjects, optionally narrowed by masters, mains and units; then the lessons.">
             <Facts columns={1} items={[
-              ['Lesson selection', r.lessonSelectionMode === 'manual' ? 'Manual' : 'Auto'],
+              ['Countries', <ChipList key="co" ids={r.countryIds} labels={r.countryIdsLabels} />],
               ['Grades', <ChipList key="g" ids={r.gradeIds} labels={r.gradeIdsLabels} />],
               ['Subjects', <ChipList key="su" ids={r.subjectIds} labels={r.subjectIdsLabels} />],
-              ...(r.lessonSelectionMode === 'manual'
-                ? ([
-                  ['Masters', <ChipList key="m" ids={r.masterIds} labels={r.masterIdsLabels} />],
-                  ['Mains', <ChipList key="ma" ids={r.mainIds} labels={r.mainIdsLabels} />],
-                  ['Units', <ChipList key="u" ids={r.unitIds} labels={r.unitIdsLabels} />],
-                ] as Array<[string, ReactNode]>)
-                : []),
+              ['Masters', <ChipList key="m" ids={r.masterIds} labels={r.masterIdsLabels} empty="All" />],
+              ['Mains', <ChipList key="ma" ids={r.mainIds} labels={r.mainIdsLabels} empty="All" />],
+              ['Units', <ChipList key="u" ids={r.unitIds} labels={r.unitIdsLabels} empty="All" />],
               [`Lessons (${uniq(r.lessonIds).length})`, <ChipList key="l" ids={r.lessonIds} labels={r.lessonIdsLabels} empty="No lessons" />],
             ]} />
           </Section>

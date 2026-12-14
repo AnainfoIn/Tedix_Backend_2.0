@@ -20,6 +20,24 @@ import { randomInt } from 'crypto';
  */
 const time = (v: unknown) => (v instanceof Date ? v : v ? new Date(String(v)) : null);
 
+/**
+ * Sponsors added to a campaign (create, or new ones on edit) must be shown in the app now: Active and inside their
+ * contract today (India time, as the app checks it). Sponsors already on the campaign are kept as they are.
+ */
+export async function validateCampaignSponsors(ctx: HookContext, { values, current, input, add }: ValidateArgs): Promise<void> {
+  if (!('sponsorIds' in input) || input.sponsorIds === undefined) return;
+  const before = new Set(((current?.sponsorIds as unknown[]) ?? []).map(String));
+  const added = idsOf(values.sponsorIds).filter((id) => !before.has(String(id)));
+  if (!added.length) return;
+  const rows = await ctx.prisma.$queryRawUnsafe<Array<{ id: bigint; name: string; ok: boolean }>>(
+    `SELECT id, name, (status = true AND from_date_of_contract <= d AND to_date_of_contract >= d) AS ok
+     FROM sponsors, (SELECT ((now() AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date AS d) t WHERE id = ANY($1::bigint[])`,
+    added.map(String),
+  );
+  const bad = rows.filter((r) => !r.ok).map((r) => `“${r.name}”`);
+  if (bad.length) add('sponsorIds', `Only active sponsors whose contract covers today can be added: ${bad.join(', ')} ${bad.length === 1 ? 'is' : 'are'} inactive or outside the contract`);
+}
+
 export async function validateCampaignPlan(ctx: HookContext, { data, values, current, input, add }: ValidateArgs): Promise<void> {
   const lessonsSent = 'lessonIds' in input && input.lessonIds !== undefined;
   const status = Number(values.status);

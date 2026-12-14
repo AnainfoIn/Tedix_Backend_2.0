@@ -75,10 +75,12 @@ function Search() {
   );
 }
 
-/** Country in the top bar: the Curriculum screen shows this country's grades. */
+/**
+ * Country in the top bar: every screen that depends on a country (Dashboard, Curriculum, Lessons, Translation, the lesson
+ * pickers of the forms) follows it on the same page; changing it never navigates.
+ */
 function CountryButton() {
   const country = useCountry();
-  const navigate = useNavigate();
   const [countries, setCountries] = useState<Named[]>([]);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -100,7 +102,7 @@ function CountryButton() {
       </Button>
       <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
         {countries.map((c) => (
-          <MenuItem key={c.id} selected={c.id === country} onClick={() => { setCountry(c.id); setAnchor(null); navigate(`/curriculum?country=${c.id}`); }}>
+          <MenuItem key={c.id} selected={c.id === country} onClick={() => { setCountry(c.id); setAnchor(null); }}>
             {c.name}
           </MenuItem>
         ))}

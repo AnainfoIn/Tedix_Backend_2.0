@@ -57,13 +57,15 @@ describeDb('Periodic and Special Arena (e2e)', () => {
   };
   const inMinutes = (m: number) => new Date(Date.now() + m * 60_000).toISOString();
   const NOW = "(now() AT TIME ZONE 'UTC')";
-  const base = { audience: ['Students'], countryIds: [1], gradeIds: [1], subjectIds: [1], lessonSelectionMode: 'auto', sponsorIds: [1, 2, 3] };
+  const base = { audience: ['Students'], countryIds: [1], gradeIds: [1], subjectIds: [1], lessonSelectionMode: 'auto', sponsorIds: [1] };
 
   /** A Draft campaign made with the admin API (the 4 rewards added), published, its start moved to the past. */
   async function liveCampaign(name: string, arenaType: 'periodic' | 'special', lessonIds: number[], extra: object = {}) {
     const r = await admin.post('/campaigns', { name, arenaType, fromDate: inMinutes(1), toDate: inMinutes(7 * 1440), status: 0, ...base, lessonIds, ...extra });
     expect([r.status, r.body.errors]).toEqual([201, undefined]);
     const id = r.body.data.id as number;
+    // Sponsors 2 and 3 linked as if they had been active when added, then switched off / ended: the app must hide them.
+    await x(`INSERT INTO sponsor_campaigns (sponsor_id, campaign_id, created_at, updated_at) VALUES (2, ${id}, ${NOW}, ${NOW}), (3, ${id}, ${NOW}, ${NOW})`);
     for (const rewardType of [0, 1, 2, 3]) {
       const rw = await admin.post('/campaign_rewards', { campaignId: id, rewardType, prizeType: 1, xpAmount: 10, winnerCount: 1 });
       expect([rw.status, rw.body.errors]).toEqual([201, undefined]);
@@ -207,6 +209,10 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     const refused2 = await admin.post('/campaigns', { name: 'Bad 2', arenaType: 'periodic', fromDate: inMinutes(5), toDate: inMinutes(1440), status: 0, ...base, lessonIds: [3] });
     expect(refused2.body.errors.lessonIds[0]).toMatch(/not eligible/);
 
+    // Only sponsors shown in the app now can be added: Active and inside their contract.
+    const badSponsors = await admin.post('/campaigns', { name: 'Bad sponsors', arenaType: 'periodic', fromDate: inMinutes(5), toDate: inMinutes(1440), status: 0, ...base, sponsorIds: [1, 2, 3], lessonIds: [1, 2] });
+    expect(badSponsors.status).toBe(422);
+    expect(badSponsors.body.errors.sponsorIds[0]).toMatch(/“Off Corp”, “Expired” are inactive or outside the contract/);
     const ok = await admin.post('/campaigns', { name: 'Draft ok', arenaType: 'periodic', fromDate: inMinutes(5), toDate: inMinutes(1440), status: 0, ...base, lessonIds: [1, 2] });
     expect(ok.status).toBe(201);
     const stored = (await admin.get(`/campaign-plan/${ok.body.data.id}`)).body;

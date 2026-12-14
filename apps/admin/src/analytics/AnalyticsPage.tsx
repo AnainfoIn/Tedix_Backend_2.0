@@ -21,17 +21,9 @@ const EMPTY = 'No data for this period yet.';
 const today = () => new Date().toISOString().slice(0, 10);
 
 /** Menu entries of the Analytics group, in the old ActiveAdmin priority order. */
-export const ANALYTICS_PAGES: Array<{ key: string; label: string }> = [
-  { key: 'app-users', label: 'App Users' },
-  { key: 'subscriptions', label: 'Subscriptions' },
-  { key: 'engagement', label: 'Engagement Overview' },
-  { key: 'retention', label: 'Sign-ups & Retention' },
-  { key: 'lessons', label: 'Lessons' },
-  { key: 'puzzle-mix', label: 'Puzzle Mix' },
-  { key: 'weekly-challenges', label: 'Weekly Challenges' },
-  { key: 'competitions', label: 'Competitions' },
-  { key: 'shadows-shields', label: 'Shadows & Shields' },
-];
+import { ANALYTICS_PAGES } from './pages';
+
+export { ANALYTICS_PAGES };
 
 export function AnalyticsPage() {
   const { page = '' } = useParams();

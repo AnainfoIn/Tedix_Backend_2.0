@@ -388,6 +388,11 @@ export interface GenerateOptions {
   strict?: boolean;
   /** Options of a group must differ (always on when strict; the student app turns it on for every template). */
   distinct?: boolean;
+  /**
+   * Stop once this many questions are found, keeping the attempts of `count`. With the same seed the
+   * first questions are exactly those of the full run: a quick "can it make a question?" check.
+   */
+  stopAfter?: number;
 }
 export interface GenerateResult {
   variants: Variant[];
@@ -424,7 +429,7 @@ export function generate(t: QuestionTemplate, opts: GenerateOptions = {}): Gener
     const values = solve(c, Object.fromEntries(c.random.map((v) => [v.name, opts.first![v.name]])));
     if (values) add(values);
   }
-  const limit = Math.min(space(c), requested);
+  const limit = Math.min(space(c), requested, opts.stopAfter != null ? Math.max(1, Math.floor(opts.stopAfter)) : Infinity);
   const attempts = 500 + requested * 500;
   for (let i = 0; i < attempts && variants.length < limit; i++) {
     const picked: Record<string, number> = {};

@@ -7,7 +7,7 @@ import { RaRecord, RecordContextProvider, useDataProvider } from 'react-admin';
 import { Link } from 'react-router-dom';
 import { checkLatex } from '../latex/insertContent';
 import { LatexEditor } from '../workspace/LatexEditor';
-import { MICRO_LESSON } from '../workspace/MicroLessonWorkspace';
+import { MICRO_LESSON } from '../workspace/workspaceUi';
 
 type Rec = Record<string, any>;
 export type LevelKey = 'grades' | 'subjects' | 'masters' | 'mains' | 'units' | 'lessons';

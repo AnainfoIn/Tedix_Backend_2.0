@@ -4,7 +4,7 @@ import {
   InputLabel, LinearProgress, MenuItem, Select, Stack, Typography,
 } from '@mui/material';
 import { useState } from 'react';
-import { Code, shortCode } from './MicroLessonWorkspace';
+import { Code, shortCode } from './workspaceUi';
 import { Language, setOriginalLanguage, translateLesson, TranslateResult, Workspace } from './types';
 
 /** "Translate “…”" pop-up: target languages, what to translate, then progress per language. */

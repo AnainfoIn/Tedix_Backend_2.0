@@ -24,17 +24,6 @@ export interface PlanLessonOption {
   eligible: boolean;
 }
 
-export const fetchPlanLessons = (query: { unitIds?: unknown[]; ids?: unknown[] }) => {
-  const params = new URLSearchParams();
-  if (query.unitIds?.length) params.set('unitIds', uniq(query.unitIds).join(','));
-  if (query.ids?.length) params.set('ids', uniq(query.ids).join(','));
-  return apiFetch<PlanLessonOption[]>(`/campaign-plan/lessons?${params}`);
-};
-
-/** How a lesson reads in the picker: its Challenge exercises, or why it can't be picked. */
-export const eligibilityText = (o: Pick<PlanLessonOption, 'challengeExercises'>) =>
-  o.challengeExercises > 0 ? `${o.challengeExercises} Challenge exercise${o.challengeExercises === 1 ? '' : 's'}` : 'not eligible: no Challenge exercises';
-
 interface Slot { position: number; exerciseId: number; lessonId: number; source: 'challenge' | 'template'; exerciseName: string; lessonName: string }
 interface Plan {
   ok: boolean;

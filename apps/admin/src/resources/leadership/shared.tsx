@@ -26,14 +26,19 @@ export type Option = { id: number; name: string; [key: string]: any };
 
 // ------------------------------------------------------------------ data
 
-/** Every row of a list (up to `max`), page by page; the API returns at most 200 per page. */
+/**
+ * Every row of a list (up to `max`); the API returns at most 200 per page. The first page tells the total, then the
+ * other pages are fetched at once (not one after another); rows in the same order as before.
+ */
 export async function fetchAll(resource: string, filter: Rec = {}, max = 2000, sort: { field: string; order: 'ASC' | 'DESC' } = { field: 'id', order: 'ASC' }): Promise<Rec[]> {
-  const out: Rec[] = [];
-  for (let page = 1; out.length < max; page++) {
-    const { data, total } = await dataProvider.getList(resource, { pagination: { page, perPage: 200 }, sort, filter });
-    out.push(...data);
-    if (!data.length || out.length >= (total ?? 0)) break;
-  }
+  const PER_PAGE = 200;
+  const get = (page: number) => dataProvider.getList(resource, { pagination: { page, perPage: PER_PAGE }, sort, filter });
+  const first = await get(1);
+  const out: Rec[] = [...first.data];
+  const wanted = Math.min(max, first.total ?? first.data.length);
+  if (first.data.length < PER_PAGE || out.length >= wanted) return out;
+  const pages = Array.from({ length: Math.ceil(wanted / PER_PAGE) - 1 }, (_, i) => i + 2);
+  for (const r of await Promise.all(pages.map(get))) out.push(...r.data);
   return out;
 }
 

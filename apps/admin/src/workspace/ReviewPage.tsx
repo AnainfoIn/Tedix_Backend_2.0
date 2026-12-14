@@ -9,7 +9,7 @@ import { Title, useCanAccess, useNotify } from 'react-admin';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { LatexPreview } from '../latex/LatexInput';
 import { checkLatex } from '../latex/insertContent';
-import { Code, MICRO_LESSON, shortCode, ToneChip } from './MicroLessonWorkspace';
+import { Code, MICRO_LESSON, shortCode, ToneChip } from './workspaceUi';
 import {
   indexTranslations, ItemType, loadWorkspace, QUESTION_FIELDS, saveTranslation, sourceFields, Status, STATUS_LABEL, STATUS_TONE,
   translateLesson, Workspace,

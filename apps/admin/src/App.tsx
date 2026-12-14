@@ -4,13 +4,12 @@ import FolderOpenIcon from '@mui/icons-material/FolderOpen';
 import ListAltIcon from '@mui/icons-material/ListAlt';
 import PublicIcon from '@mui/icons-material/Public';
 import { Navigate, Route } from 'react-router-dom';
-import { AnalyticsPage } from './analytics/AnalyticsPage';
 import { ContentDashboard } from './dashboard/ContentDashboard';
 import NotificationsIcon from '@mui/icons-material/Notifications';
 import { NotificationCreate, NotificationEdit, NotificationList, NotificationShow } from './resources/notifications';
 import { Admin, CustomRoutes, Layout, LayoutProps, Resource } from 'react-admin';
+import { lazyPage } from './lazyPage';
 import { authProvider } from './authProvider';
-import { CurriculumPage } from './curriculum/CurriculumPage';
 import { TopBar } from './curriculum/TopBar';
 import { lightTheme } from './theme';
 import { LEVEL_ORDER, LEVELS } from './contents/levels';
@@ -21,19 +20,8 @@ import { LoginPage } from './LoginPage';
 import { AppMenu, RESOURCE_LABELS } from './Menu';
 import { RESOURCES } from '../../api/src/admin/records/defs';
 import { pagesFor } from './records/pages';
-import { MicroLessonShow } from './workspace/MicroLessonWorkspace';
-import { ReviewPage } from './workspace/ReviewPage';
-import { MicroLessonSearch } from './curriculum/MicroLessonSearch';
-import { TranslationPage } from './translation/TranslationPage';
-import { LessonsPage } from './lessons/LessonsPage';
 import { AdminUserCreate, AdminUserEdit, AdminUserList, AdminUserShow } from './resources/adminUsers';
 import { RoleList } from './resources/roles';
-import { AccountPage } from './resources/account';
-import { CampaignCreate, CampaignEdit, CampaignList, CampaignShow } from './resources/leadership/campaigns';
-import { SponsorCreate, SponsorEdit, SponsorList, SponsorShow } from './resources/leadership/sponsors';
-import { WeeklyChallengeCreate, WeeklyChallengeEdit, WeeklyChallengeList, WeeklyChallengeShow } from './resources/leadership/weeklyChallenges';
-import { TipCompetitionCreate, TipCompetitionEdit, TipCompetitionList, TipCompetitionShow } from './resources/leadership/tipCompetitions';
-import { MonthlyRewardCreate, MonthlyRewardEdit, MonthlyRewardList, MonthlyRewardShow } from './resources/leadership/monthlyRewards';
 import {
   ShadowCategoryCreate, ShadowCategoryEdit, ShadowCategoryList, ShadowCategoryShow, ShadowCreate, ShadowEdit, ShadowList, ShadowShow,
   ShieldCreate, ShieldEdit, ShieldList, ShieldShow,
@@ -47,6 +35,39 @@ import { FeedbackList, InboxShow, ProblemReportList, RatingList } from './resour
 import {
   AboutUsCreate, AboutUsEdit, AboutUsList, AboutUsShow, AuthorsCreate, AuthorsEdit, AuthorsList, AuthorsShow, TermsCreate, TermsEdit, TermsList, TermsShow,
 } from './resources/general/legal';
+
+/**
+ * Pages loaded when first opened (their own JavaScript files), so the panel starts with the code of the Dashboard and
+ * the menu only: the curriculum screens, the micro lesson workspace (editors, LaTeX), analytics and the competition forms.
+ */
+const AnalyticsPage = lazyPage(() => import('./analytics/AnalyticsPage').then((m) => m.AnalyticsPage));
+const CurriculumPage = lazyPage(() => import('./curriculum/CurriculumPage').then((m) => m.CurriculumPage));
+const MicroLessonShow = lazyPage(() => import('./workspace/MicroLessonWorkspace').then((m) => m.MicroLessonShow));
+const ReviewPage = lazyPage(() => import('./workspace/ReviewPage').then((m) => m.ReviewPage));
+const MicroLessonSearch = lazyPage(() => import('./curriculum/MicroLessonSearch').then((m) => m.MicroLessonSearch));
+const TranslationPage = lazyPage(() => import('./translation/TranslationPage').then((m) => m.TranslationPage));
+const LessonsPage = lazyPage(() => import('./lessons/LessonsPage').then((m) => m.LessonsPage));
+const AccountPage = lazyPage(() => import('./resources/account').then((m) => m.AccountPage));
+const CampaignCreate = lazyPage(() => import('./resources/leadership/campaigns').then((m) => m.CampaignCreate));
+const CampaignEdit = lazyPage(() => import('./resources/leadership/campaigns').then((m) => m.CampaignEdit));
+const CampaignList = lazyPage(() => import('./resources/leadership/campaigns').then((m) => m.CampaignList));
+const CampaignShow = lazyPage(() => import('./resources/leadership/campaigns').then((m) => m.CampaignShow));
+const WeeklyChallengeCreate = lazyPage(() => import('./resources/leadership/weeklyChallenges').then((m) => m.WeeklyChallengeCreate));
+const WeeklyChallengeEdit = lazyPage(() => import('./resources/leadership/weeklyChallenges').then((m) => m.WeeklyChallengeEdit));
+const WeeklyChallengeList = lazyPage(() => import('./resources/leadership/weeklyChallenges').then((m) => m.WeeklyChallengeList));
+const WeeklyChallengeShow = lazyPage(() => import('./resources/leadership/weeklyChallenges').then((m) => m.WeeklyChallengeShow));
+const SponsorCreate = lazyPage(() => import('./resources/leadership/sponsors').then((m) => m.SponsorCreate));
+const SponsorEdit = lazyPage(() => import('./resources/leadership/sponsors').then((m) => m.SponsorEdit));
+const SponsorList = lazyPage(() => import('./resources/leadership/sponsors').then((m) => m.SponsorList));
+const SponsorShow = lazyPage(() => import('./resources/leadership/sponsors').then((m) => m.SponsorShow));
+const TipCompetitionCreate = lazyPage(() => import('./resources/leadership/tipCompetitions').then((m) => m.TipCompetitionCreate));
+const TipCompetitionEdit = lazyPage(() => import('./resources/leadership/tipCompetitions').then((m) => m.TipCompetitionEdit));
+const TipCompetitionList = lazyPage(() => import('./resources/leadership/tipCompetitions').then((m) => m.TipCompetitionList));
+const TipCompetitionShow = lazyPage(() => import('./resources/leadership/tipCompetitions').then((m) => m.TipCompetitionShow));
+const MonthlyRewardCreate = lazyPage(() => import('./resources/leadership/monthlyRewards').then((m) => m.MonthlyRewardCreate));
+const MonthlyRewardEdit = lazyPage(() => import('./resources/leadership/monthlyRewards').then((m) => m.MonthlyRewardEdit));
+const MonthlyRewardList = lazyPage(() => import('./resources/leadership/monthlyRewards').then((m) => m.MonthlyRewardList));
+const MonthlyRewardShow = lazyPage(() => import('./resources/leadership/monthlyRewards').then((m) => m.MonthlyRewardShow));
 
 const CUSTOM_PAGES: Record<string, object> = {
   // Cities & Schools, Languages, Student Feedback, Legal & About. Problem reports and feedback keep

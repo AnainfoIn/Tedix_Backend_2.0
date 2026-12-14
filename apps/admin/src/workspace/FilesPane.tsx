@@ -4,7 +4,7 @@ import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline';
 import { Alert, Box, Button, CircularProgress, Link as MuiLink, Stack, Typography } from '@mui/material';
 import { ReactNode, useState } from 'react';
 import { useDataProvider, useNotify, useRefresh } from 'react-admin';
-import { ToneChip } from './MicroLessonWorkspace';
+import { ToneChip } from './workspaceUi';
 import { Language } from './types';
 
 type Rec = Record<string, any>;

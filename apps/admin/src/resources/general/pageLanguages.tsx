@@ -7,7 +7,7 @@ import { Form, useNotify } from 'react-admin';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { ApiError, apiFetch } from '../../api';
 import { C } from '../../theme';
-import { Code, shortCode, ToneChip } from '../../workspace/MicroLessonWorkspace';
+import { Code, shortCode, ToneChip } from '../../workspace/workspaceUi';
 import { Language, STATUS_LABEL, STATUS_TONE, Status } from '../../workspace/types';
 import { HtmlView, Rec, RichTextInput, plainText } from '../leadership/shared';
 
