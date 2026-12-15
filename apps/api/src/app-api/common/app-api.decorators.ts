@@ -21,6 +21,7 @@ export const APP_TAGS = {
   weeklyChallenge: 'App - Weekly Challenge',
   periodicArena: 'App - Periodic Arena',
   specialArena: 'App - Special Arena',
+  tipCompetitions: 'App - TIP Competitions',
   sponsors: 'App - Sponsors',
 } as const;
 

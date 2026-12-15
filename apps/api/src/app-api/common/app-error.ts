@@ -56,6 +56,10 @@ export const ERROR_CODES = {
   CHALLENGE_NOT_AVAILABLE: 'This Weekly Challenge is not live (not started yet, ended or closed)',
   CAMPAIGN_NOT_AVAILABLE: 'This competition is not live (not started yet, ended or closed)',
   PAYMENT_REQUIRED: 'A subscription is needed to enter (Paid or Learning subscription)',
+  TIP_COMPETITION_NOT_OPEN: 'This TIP competition is not open for entries (not started, ended or closed)',
+  ALREADY_SUBMITTED: 'An entry was already sent for this competition',
+  TIP_ENTRIES_HIDDEN: 'The other entries are shown after sending yours, or when submissions end',
+  REWARD_NOT_CLAIMABLE: 'This reward cannot be claimed (results not final, an XP reward, or already claimed)',
   INTERNAL_ERROR: 'Something went wrong on our side',
 } as const;
 

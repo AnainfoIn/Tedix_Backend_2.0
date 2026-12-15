@@ -6,6 +6,8 @@ import { LoginEffectsService } from './accounts/login-effects.service';
 import { SessionService } from './accounts/session.service';
 import { AuthController } from './auth/auth.controller';
 import { AuthService } from './auth/auth.service';
+import { TipCompetitionsController } from './tip-competitions/tip-competitions.controller';
+import { TipCompetitionsService } from './tip-competitions/tip-competitions.service';
 import { GoogleAuthService } from './auth/google-auth.service';
 import { GoogleIdTokenService, GoogleKeysService } from './auth/google-id-token.service';
 import { PasswordResetService } from './auth/password-reset.service';
@@ -47,13 +49,14 @@ import { SponsorsService } from './sponsors/sponsors.service';
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
     LoginEffectsService,
     SessionService,
     AuthService,
+    TipCompetitionsService,
     GoogleAuthService,
     GoogleIdTokenService,
     GoogleKeysService,

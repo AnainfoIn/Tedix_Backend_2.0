@@ -13,6 +13,8 @@ export const REWARD = { pending: 0, claimed: 1, shipped: 2, delivered: 3, credit
 
 export interface CompetitionState {
   status: number;
+  /** When missing, treated as started. */
+  startDate?: Date | string | null;
   endDate: Date | string | null;
   rewardsFinalized: boolean | null;
 }
@@ -39,12 +41,22 @@ export function editBlockedReason(c: CompetitionState, now = new Date()): string
   }
 }
 
-/** Why "Close now" is not possible; null when it is. Same rule as Rails' auto-close job: published and past its end date. */
+/** A published competition whose window is running (started, before its end). */
+export function isLive(c: CompetitionState, now = new Date()): boolean {
+  const started = !c.startDate || new Date(c.startDate) <= now;
+  return stageOf(c, now) === 'scheduled_or_open' && started;
+}
+
+/**
+ * Why "End now" is not possible; null when it is: a live competition (ended early: submissions stop at once and
+ * its end becomes now) or one past its end that is not closed yet (as Rails' auto-close job).
+ */
 export function closeBlockedReason(c: CompetitionState, now = new Date()): string | null {
   const stage = stageOf(c, now);
-  if (stage === 'ended') return null;
+  if (stage === 'ended' || isLive(c, now)) return null;
   if (stage === 'review' || stage === 'finalized') return 'The competition is already closed.';
-  return 'Only a published competition whose end date has passed can be closed here.';
+  if (stage === 'scheduled_or_open') return 'The competition has not started yet: edit it or set it back to Draft instead.';
+  return 'Only a published competition can be ended.';
 }
 
 /** Why Finalize is not possible now; null when it is. */
