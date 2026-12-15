@@ -24,10 +24,11 @@ describe('TIP reward rules', () => {
       expect(editBlockedReason({ status: 2, endDate: past, rewardsFinalized: true }, now)).toMatch(/finalized/);
     });
 
-    it('closes only a published competition that has ended', () => {
+    it('ends a live competition early, or closes one past its end; never a draft, a scheduled or a closed one', () => {
       expect(closeBlockedReason({ status: 1, endDate: past, rewardsFinalized: false }, now)).toBeNull();
-      expect(closeBlockedReason({ status: 1, endDate: future, rewardsFinalized: false }, now)).toMatch(/end date has passed/);
-      expect(closeBlockedReason({ status: 0, endDate: past, rewardsFinalized: false }, now)).toMatch(/end date has passed/);
+      expect(closeBlockedReason({ status: 1, startDate: past, endDate: future, rewardsFinalized: false }, now)).toBeNull();
+      expect(closeBlockedReason({ status: 1, startDate: future, endDate: future, rewardsFinalized: false }, now)).toMatch(/not started yet/);
+      expect(closeBlockedReason({ status: 0, endDate: past, rewardsFinalized: false }, now)).toMatch(/Only a published/);
       expect(closeBlockedReason({ status: 2, endDate: past, rewardsFinalized: false }, now)).toMatch(/already closed/);
     });
 

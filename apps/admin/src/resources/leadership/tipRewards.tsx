@@ -96,8 +96,8 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
             <Action reason={c.finalizeBlockedReason}>
               <Button variant="contained" sx={{ whiteSpace: 'nowrap' }} disabled={busy || !!c.finalizeBlockedReason} onClick={() => setFinalizing(true)}>Finalize rewards</Button>
             </Action>
-          ) : c.stage === 'ended' ? (
-            <Button variant="contained" sx={{ whiteSpace: 'nowrap' }} disabled={busy} onClick={() => setClosing(true)}>Close competition now</Button>
+          ) : (c.stage === 'ended' || c.stage === 'scheduled_or_open') && !c.closeBlockedReason ? (
+            <Button variant="contained" color="warning" sx={{ whiteSpace: 'nowrap' }} disabled={busy} onClick={() => setClosing(true)}>End now</Button>
           ) : undefined
         }
       >
@@ -241,13 +241,15 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
 
       <ConfirmDialog
         open={closing}
-        title="Close the competition now?"
+        title="End the competition now?"
         busy={busy}
-        confirmLabel="Close competition"
+        confirmLabel="End now"
+        danger
         onClose={() => setClosing(false)}
-        onConfirm={async () => (await run('/close', { method: 'POST' }, 'Competition closed', { refreshRecord: true })) === true && setClosing(false)}
+        onConfirm={async () => (await run('/close', { method: 'POST' }, 'Competition ended: you can now reward the entries', { refreshRecord: true })) === true && setClosing(false)}
       >
-        Its end date has passed, so students can no longer submit. Closing it now does what the scheduled job would do within a few minutes, and lets you start assigning rewards.
+        Submissions stop at once and its end time becomes now. Entries already sent are kept; a student still uploading one gets
+        "this competition was ended" and nothing of theirs is kept. You can then reward the entries and finalize. This cannot be undone.
       </ConfirmDialog>
 
       <ConfirmDialog
@@ -311,12 +313,12 @@ function StageBanner({ stage, summary }: { stage: Stage; summary: Overview['summ
   switch (stage) {
     case 'draft':
     case 'scheduled_or_open':
-      return <Alert severity="info">Rewards are assigned after the competition closes. Entries are listed below as they come in.</Alert>;
+      return <Alert severity="info">Rewards are assigned once submissions end (at the end time, or with End now). Entries are listed below as they come in.</Alert>;
     case 'ended':
       return (
-        <Alert severity="warning">
-          <AlertTitle>Ended, not closed yet</AlertTitle>
-          The end date has passed. A scheduled job closes it within a few minutes, or close it now to start assigning rewards.
+        <Alert severity="info">
+          <AlertTitle>Submissions ended</AlertTitle>
+          The end time has passed: it is closed as you continue, and you can reward the entries.
         </Alert>
       );
     case 'review':

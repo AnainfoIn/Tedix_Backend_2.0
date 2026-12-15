@@ -1,5 +1,6 @@
 import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { randomInt } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { md5Base64, ObjectStore, objectStoreFromEnv } from './object-store';
 
@@ -104,6 +105,48 @@ export class StorageService {
     const old = await this.prisma.storageAttachment.findMany({ where: { recordType, recordId, name } });
     await this.prisma.storageAttachment.create({ data: { name, recordType, recordId, blobId: blob.id } });
     for (const attachment of old) await this.detach(attachment.id, attachment.blobId);
+  }
+
+  /**
+   * Two-step attach, for a record created in a transaction that may still refuse it: upload the file as a blob
+   * nothing uses yet, then attachBlob inside the record's transaction (record and file appear together), or
+   * discardBlob when the transaction refused it (no file is left behind).
+   */
+  async uploadBlob(file: UploadedFile): Promise<bigint> {
+    if (!this.store.configured) {
+      throw new ServiceUnavailableException('File storage is not configured yet, so files cannot be uploaded.');
+    }
+    const key = railsBlobKey();
+    await this.store.put(key, file.buffer, file.mimetype, file.originalname);
+    const blob = await this.prisma.storageBlob.create({
+      data: {
+        key,
+        filename: file.originalname,
+        contentType: file.mimetype,
+        metadata: JSON.stringify({ identified: true }),
+        byteSize: BigInt(file.size),
+        checksum: md5Base64(file.buffer),
+        serviceName: RAILS_SERVICE_NAME,
+      },
+    });
+    return blob.id;
+  }
+
+  /** Attaches an uploaded blob to a record, in the caller's transaction (has_one_attached: a new record has none yet). */
+  async attachBlob(db: Prisma.TransactionClient, recordType: string, recordId: bigint, name: string, blobId: bigint): Promise<void> {
+    await db.$executeRaw`
+      INSERT INTO active_storage_attachments (name, record_type, record_id, blob_id, created_at)
+      VALUES (${name}, ${recordType}, ${recordId}, ${blobId}, (now() AT TIME ZONE 'UTC'))`;
+  }
+
+  /** Deletes an uploaded blob that no record uses (the refused case of uploadBlob). */
+  async discardBlob(blobId: bigint): Promise<void> {
+    if (await this.prisma.storageAttachment.count({ where: { blobId } })) return;
+    const blob = await this.prisma.storageBlob.delete({ where: { id: blobId } }).catch(() => null);
+    if (!blob) return;
+    await this.store.remove(blob.key).catch((error: unknown) =>
+      this.logger.warn(`Could not delete file ${blob.key}: ${error instanceof Error ? error.message : error}`),
+    );
   }
 
   /** Removes every attachment of a record, e.g. when it is deleted (Rails purges them too). */

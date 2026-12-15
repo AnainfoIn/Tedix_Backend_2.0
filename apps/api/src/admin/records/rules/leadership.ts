@@ -130,8 +130,38 @@ const tipLifecycle = lifecycleHooks({
   liveWords: 'visible to students',
 });
 
+/**
+ * TIP competitions are stricter than Rails: once live (published and started) nothing can be edited, not even the end
+ * date or the description: the only change is "End now" (rewards page), which ends it at once. Once closed or ended,
+ * nothing changes either (the results are handled on the rewards page).
+ */
+function validateTipFrozen({ values, input, files, current, add }: { values: Record<string, unknown>; input: Record<string, unknown>; files: Record<string, unknown[] | undefined>; current: Record<string, unknown> | null; add: (f: string, m: string) => void }): boolean {
+  if (!current) return false;
+  const now = new Date();
+  const status = Number(current.status);
+  const start = current.startDate ? new Date(String(current.startDate)) : null;
+  const end = current.endDate ? new Date(String(current.endDate)) : null;
+  const over = status === 2 || (status === 1 && !!end && end <= now);
+  const live = !over && status === 1 && !!start && start <= now;
+  if (!live && !over) return false;
+  const message = over
+    ? 'cannot be changed once the TIP competition has ended'
+    : 'cannot be changed once the TIP competition is live: use "End now" on the competition page to stop it early';
+  const sameValue = (a: unknown, b: unknown) =>
+    a instanceof Date || b instanceof Date || /^\d{4}-\d{2}-\d{2}T/.test(String(a ?? '')) || /^\d{4}-\d{2}-\d{2}T/.test(String(b ?? ''))
+      ? new Date(String(a)).getTime() === new Date(String(b)).getTime()
+      : String(a ?? '') === String(b ?? '');
+  for (const field of Object.keys(input)) {
+    if (field in values && field in current && !sameValue(values[field], current[field])) add(field, `${field === 'endDate' ? 'End date' : field === 'startDate' ? 'Start date' : field === 'title' ? 'Name' : field.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase())} ${message}`);
+  }
+  if (files.contentFile?.length) add('contentFile', `Content file ${message}`);
+  return true;
+}
+
 registerHooks('tip_competitions', {
   async validate(ctx, args) {
+    // Frozen (live or over): every change is refused above; the softer Rails rules (extend the end...) do not apply.
+    if (validateTipFrozen(args)) return;
     await tipLifecycle.validate!(ctx, args);
     const { values, files, add, current } = args;
     const file = files.contentFile?.[0];

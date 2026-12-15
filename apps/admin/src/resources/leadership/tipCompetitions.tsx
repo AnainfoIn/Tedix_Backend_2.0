@@ -25,7 +25,7 @@ const NOTES = {
   draft: 'Not visible to students until it is published.',
   scheduled: 'Published: students see it and can submit from the start date.',
   live: 'Open: students can submit their entries.',
-  ended: 'The end date has passed. It is closed automatically; then rewards can be assigned.',
+  ended: 'The end date has passed: submissions are over and rewards can be assigned.',
   closed: 'Closed: no more submissions.',
 };
 
@@ -152,7 +152,7 @@ function ScheduleSection({ record, live, ended }: { record?: Rec; live: boolean;
     <Section title="Schedule" subtitle={`Students can submit between these times. Times are in your time zone (${TIME_ZONE}).`}>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 0, sm: 2 }}>
         <DateTimeInput source={FROM} label="Start" validate={[required(), startCheck]} disabled={live || ended} helperText={live ? 'Fixed once open' : 'Now or later'} fullWidth />
-        <DateTimeInput source={TO} label="End" validate={[required(), endCheck]} disabled={ended} helperText={live ? 'Can only be extended' : 'After the start'} fullWidth />
+        <DateTimeInput source={TO} label="End" validate={[required(), endCheck]} disabled={live || ended} helperText={live ? 'Fixed once open: use End now to stop it early' : 'After the start'} fullWidth />
       </Stack>
     </Section>
   );
@@ -170,8 +170,8 @@ function PublishSection({ record, live, ended }: { record?: Rec; live: boolean; 
         label="Status"
         choices={choices}
         validate={[required(), publishCheck]}
-        disabled={ended}
-        helperText={ended ? 'Closed or ended: final. Rewards are handled on the competition page.' : live ? 'Close it to stop submissions early; rewards can then be assigned.' : 'Draft: only admins see it. Published: students see it from the start date.'}
+        disabled={live || ended}
+        helperText={ended ? 'Closed or ended: final. Rewards are handled on the competition page.' : live ? 'Open: use End now on the competition page to stop it early.' : 'Draft: only admins see it. Published: students see it from the start date.'}
       />
     </Section>
   );
@@ -184,16 +184,18 @@ function TipForm({ record, submissions }: { record?: Rec; submissions: number })
   return (
     <FormColumn>
       {ended ? (
-        <Alert severity="warning" sx={{ mb: 2 }}><AlertTitle>Editing restricted</AlertTitle>This competition is closed or has ended. Only its description can still change.</Alert>
-      ) : locked ? (
+        <Alert severity="warning" sx={{ mb: 2 }}><AlertTitle>Editing restricted</AlertTitle>This competition is closed or has ended: nothing can be edited. Rewards are handled on the competition page.</Alert>
+      ) : live ? (
         <Alert severity="warning" sx={{ mb: 2 }}>
-          <AlertTitle>{live ? 'This competition is open' : 'Students have already submitted'}</AlertTitle>
-          The name, content and start are locked. You can update the description, extend the end date or close it early.
+          <AlertTitle>This competition is open</AlertTitle>
+          Nothing can be edited while it is live. To stop it early, use End now on the competition page.
         </Alert>
+      ) : locked ? (
+        <Alert severity="warning" sx={{ mb: 2 }}><AlertTitle>Students have already submitted</AlertTitle>The name, content and start are locked.</Alert>
       ) : null}
       <Section title="Basics">
         <TextInput source="title" label="Name" validate={[required(), minLength(2, 'At least 2 characters'), maxLength(100)]} disabled={locked} helperText="2–100 characters, unique" fullWidth />
-        <TextInput source="description" label="Description" multiline minRows={3} validate={[required(), maxLength(1000)]} helperText="Up to 1000 characters. Shown to students with the competition." fullWidth />
+        <TextInput source="description" label="Description" multiline minRows={3} validate={[required(), maxLength(1000)]} disabled={live || ended} helperText="Up to 1000 characters. Shown to students with the competition." fullWidth />
       </Section>
       <ContentSection locked={locked} />
       <ScheduleSection record={record} live={live} ended={ended} />

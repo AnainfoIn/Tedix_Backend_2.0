@@ -63,6 +63,8 @@ export class TipRewardsService {
   // ------------------------------------------------------------------ read
 
   async overview(competitionId: bigint) {
+    // One past its end is closed now (Rails' auto-close job does it every few minutes): rewards can be assigned at once.
+    if (stageOf(await this.competition(this.prisma, competitionId)) === 'ended') await this.prisma.$transaction((tx) => this.lockCompetition(tx, competitionId));
     const competition = await this.competition(this.prisma, competitionId);
     const submissions = await this.prisma.$queryRawUnsafe<
       Array<{ id: bigint; accountId: bigint; email: string | null; userName: string | null; description: string | null; submittedAt: Date | null }>
@@ -253,7 +255,12 @@ export class TipRewardsService {
       let xp = 0;
       for (const r of rewards) {
         if (r.prizeType !== PRIZE.xp || r.status !== REWARD.pending || !r.xpAmount) continue;
-        await tx.$executeRawUnsafe('UPDATE accounts SET total_xp = COALESCE(total_xp, 0) + $1, updated_at = now() WHERE id = $2', r.xpAmount, r.accountId);
+        // As every XP credit: the Learning subscription (1000 XP) follows the new total.
+        await tx.$executeRawUnsafe(
+          'UPDATE accounts SET total_xp = COALESCE(total_xp, 0) + $1, learning_premium = (COALESCE(total_xp, 0) + $1) >= 1000, updated_at = now() WHERE id = $2',
+          r.xpAmount,
+          r.accountId,
+        );
         await tx.$executeRawUnsafe(`UPDATE tip_competition_reward_allocations SET status = ${REWARD.credited}, updated_at = now() WHERE id = $1`, r.id);
         credited += 1;
         xp += r.xpAmount;
@@ -266,15 +273,19 @@ export class TipRewardsService {
   }
 
   /**
-   * Close an ended competition now (published, end date passed), as Rails' auto-close job does every
-   * 5 minutes, so the admin does not have to wait for it before assigning rewards.
+   * End now: a live competition ends at once (closed; its end becomes now, so students see when it really ended).
+   * Holding the competition row, it is decided either before or after a student's submission, never in between:
+   * a submission saved first counts, one still uploading is refused. A competition already past its end is just closed.
    */
   async close(competitionId: bigint) {
     await this.prisma.$transaction(async (tx) => {
-      const competition = await this.lockCompetition(tx, competitionId);
+      const competition = await this.competition(tx, competitionId, true);
       const reason = closeBlockedReason(competition);
       if (reason) baseError(reason);
-      await tx.$executeRawUnsafe(`UPDATE tip_competitions SET status = ${COMPETITION.closed}, updated_at = now() WHERE id = $1`, competitionId);
+      await tx.$executeRawUnsafe(
+        `UPDATE tip_competitions SET status = ${COMPETITION.closed}, end_date = LEAST(end_date, (now() AT TIME ZONE 'UTC')), updated_at = now() WHERE id = $1`,
+        competitionId,
+      );
     });
     return this.overview(competitionId);
   }
@@ -314,8 +325,14 @@ export class TipRewardsService {
     return row;
   }
 
-  private lockCompetition(tx: Tx, id: bigint) {
-    return this.competition(tx, id, true);
+  /** The competition, locked; one past its end that is still published is closed first (as Rails' auto-close job). */
+  private async lockCompetition(tx: Tx, id: bigint) {
+    const competition = await this.competition(tx, id, true);
+    if (stageOf(competition) === 'ended') {
+      await tx.$executeRawUnsafe(`UPDATE tip_competitions SET status = ${COMPETITION.closed}, updated_at = now() WHERE id = $1`, id);
+      competition.status = COMPETITION.closed;
+    }
+    return competition;
   }
 
   private rewards(db: Tx | PrismaService, competitionId: bigint) {

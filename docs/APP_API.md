@@ -586,6 +586,42 @@ by this.
 
 Only hashes of refresh, verification and reset tokens are stored.
 
+## TIP Competitions
+
+Creative competitions an admin runs (Admin > TIP Competitions): students read the brief (text, an image or a video)
+and send **one entry** (an image or a video, with a description) **while the competition is live**. After it ends the
+admin rewards and ranks the entries, then finalizes; only then do students see the results and claim gifts. No session
+and no clock: the entry is one call. No DB changes.
+
+| Call | What it does |
+|---|---|
+| `GET /tip-competitions?filter=all\|live\|past\|mine&page&perPage` | Started, published or closed competitions (drafts and scheduled ones are hidden), live first (ending soonest first), then the latest ended. Each: `state` (`live`, `in_review`, `results`), `startsAt`, `endsAt`, `remainingSeconds` (0 unless live), `participants`, `submitted`, `canSubmit` |
+| `GET /tip-competitions/{competitionId}` | The same plus `content` (`text`, or `file` with `type` image / video and its `url`), `mySubmission`, `myResult` (once final), `othersVisible`. Hidden ones: `404 NOT_FOUND` |
+| `POST /tip-competitions/{competitionId}/submission` (multipart: `file`, `description`) | The student's one entry (201, the detail). `file`: JPEG or PNG up to 5 MB, or MP4, MOV or WebM up to 50 MB, checked by its first bytes too (a renamed file is refused); `description`: 1–1000 characters. Not live: `409 TIP_COMPETITION_NOT_OPEN` (`errors.reason`: `not_started`, `ended`, `closed`); a second entry: `409 ALREADY_SUBMITTED`; over 50 MB: `413`; storage not set up: `503 SERVICE_NOT_CONFIGURED` |
+| `GET /tip-competitions/{competitionId}/submissions?page&perPage` | Other students' entries, newest first (never the student's own): `userName`, `favoriteColor`, `description`, `media`. While live, only after sending an entry: otherwise `403 TIP_ENTRIES_HIDDEN` |
+| `GET /tip-competitions/{competitionId}/results` | `final: false` and no winners until the admin finalizes; then `winners` by rank (top 50: `rank`, author, `isMe`, `prize` gift or XP, the entry) and `me` |
+| `POST /tip-competitions/{competitionId}/reward/claim` `{fullName, email, phone, addressLine1, addressLine2?, city, country, postalCode}` | Claims a gift once the results are final (200, the student's result with `rewardStatus: claimed`). XP rewards are credited on finalize: nothing to claim. Not final, an XP reward or already claimed: `409 REWARD_NOT_CLAIMABLE`; no reward: `404` |
+
+Rules:
+
+- **Admin**: creates a Draft, publishes it with a start and end. Until it starts it can be edited (once anyone has
+  submitted, the name, content and start are fixed). **Once live nothing can be edited** (not the end, not the
+  description, not the status): the only action is **End now** (the competition page), which closes it and sets its end
+  to now. Once closed or past its end, it stays as it is; a competition past its end is closed when the admin opens it
+  (and by the Rails job).
+- **End now during uploads**: the entry and End now take the competition row in turn, so an entry is either saved before
+  the end or refused (`409 TIP_COMPETITION_NOT_OPEN`, `closed`) with its uploaded file removed. Entries already sent stay.
+- **One entry per student**: also enforced by the database's unique index (two devices: one entry, the other
+  `ALREADY_SUBMITTED`). An entry cannot be edited or removed by the student.
+- **Review** (after the end): the admin gives entries a gift or XP and orders them (rank 1 is the winner, arrows to move
+  up or down). Nothing is visible to students, nothing credited, nothing claimable until **Finalize**.
+- **Finalize**: credits each XP reward to the student's `total_xp` (and the Learning badge at 1000 XP), publishes the
+  ranking and opens gift claims. After it the competition, the rewards and the ranking cannot change; the admin only
+  ships and delivers claimed gifts (`rewardStatus`: `pending`, `claimed`, `shipped` with `trackingNumber`, `delivered`;
+  XP: `credited`).
+- **Others' entries** are hidden while live until the student sends their own (no copying); after the end everyone can
+  see them. The old app showed them to everyone at any time.
+
 ## Limits
 
 Sign-in: 10 per 15 minutes for an email from one IP, 50 per IP. Sign-up: 20 per hour per IP (each screen).
@@ -606,6 +642,7 @@ Link checks: 30 per 15 minutes per IP. Google sign-in: 30 per 15 minutes per IP.
 - Time: send no seconds; Lesson: call `shown` when an exercise appears (theory and videos are not timed); call `pause` on background / leaving the screen, and the start call only when the student opens the flow again (never on foreground). Handle `409 SESSION_PAUSED` (call start, then retry the same `requestId`) and, in Training Arena, `result: time_up` and `session.remainingSeconds` for the countdown.
 - Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the monthly progress and its Shadow claim. Rails `weekly_challenges/*` routes are replaced.
 - Periodic Arena and Special Arena (new, see "Periodic Arena and Special Arena"): the paywall from `/{arena}/access` (or `402 PAYMENT_REQUIRED`), the campaign list with the countdown to upcoming ones and their sponsors, start once (`ALREADY_ATTEMPTED`, `CAMPAIGN_NOT_AVAILABLE`, `NO_QUESTIONS`), the 20 questions from the API (no more external `exeURL` question service, `campaign_type` MAINSTAGE / SPECIALARENA), `result: time_up` / `campaign_ended`, a countdown from `remainingSeconds` that does not stop on pause (the 300-second client timer goes), and the leaderboard. The Special Arena paywall text changes: Paid subscription, or the Learning subscription (1000 XP and 5 Shadows). Sponsors from `GET /sponsors`. Rails `campaigns/*` arena routes are replaced.
+- TIP Competitions (new, see "TIP Competitions"): list, detail, one entry as multipart (`file`, `description`), others' entries after sending one (`TIP_ENTRIES_HIDDEN`), results only once `final`, the gift claim. Handle `TIP_COMPETITION_NOT_OPEN` (`errors.reason`) and `ALREADY_SUBMITTED`. Rails `tip_competitions`, `tip_competitions/leaderboards`, `tip_competitions/{id}/leaderboard`, `tip_submissions` and `reward_allocations/{type}/{id}/claim` (for TIP rewards) are replaced (the leaderboard is now `results`, empty until finalized).
 - Puzzle Mix: several lessons can each have a run in progress (`activeSessionId` per lesson); starting another lesson no longer ends the first.
 - `GET /lesson-sessions/current` is new (as Puzzle Mix and Training Arena): the latest Lesson or `null`.
 - Lesson: `complete`, `history` and `reveal` are gone: the Lesson completes on its last exercise (that answer's `session` has `grade` and `minutes`), `GET /lesson-sessions/{sid}` lists what was answered, and a memory card is `answer` with `{ "reveal": true }` (was `NOT_GRADABLE` on answer).
