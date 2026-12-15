@@ -26,6 +26,15 @@ import { LessonService } from './lesson/lesson.service';
 import { XpService } from './xp/xp.service';
 import { CurriculumController } from './curriculum/curriculum.controller';
 import { CurriculumService } from './curriculum/curriculum.service';
+import { AccountDeletionService } from './account/account-deletion.service';
+import { AccountController, EmailChangeLinkController } from './account/account.controller';
+import { EmailChangeService } from './account/email-change.service';
+import { PasswordChangeService } from './account/password-change.service';
+import { ProfileUpdateService } from './account/profile-update.service';
+import { StripeCustomerService } from './account/stripe-customer.service';
+import { ContactService } from './info/contact.service';
+import { ContactController, PagesController } from './info/info.controller';
+import { PagesService } from './info/pages.service';
 import { ProfileController } from './profile/profile.controller';
 import { ProfileService } from './profile/profile.service';
 import { PuzzleMixController } from './puzzle-mix/puzzle-mix.controller';
@@ -49,7 +58,7 @@ import { SponsorsService } from './sponsors/sponsors.service';
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, AccountController, EmailChangeLinkController, PagesController, ContactController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -72,6 +81,13 @@ import { SponsorsService } from './sponsors/sponsors.service';
     LessonService,
     XpService,
     ProfileService,
+    ProfileUpdateService,
+    EmailChangeService,
+    PasswordChangeService,
+    AccountDeletionService,
+    StripeCustomerService,
+    PagesService,
+    ContactService,
     PracticeService,
     PuzzleMixService,
     TrainingArenaService,

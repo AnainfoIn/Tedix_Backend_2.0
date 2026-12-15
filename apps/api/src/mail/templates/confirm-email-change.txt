@@ -1,0 +1,6 @@
+Hello, {{name}}!
+Confirm your new email address
+
+Make this address your Tedix sign-in email: {{buttonUrl}}
+
+Until you do, your current email keeps working. This link works once and expires in {{validFor}}. Afterwards you sign in again on every device with this address. If you didn't ask for this, ignore this email: nothing changes.

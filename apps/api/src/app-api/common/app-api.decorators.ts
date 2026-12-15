@@ -13,6 +13,7 @@ export const APP_TAGS = {
   signup: 'App - Signup',
   auth: 'App - Auth',
   profile: 'App - Profile',
+  account: 'App - Account',
   curriculum: 'App - Curriculum',
   lesson: 'App - Lesson',
   practice: 'App - Challenge and AHA',
@@ -23,6 +24,7 @@ export const APP_TAGS = {
   specialArena: 'App - Special Arena',
   tipCompetitions: 'App - TIP Competitions',
   sponsors: 'App - Sponsors',
+  info: 'App - Info',
 } as const;
 
 /** An app API controller: /api/v1/<path>, its Swagger group and the app error format. */

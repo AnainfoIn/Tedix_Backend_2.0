@@ -31,6 +31,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 012 | Training Arena: frozen questions per training run, 5-minute clock (needs 007) | not applied yet | not applied yet |
 | 013 | Weekly Challenge flow: frozen exercises per session, one session per student and challenge (needs 007, 010) | not applied yet | not applied yet |
 | 014 | Periodic / Special Arena: each campaign's 20 frozen questions, one 2.0 session per student and campaign (needs 012) | not applied yet | not applied yet |
+| 015 | Account editing: login email change links (needs 006) | not applied yet | not applied yet |
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
@@ -782,4 +783,57 @@ refused for lack of `CREATE` on `public`, and the whole change rolls back), veri
 ("already applied"). `campaigns`, `arena_sessions`, `arena_attempts` and `accounts` rows are identical before and after
 (md5, the new columns aside). The two live Periodic campaigns of that copy have 42 Challenge exercises (17 Templates) in their
 5 lessons: their 20 questions freeze at the first start.
+
+## 015 Account editing (login email change links)
+
+Needed by the 2.0 email change (`POST /api/v1/me/email-change`, `POST /api/v1/auth/email-change/verify` and `/confirm`, see
+APP_API.md). Needs 006 (`app_auth_tokens`). `-- @kind additive`: one nullable column and two CHECK constraints on a 2.0 table;
+no Rails table is changed and no existing row is changed or deleted. The rest of account editing (profile, password, delete
+account) needs no database change: deleting an account anonymises it and uses the Rails status `deleted` that already exists.
+
+### What `up.sql` does
+
+| Object | Purpose |
+| --- | --- |
+| `app_auth_tokens.new_email` (varchar 60) | The address a pending email change moves the account to |
+| `app_auth_tokens_purpose_check` | Recreated to also allow `email_change` (besides `refresh`, `email_verification`, `password_reset`) |
+| `app_auth_tokens_email_change_check` | An `email_change` row must have `new_email` |
+
+An email change link is stored like the other links (SHA-256 hash only): 24 hours, single use, only the newest one works, the
+student can cancel it, and it dies when the password changes. Confirming it changes `accounts.email` (and the Rails copy in
+`bx_block_profile_profiles.email` when set), ends every session of the account, and stops the links mailed to the old address.
+
+### Who runs it
+
+`ALTER TABLE app_auth_tokens` needs the **owner** of `app_auth_tokens`: on Dev the API user (it ran 006); on the local copy of
+prod data the table belongs to `rails`, so run it as `rails` or the superuser. `check-before.sql` (as the API user) shows the
+owner, `can_alter_tokens`, and the `api_can_*` privileges account editing needs (all must be `t`).
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+# 1. Backup first (pg_dump of the server's major version)
+# 2. Check, as the API user (read-only): t | t | t, then can_alter_tokens, then every api_can_* t
+psql "$DATABASE_URL" -f db/changes/015-account-edit/check-before.sql
+# 3. Apply, as the owner of app_auth_tokens
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/changes/015-account-edit/up.sql
+# 4. Verify, as the API user (read-only): t | t | t | 0, then t
+psql "$DATABASE_URL" -f db/changes/015-account-edit/verify.sql
+```
+
+The API answers `503 NEEDS_DB_CHANGE` on the email change routes until 015 is applied; `GET /me` shows
+`pendingEmailChange: null`, and the profile, password and delete account routes work without it. No restart is needed.
+
+### Undo
+
+`down.sql` deletes the email change links (pending changes are lost; the students keep their current email), restores the
+old purpose check and drops the column. Sessions, verification and reset links are not touched.
+
+### How it was tested
+
+On a copy of prod data (with 006): check-before, up (as `rails`, the owner there), verify, a second up refused ("already
+applied"), an `email_change` row without `new_email` refused, down, up again. The table had no row to change. On a
+throwaway Postgres 16 with `db/rails-full-schema.sql`, 006 and 015: `test/account.e2e-spec.ts` (7 tests) covers the profile
+save, the email change (checks, cancel, newest link only, confirm, every session ended, links to the old address dead, a
+link dying on a password change or when the address is taken meanwhile, Google-only accounts), the password change and
+deleting an account. Every other e2e suite gives the same results as before the change.
 

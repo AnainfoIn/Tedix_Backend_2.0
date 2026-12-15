@@ -7,16 +7,23 @@ const values = { name: 'Maria', url: 'https://app.tedix.eu/EmailLogin?token=ev_a
 
 describe('email templates', () => {
   it.each(Object.keys(EMAILS) as EmailName[])('%s: fills every placeholder and attaches only the images it shows', (name) => {
-    const email = renderEmail(name, values, brand);
+    const email = renderEmail(name, { ...values, detail: 'n***w@example.com' }, brand);
     expect(email.subject).toBe(EMAILS[name].subject);
     expect(email.html).not.toMatch(/\{\{/);
     expect(email.text).not.toMatch(/\{\{/);
     expect(email.html).toContain('Hello, Maria!');
-    expect(email.html).toContain('href="https://app.tedix.eu/EmailLogin?token=ev_abc"');
-    expect(email.html).toContain(`>${EMAILS[name].buttonLabel}</a>`);
     expect(email.html).toContain('Tedix, Cluj-Napoca');
-    expect(email.text).toContain('https://app.tedix.eu/EmailLogin?token=ev_abc');
-    expect(email.text).toContain('24 hours');
+    if (EMAILS[name].kind === 'link') {
+      expect(email.html).toContain('href="https://app.tedix.eu/EmailLogin?token=ev_abc"');
+      expect(email.html).toContain(`>${EMAILS[name].buttonLabel}</a>`);
+      expect(email.text).toContain('https://app.tedix.eu/EmailLogin?token=ev_abc');
+      expect(email.text).toContain('24 hours');
+    } else {
+      // A notice has no button and no link with a token.
+      expect(email.html).not.toContain('token=ev_abc');
+      expect(email.text).not.toContain('token=ev_abc');
+    }
+    if (name === 'email-changed') expect(email.text).toContain('n***w@example.com');
     const cids = email.attachments!.map((a) => a.cid).sort();
     const hero = name === 'verify-email' ? 'tedix-bear-wave' : 'tedix-bear-notes';
     expect(cids).toEqual(['tedix-instagram', 'tedix-logo', 'tedix-tiktok', hero].sort()); // no X: its link isn't set

@@ -127,6 +127,30 @@ export const SUPPORT: ResourceDef[] = [
     fields: [{ name: 'content', type: 'html', required: true, min: 10, max: 5000, list: false }, timestamps()[0], { ...timestamps()[1], list: true }],
   },
   {
+    // Contact Us messages from the app (POST /api/v1/contact). Read-only: answer by email to the address shown.
+    key: 'contact_messages',
+    table: 'contacts',
+    label: 'Contact Messages',
+    singular: 'Contact Message',
+    group: 'Support and Legal',
+    priority: 7,
+    permission: 'contact_messages',
+    actions: [],
+    // Newest first (sorting needs a listed field; createdAt, then id).
+    defaultSort: { field: 'createdAt', order: 'DESC' },
+    search: ['name', 'email', 'description'],
+    representation: 'name',
+    fields: [
+      ref('accountId', REF.account, { label: 'Account' }),
+      { name: 'name', type: 'string', filter: true },
+      { name: 'email', label: 'Reply to', type: 'string', filter: true },
+      { name: 'phoneNumber', label: 'Phone', type: 'string' },
+      { name: 'description', label: 'Message', type: 'text' },
+      { ...timestamps()[0], label: 'Received', list: true, filter: true },
+      timestamps()[1],
+    ],
+  },
+  {
     key: 'terms_and_conditions',
     table: 'bx_block_terms_and_conditions_terms_and_conditions',
     label: 'Terms and Conditions',

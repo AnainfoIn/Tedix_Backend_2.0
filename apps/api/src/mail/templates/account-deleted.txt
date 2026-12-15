@@ -1,0 +1,6 @@
+Hello, {{name}}!
+Your Tedix account was deleted
+
+As you asked, your account and its personal details were removed and you were signed out everywhere. We're sorry to see you go!
+
+You can create a new account with this email address at any time. If you didn't ask for this, contact us at {{websiteLabel}}.

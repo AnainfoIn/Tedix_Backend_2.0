@@ -18,9 +18,13 @@ const brand = {
 const samples: Record<EmailName, { path: string; validFor: string }> = {
   'verify-email': { path: '/EmailLogin?token=ev_preview', validFor: '24 hours' },
   'reset-password': { path: '/CreateNewPassword?token=pr_preview', validFor: '30 minutes' },
+  'confirm-email-change': { path: '/ConfirmEmailChange?token=ec_preview', validFor: '24 hours' },
+  'email-changed': { path: '', validFor: '' },
+  'password-changed': { path: '', validFor: '' },
+  'account-deleted': { path: '', validFor: '' },
 };
 for (const name of Object.keys(EMAILS) as EmailName[]) {
-  const email = renderEmail(name, { name: 'Maria', url: brand.websiteUrl + samples[name].path, validFor: samples[name].validFor }, brand);
+  const email = renderEmail(name, { name: 'Maria', url: brand.websiteUrl + samples[name].path, validFor: samples[name].validFor, detail: 'n***w@example.com' }, brand);
   let html = email.html;
   for (const a of email.attachments ?? []) html = html.split(`cid:${a.cid}`).join(`data:${a.contentType};base64,${a.content.toString('base64')}`);
   writeFileSync(join(dir, `${name}.html`), html);

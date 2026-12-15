@@ -5,7 +5,7 @@ import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../common/app-error';
 import { ClientInfo } from '../common/client-info';
-import { hashToken, passwordVersion, randomToken, secondsFromNow, TOKEN_POLICY, TokenPurpose } from './token-policy';
+import { hashToken, OneTimePurpose, passwordVersion, randomToken, secondsFromNow, TOKEN_POLICY, TokenPurpose } from './token-policy';
 
 type Db = Prisma.TransactionClient | PrismaService;
 
@@ -21,15 +21,23 @@ interface TokenRow {
   used_at: Date | null;
   revoked_at: Date | null;
   revoked_reason: string | null;
+  /** Email change links only (db/changes/015). */
+  new_email?: string | null;
 }
 
 export type OneTimeProblem = 'invalid' | 'expired' | 'used' | 'superseded' | 'password_changed';
 
-const PREFIX: Record<TokenPurpose, string> = { refresh: 'rt', email_verification: 'ev', password_reset: 'pr' };
+const PREFIX: Record<TokenPurpose, string> = { refresh: 'rt', email_verification: 'ev', password_reset: 'pr', email_change: 'ec' };
+
+const LIFETIME: Record<OneTimePurpose, number> = {
+  email_verification: TOKEN_POLICY.emailVerificationSeconds,
+  password_reset: TOKEN_POLICY.passwordResetSeconds,
+  email_change: TOKEN_POLICY.emailChangeSeconds,
+};
 
 /**
  * Tokens stored in app_auth_tokens (db/changes/006), always as a SHA-256 hash:
- * - one-time links (email verification, password reset): only the newest one works, single use;
+ * - one-time links (email verification, password reset, email change): only the newest one works, single use;
  * - refresh tokens: one "family" per sign-in, rotated on every use, with reuse detection.
  */
 @Injectable()
@@ -57,15 +65,23 @@ export class AuthTokensService implements OnModuleInit, OnModuleDestroy {
 
   // ------------------------------------------------------------------ one-time links
 
-  /** A new link token; earlier unused ones of the same purpose stop working. */
-  async issueOneTime(db: Db, accountId: bigint, purpose: 'email_verification' | 'password_reset', passwordDigest: string, client: ClientInfo) {
-    const seconds = purpose === 'email_verification' ? TOKEN_POLICY.emailVerificationSeconds : TOKEN_POLICY.passwordResetSeconds;
+  /**
+   * A new link token; earlier unused ones of the same purpose stop working. `newEmail`: the target address of
+   * an email change link (needs db/changes/015).
+   */
+  async issueOneTime(db: Db, accountId: bigint, purpose: OneTimePurpose, passwordDigest: string, client: ClientInfo, newEmail?: string) {
     await this.revokeOpen(db, accountId, purpose, 'superseded');
     const token = randomToken(PREFIX[purpose]);
-    const expiresAt = secondsFromNow(seconds);
-    await db.$executeRaw`
-      INSERT INTO app_auth_tokens (account_id, purpose, token_hash, password_version, expires_at, created_ip, user_agent)
-      VALUES (${accountId}, ${purpose}, ${hashToken(token)}, ${passwordVersion(passwordDigest)}, ${expiresAt}, ${client.ip}, ${client.userAgent})`;
+    const expiresAt = secondsFromNow(LIFETIME[purpose]);
+    if (purpose === 'email_change') {
+      await db.$executeRaw`
+        INSERT INTO app_auth_tokens (account_id, purpose, token_hash, password_version, expires_at, created_ip, user_agent, new_email)
+        VALUES (${accountId}, ${purpose}, ${hashToken(token)}, ${passwordVersion(passwordDigest)}, ${expiresAt}, ${client.ip}, ${client.userAgent}, ${newEmail})`;
+    } else {
+      await db.$executeRaw`
+        INSERT INTO app_auth_tokens (account_id, purpose, token_hash, password_version, expires_at, created_ip, user_agent)
+        VALUES (${accountId}, ${purpose}, ${hashToken(token)}, ${passwordVersion(passwordDigest)}, ${expiresAt}, ${client.ip}, ${client.userAgent})`;
+    }
     return { token, expiresAt };
   }
 
@@ -73,7 +89,7 @@ export class AuthTokensService implements OnModuleInit, OnModuleDestroy {
    * Looks up a link token without using it. `problem` says why it can't be used;
    * `passwordDigest` is the account's current hash, to detect a password changed since.
    */
-  async checkOneTime(db: Db, token: unknown, purpose: 'email_verification' | 'password_reset', lock = false) {
+  async checkOneTime(db: Db, token: unknown, purpose: OneTimePurpose, lock = false) {
     if (typeof token !== 'string' || !token.startsWith(`${PREFIX[purpose]}_`) || token.length > 200) {
       return { row: null, problem: 'invalid' as OneTimeProblem };
     }

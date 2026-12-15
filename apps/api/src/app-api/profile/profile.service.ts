@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { EmailChangeService } from '../account/email-change.service';
 import { DefaultUnitService, UnitView } from '../accounts/default-unit.service';
 import { AppError } from '../common/app-error';
 
@@ -21,6 +22,7 @@ export class ProfileService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly units: DefaultUnitService,
+    private readonly emailChange: EmailChangeService,
   ) {}
 
   async me(accountId: bigint) {
@@ -43,6 +45,7 @@ export class ProfileService {
       WHERE a.id = ${accountId}`;
     if (!r) throw new AppError(401, 'SESSION_REVOKED');
     const unit = await this.currentUnit(accountId);
+    const pendingEmailChange = await this.emailChange.pending(accountId);
     const favoriteColor = r.favorite_color?.trim() || null;
     return {
       id: Number(r.id),
@@ -75,6 +78,7 @@ export class ProfileService {
         priorSessionLoginAt: r.previous_sign_in_at?.toISOString() ?? null,
       },
       onboarding: { challengeCompleted: !!r.onboarding_challenge_completed, tedixDiscoveryCompleted: !!r.tedix_discovery_completed },
+      pendingEmailChange,
       unit: unit.unit,
       unitSource: unit.source,
     };
