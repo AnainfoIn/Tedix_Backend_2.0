@@ -8,6 +8,8 @@ import { MailMessage } from './mail.service';
  * the password email uses the same layout. To add an email: add <name>.html and <name>.txt (the
  * part between the logo and the footer), then an entry in EMAILS.
  *
+ * `link` emails have a button (the link) that expires; `notice` emails only tell the user something happened.
+ *
  * Placeholders: {{name}} is HTML-escaped, {{{name}}} is inserted as is (only for our own HTML).
  * A placeholder without a value is an error, so a typo can't send "{{name}}" to a user.
  */
@@ -27,14 +29,40 @@ const IMAGES: Record<string, string> = {
 
 export const EMAILS = {
   'verify-email': {
+    kind: 'link',
     subject: 'Verify your email address',
     preheader: 'One tap to verify your email and start your Tedix journey.',
     buttonLabel: 'Verify',
   },
   'reset-password': {
+    kind: 'link',
     subject: 'Reset your Tedix password',
     preheader: 'Choose a new password for your Tedix account.',
     buttonLabel: 'Reset password',
+  },
+  'confirm-email-change': {
+    kind: 'link',
+    subject: 'Confirm your new Tedix email',
+    preheader: 'One tap to make this your Tedix sign-in email.',
+    buttonLabel: 'Confirm email',
+  },
+  'email-changed': {
+    kind: 'notice',
+    subject: 'Your Tedix sign-in email was changed',
+    preheader: 'The email address of your Tedix account was changed.',
+    buttonLabel: '',
+  },
+  'password-changed': {
+    kind: 'notice',
+    subject: 'Your Tedix password was changed',
+    preheader: 'The password of your Tedix account was just changed.',
+    buttonLabel: '',
+  },
+  'account-deleted': {
+    kind: 'notice',
+    subject: 'Your Tedix account was deleted',
+    preheader: 'Your Tedix account and its personal details were removed.',
+    buttonLabel: '',
   },
 } as const;
 
@@ -53,8 +81,10 @@ export interface EmailValues {
   name: string;
   /** The button's link (verification or reset). */
   url: string;
-  /** "24 hours", "30 minutes"... */
+  /** "24 hours", "30 minutes"... (link emails) */
   validFor: string;
+  /** Extra text some emails show, e.g. the new address (partly hidden) in "email-changed". */
+  detail?: string;
 }
 
 const cache = new Map<string, string>();
@@ -115,6 +145,7 @@ export function renderEmail(name: EmailName, values: EmailValues, brand: EmailBr
     preheader: meta.preheader,
     name: values.name,
     validFor: values.validFor,
+    detail: values.detail ?? '',
     buttonUrl: values.url,
     buttonLabel: meta.buttonLabel,
     footerAddress: brand.footerAddress,

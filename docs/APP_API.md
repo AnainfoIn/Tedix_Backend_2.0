@@ -622,11 +622,63 @@ Rules:
 - **Others' entries** are hidden while live until the student sends their own (no copying); after the end everyone can
   see them. The old app showed them to everyone at any time.
 
+## Edit account (profile, login email, password, delete account)
+
+The Profile > Settings screens: **Edit account** (the form), **Password** and **Delete account**. `GET /me` (above) reads the
+profile and shows `pendingEmailChange`. The email change needs DB change 015; the rest needs none.
+
+| Call | What it does |
+|---|---|
+| `PATCH /me` | Saves the form and the Settings switches: `userName`, `firstName`, `lastName`, `phone`, `parentPhone`, `parentEmail`, `teacherEmail`, `countryId`, `gradeId`, `cityId`, `schoolId`, `appLanguageId`, `notificationsAllowed`. A missing field stays as it is; `null` or "" clears an optional one. Returns `{ profile, changed }` (`profile` as `GET /me`) |
+| `POST /me/email-change` `{newEmail, currentPassword}` | Sends a confirmation link to the NEW address (202). The login email does not change yet |
+| `DELETE /me/email-change` | Cancels the pending change (its link stops working); `404 EMAIL_CHANGE_NOT_PENDING` when there is none |
+| `POST /auth/email-change/verify` `{token}` | The page the link opens (APP_EMAIL_CHANGE_PATH, default `/ConfirmEmailChange?token=`): checks the link without using it (the new address, partly hidden) |
+| `POST /auth/email-change/confirm` `{token}` | Switches the login email. No sign-in needed (the link may be opened on another device) |
+| `POST /me/password` `{currentPassword, password, passwordConfirmation}` | Changes the password; the answer is a NEW session (as login) for this device |
+| `POST /me/delete` `{password}` or `{googleIdToken}` | Deletes (anonymises) the account |
+
+Rules:
+
+- **Profile save**: only fields whose value changed are checked, with the sign-up rules (names: 2-20 letters of any alphabet;
+  phones: international form; emails; user name: unique, `409 USER_NAME_TAKEN` with a suggestion). Saving the form unchanged
+  never fails on older data (phones without "+", a grade of another country...). All field errors come back at once; unknown
+  fields and `email` are refused (the login email has its own flow). Country, grade, city and school must fit together: a new
+  country needs a grade of that country (`gradeId`), and a city or school that no longer fits is cleared. The names Rails keeps
+  next to the ids are updated, `display_name` follows the user name (leaderboards), and a new parent phone or email resets the
+  parent confirmation (`parent_verified`; the parent consent flow is a later feature). The current unit stays unless it is not
+  in the (new) country, then the default one of the grade is chosen. Phones are not verified by SMS (no SMS provider).
+- **Login email**: needs the current password; refused when it is the current address (`SAME_EMAIL`) or used by another
+  account, verified or not, or an admin (`409 EMAIL_IN_USE`). The link goes to the new address, lasts 24 hours, works once,
+  and only the newest one works; it dies when the password changes. Until it is opened the old email keeps working.
+  Confirming switches the email, **ends every session** (sign in again with the new email), stops the reset and verification
+  links mailed to the old address, and emails the old address. If another account took the address meanwhile: `409
+  EMAIL_IN_USE`, nothing changes.
+- **Accounts created with Google** that never set a password (`password_source: social_auto`): email change and password
+  change answer `403 PASSWORD_NOT_SET`: set a password with "Forgot password" first. To delete, they confirm with a fresh
+  "Sign in with Google" (`googleIdToken`) of the linked Google account (`403 GOOGLE_ACCOUNT_MISMATCH` for another one).
+- **Password**: the current password (`422 WRONG_PASSWORD`, `errors.currentPassword`), then the sign-up rules; not the current
+  one (`SAME_PASSWORD`). Every session ends and this device gets the new tokens in the answer: store them. Reset,
+  verification and email change links sent before stop working; the account email is told.
+- **Delete account**: refused while a paid subscription is active or pending (`409 SUBSCRIPTION_ACTIVE`: cancel it first)
+  and while a claimed physical prize is not delivered (`409 PRIZE_IN_DELIVERY`). The account is anonymised in one
+  transaction, never deleted (74 Rails tables refer to accounts): the email becomes `deleted-<id>@deleted.invalid` (the
+  address can sign up again), the password is replaced, the Rails status becomes `deleted`; names, phones, parent and teacher
+  emails, date of birth, city, school, photo and social links, prize delivery details, delivery addresses, contact-form
+  details, saved cards, the Google link and every session and link are removed. XP, lessons, answers, Shadows, results,
+  leaderboards (shown as `deleted_<id>`), TIP entries, prize records and subscriptions stay, without personal data. The
+  address gets a goodbye email.
+- **Stripe**: when the account has a Stripe customer, a change of the email or a profile field Rails sends to Stripe updates
+  the customer afterwards (as Rails' StripeCustomerSyncJob; retried, and logged with the account id if Stripe fails), and a
+  deleted account's customer keeps its billing history without personal data. Without STRIPE_SECRET_KEY nothing is sent.
+- **Limits**: 30 profile saves per 15 minutes; 5 wrong passwords per 15 minutes per account (email change, password,
+  delete); email change links: one per minute and 3 per hour per account, 5 per hour per address.
+
 ## Limits
 
 Sign-in: 10 per 15 minutes for an email from one IP, 50 per IP. Sign-up: 20 per hour per IP (each screen).
 Verification / reset emails: 1 per minute and 5 per hour per address (each kind), 20 per hour per IP.
-Link checks: 30 per 15 minutes per IP. Google sign-in: 30 per 15 minutes per IP. Counters are in memory (one server).
+Link checks: 30 per 15 minutes per IP. Google sign-in: 30 per 15 minutes per IP. Account editing: see "Edit account".
+Counters are in memory (one server).
 
 ## Changes for the app (frontend)
 
@@ -643,6 +695,7 @@ Link checks: 30 per 15 minutes per IP. Google sign-in: 30 per 15 minutes per IP.
 - Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the monthly progress and its Shadow claim. Rails `weekly_challenges/*` routes are replaced.
 - Periodic Arena and Special Arena (new, see "Periodic Arena and Special Arena"): the paywall from `/{arena}/access` (or `402 PAYMENT_REQUIRED`), the campaign list with the countdown to upcoming ones and their sponsors, start once (`ALREADY_ATTEMPTED`, `CAMPAIGN_NOT_AVAILABLE`, `NO_QUESTIONS`), the 20 questions from the API (no more external `exeURL` question service, `campaign_type` MAINSTAGE / SPECIALARENA), `result: time_up` / `campaign_ended`, a countdown from `remainingSeconds` that does not stop on pause (the 300-second client timer goes), and the leaderboard. The Special Arena paywall text changes: Paid subscription, or the Learning subscription (1000 XP and 5 Shadows). Sponsors from `GET /sponsors`. Rails `campaigns/*` arena routes are replaced.
 - TIP Competitions (new, see "TIP Competitions"): list, detail, one entry as multipart (`file`, `description`), others' entries after sending one (`TIP_ENTRIES_HIDDEN`), results only once `final`, the gift claim. Handle `TIP_COMPETITION_NOT_OPEN` (`errors.reason`) and `ALREADY_SUBMITTED`. Rails `tip_competitions`, `tip_competitions/leaderboards`, `tip_competitions/{id}/leaderboard`, `tip_submissions` and `reward_allocations/{type}/{id}/claim` (for TIP rewards) are replaced (the leaderboard is now `results`, empty until finalized).
+- Edit account (new, see "Edit account"): the form saves with `PATCH /me` (send the fields; `null` clears), the login email with `POST /me/email-change` and the new page `/ConfirmEmailChange?token=` (verify, then confirm; then sign in again), the password with `POST /me/password` (store the new tokens it returns), Delete account with `POST /me/delete` (password, or Google for Google accounts; handle `SUBSCRIPTION_ACTIVE` and `PRIZE_IN_DELIVERY`). Show `pendingEmailChange` from `GET /me` with a Cancel button. Rails `account_block/accounts` update, `change_email_address`, `change_password`, `destroy` and `bx_block_profile/profiles/update_user_profile` are replaced; the change-password screen must ask for the current password.
 - Puzzle Mix: several lessons can each have a run in progress (`activeSessionId` per lesson); starting another lesson no longer ends the first.
 - `GET /lesson-sessions/current` is new (as Puzzle Mix and Training Arena): the latest Lesson or `null`.
 - Lesson: `complete`, `history` and `reveal` are gone: the Lesson completes on its last exercise (that answer's `session` has `grade` and `minutes`), `GET /lesson-sessions/{sid}` lists what was answered, and a memory card is `answer` with `{ "reveal": true }` (was `NOT_GRADABLE` on answer).

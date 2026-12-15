@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { pendingEmailSchema } from '../account/account.schemas';
 import { idName } from '../common/schemas';
 
 export const unitSchema = z
@@ -42,6 +43,7 @@ export const meSchema = z.object({
   notificationsAllowed: z.boolean().nullable(),
   signIn: z.object({ loginCount: z.number().int(), activeSessionLoginAt: z.string().nullable(), priorSessionLoginAt: z.string().nullable() }),
   onboarding: z.object({ challengeCompleted: z.boolean(), tedixDiscoveryCompleted: z.boolean() }),
+  pendingEmailChange: pendingEmailSchema,
   unit: unitSchema.nullable(),
   unitSource,
 });

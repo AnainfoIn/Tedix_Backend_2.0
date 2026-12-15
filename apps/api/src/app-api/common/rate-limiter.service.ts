@@ -25,6 +25,13 @@ export const RATE_RULES = {
   emailPerIp: { name: 'email:ip', limit: 20, windowSeconds: 60 * 60 },
   tokenCheckPerIp: { name: 'token:ip', limit: 30, windowSeconds: 15 * 60 },
   refreshPerIp: { name: 'refresh:ip', limit: 120, windowSeconds: 15 * 60 },
+  /** Current-password checks of a signed-in account (email change, password change, deletion): 5 per 15 minutes. */
+  passwordCheckPerAccount: { name: 'password-check:account', limit: 5, windowSeconds: 15 * 60 },
+  /** Email change links: one per minute and three per hour for an account. */
+  emailChangeCooldown: { name: 'email-change:cooldown', limit: 1, windowSeconds: 60 },
+  emailChangePerAccount: { name: 'email-change:account', limit: 3, windowSeconds: 60 * 60 },
+  /** Profile saves: 30 per 15 minutes for an account. */
+  profileUpdatePerAccount: { name: 'profile-update:account', limit: 30, windowSeconds: 15 * 60 },
 } satisfies Record<string, RateRule>;
 
 interface Bucket {

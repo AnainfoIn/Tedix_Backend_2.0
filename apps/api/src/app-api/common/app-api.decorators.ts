@@ -13,6 +13,7 @@ export const APP_TAGS = {
   signup: 'App - Signup',
   auth: 'App - Auth',
   profile: 'App - Profile',
+  account: 'App - Account',
   curriculum: 'App - Curriculum',
   lesson: 'App - Lesson',
   practice: 'App - Challenge and AHA',

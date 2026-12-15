@@ -24,6 +24,8 @@ export interface AppEnv {
     /** Pages of the web app that email links open (?token=... is added). */
     verifyEmailPath: string;
     resetPasswordPath: string;
+    /** The page that confirms a login email change (APP_EMAIL_CHANGE_PATH). */
+    emailChangePath: string;
     /**
      * Google sign-in: the OAuth Web client ID (GOOGLE_CLIENT_ID), the only audience accepted in Google
      * ID tokens. Not a secret. Without it the Google endpoints answer 503.
@@ -81,6 +83,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
       defaultLanguageName: (source.APP_DEFAULT_LANGUAGE ?? 'Romanian').trim(),
       verifyEmailPath: appPath(source.APP_VERIFY_EMAIL_PATH, '/EmailLogin'),
       resetPasswordPath: appPath(source.APP_RESET_PASSWORD_PATH, '/CreateNewPassword'),
+      emailChangePath: appPath(source.APP_EMAIL_CHANGE_PATH, '/ConfirmEmailChange'),
       googleClientId: googleClientId(source),
     },
     mail: {

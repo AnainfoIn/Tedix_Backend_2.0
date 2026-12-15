@@ -1,0 +1,164 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { randomBytes } from 'crypto';
+import { z } from 'zod';
+import { hashPassword } from '../../admin/auth/password';
+import { MailService } from '../../mail/mail.service';
+import { PrismaService } from '../../prisma/prisma.service';
+import { AccountsRepository } from '../accounts/accounts.repository';
+import { GoogleIdTokenService } from '../auth/google-id-token.service';
+import { AppError } from '../common/app-error';
+import { RATE_RULES, RateLimiterService } from '../common/rate-limiter.service';
+import { AuthTokensService } from '../tokens/auth-tokens.service';
+import { deletedEmail, deletedUserName } from './account.rules';
+import { deleteAccountSchema } from './account.schemas';
+import { checkCurrentPassword } from './email-change.service';
+import { StripeCustomerService } from './stripe-customer.service';
+
+type Tx = Prisma.TransactionClient;
+
+/** Rails `status` enum of accounts: regular, suspended, deleted. */
+const STATUS_DELETED = 2;
+
+/** Prize tables with a delivery address (physical prizes: prize_type 0; gift_claims are all physical). */
+const PRIZE_TABLES = ['tip_competition_reward_allocations', 'campaign_reward_allocations', 'campaign_prize_allocations', 'monthly_reward_allocations', 'gift_claims'] as const;
+
+/**
+ * Delete account = anonymise, never a hard delete. 74 Rails tables refer to accounts (27 by foreign key) and Rails relies
+ * on its own callbacks to delete them; deleting the row from here would fail or leave orphans, and would break past
+ * leaderboards, competition results and prize records. Instead, in one transaction, every piece of personal data is
+ * removed for good and the account can never sign in again; learning and competition history stays, without a name.
+ *
+ * Kept (no personal data): XP, lessons, sessions and answers, Shadows, leaderboards (as "deleted_<id>"), TIP entries,
+ * prize records (without name, address or contact), subscriptions (billing history), the country and grade (statistics).
+ * Removed: email (replaced by deleted-<id>@deleted.invalid, so the address can sign up again), password, names, phones,
+ * parent and teacher emails, date of birth, city, school, photo and social links, the Google link, saved cards, delivery
+ * addresses, contact-form details, every session and link. The Rails status becomes "deleted".
+ *
+ * Refused while a paid subscription is active or pending (cancel it first), and while a physical prize is claimed but not
+ * delivered yet (its address is needed to ship it).
+ */
+@Injectable()
+export class AccountDeletionService {
+  private readonly logger = new Logger('AppAccountDeletion');
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly accounts: AccountsRepository,
+    private readonly tokens: AuthTokensService,
+    private readonly google: GoogleIdTokenService,
+    private readonly mail: MailService,
+    private readonly rate: RateLimiterService,
+    private readonly stripe: StripeCustomerService,
+  ) {}
+
+  async delete(accountId: bigint, input: z.output<typeof deleteAccountSchema>) {
+    await this.tokens.ensureReady();
+    const account = await this.accounts.findById(this.prisma, accountId);
+    if (!account) throw new AppError(401, 'SESSION_REVOKED');
+
+    if (input.googleIdToken) await this.confirmWithGoogle(accountId, input.googleIdToken);
+    else if (account.password_source === 'social_auto') {
+      throw new AppError(403, 'PASSWORD_NOT_SET', 'Your account was created with Google: confirm with "Sign in with Google".');
+    } else await checkCurrentPassword(this.rate, account, input.password!, 'password');
+
+    const tables = await this.existingTables();
+    const randomDigest = await hashPassword(randomBytes(32).toString('base64url'));
+    const done = await this.prisma.$transaction(async (tx) => {
+      const locked = await this.accounts.findById(tx, accountId, true);
+      if (!locked || locked.status === STATUS_DELETED) throw new AppError(401, 'SESSION_REVOKED');
+      await this.ensureDeletable(tx, accountId, tables);
+      const [before] = await tx.$queryRaw<{ stripe_id: string | null; user_name: string | null }[]>`
+        SELECT a.stripe_id, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS user_name
+        FROM accounts a WHERE a.id = ${accountId}`;
+      await this.anonymise(tx, accountId, randomDigest, tables);
+      return { email: locked.email, stripeId: before.stripe_id, name: before.user_name?.trim() || 'there' };
+    });
+
+    this.logger.log(`Account ${accountId} deleted (anonymised) at the student's request`);
+    const sent = await this.mail.sendTemplate(done.email, 'account-deleted', { name: done.name, url: '', validFor: '' });
+    if (!sent) this.logger.warn(`Account deletion notice for account ${accountId} not sent`);
+    this.stripe.anonymise(done.stripeId, accountId).catch(() => undefined);
+    return { deleted: true as const, message: 'Your account was deleted. We are sorry to see you go.' };
+  }
+
+  /** A fresh Google sign-in with the Google account linked to this account. */
+  private async confirmWithGoogle(accountId: bigint, idToken: string) {
+    this.rate.hit([[RATE_RULES.googlePerIp, `delete:${accountId}`]], 'Too many attempts. Please wait and try again.');
+    const google = await this.google.verify(idToken);
+    await this.accounts.ensureSocialIdentities(this.prisma);
+    const owner = await this.accounts.findByGoogleId(this.prisma, google.googleId);
+    if (!owner || owner.id !== accountId) {
+      throw new AppError(403, 'GOOGLE_ACCOUNT_MISMATCH', 'This Google account is not the one linked to your Tedix account.', { googleIdToken: ['Use the Google account linked to this Tedix account'] });
+    }
+  }
+
+  private async ensureDeletable(tx: Tx, accountId: bigint, tables: Set<string>) {
+    if (tables.has('bx_block_stripe_integration_subscriptions')) {
+      const [sub] = await tx.$queryRaw<{ n: number }[]>`
+        SELECT COUNT(*)::int AS n FROM bx_block_stripe_integration_subscriptions WHERE account_id = ${accountId} AND status IN ('active', 'pending')`;
+      if (sub.n) {
+        throw new AppError(409, 'SUBSCRIPTION_ACTIVE', 'You have an active subscription. Cancel it first, then delete the account.');
+      }
+    }
+    for (const table of PRIZE_TABLES) {
+      if (!tables.has(table)) continue;
+      const physical = table === 'gift_claims' ? Prisma.sql`status <> 'pending'` : Prisma.sql`prize_type = 0`;
+      const [row] = await tx.$queryRaw<{ n: number }[]>`
+        SELECT COUNT(*)::int AS n FROM ${Prisma.raw(table)}
+        WHERE account_id = ${accountId} AND ${physical} AND claimed_at IS NOT NULL AND delivered_at IS NULL`;
+      if (row.n) {
+        throw new AppError(409, 'PRIZE_IN_DELIVERY', 'A prize you claimed is on its way. You can delete the account once it is delivered.');
+      }
+    }
+  }
+
+  private async anonymise(tx: Tx, accountId: bigint, randomDigest: string, tables: Set<string>) {
+    const uniqueAuthId = await this.accounts.newUniqueAuthId(tx);
+    await tx.$executeRaw`
+      UPDATE accounts SET
+        email = ${deletedEmail(accountId)}, activated = false, status = ${STATUS_DELETED}, password_digest = ${randomDigest}, password_source = NULL,
+        temporary_password = NULL, first_name = NULL, last_name = NULL, user_name = NULL, full_phone_number = NULL, phone_number = NULL,
+        country_code = NULL, device_id = NULL, unique_auth_id = ${uniqueAuthId}, gender = NULL, date_of_birth = NULL, age = NULL, gpa = NULL,
+        provider = NULL, updated_at = now()
+      WHERE id = ${accountId}`;
+    const name = deletedUserName(accountId);
+    await tx.$executeRaw`
+      UPDATE bx_block_profile_profiles SET
+        user_name = ${name}, display_name = ${name}, name = NULL, first_name = NULL, last_name = NULL, email = NULL, phone = NULL,
+        parent_phone = NULL, parent_email = NULL, teacher_email = NULL, parent_verified = false, dob = NULL, photo = NULL,
+        profile_video = NULL, address = NULL, postal_code = NULL, bio = NULL, instagram = NULL, youtube = NULL, facebook = NULL,
+        city = NULL, city_id = NULL, school = NULL, school_id = NULL, daily_notification = false, updated_at = now()
+      WHERE account_id = ${accountId}`;
+    for (const table of PRIZE_TABLES) {
+      if (!tables.has(table)) continue;
+      await tx.$executeRaw`
+        UPDATE ${Prisma.raw(table)} SET full_name = NULL, email = NULL, phone = NULL, address_line1 = NULL, address_line2 = NULL,
+          city = NULL, postal_code = NULL, updated_at = now()
+        WHERE account_id = ${accountId}`;
+    }
+    if (tables.has('delivery_addresses')) {
+      await tx.$executeRaw`
+        UPDATE delivery_addresses SET address = NULL, name = NULL, flat_no = NULL, zip_code = NULL, phone_number = NULL, latitude = NULL,
+          longitude = NULL, city = NULL, state = NULL, address_line_2 = NULL, landmark = NULL, deleted_at = COALESCE(deleted_at, now()), updated_at = now()
+        WHERE account_id = ${accountId}`;
+    }
+    if (tables.has('contacts')) {
+      await tx.$executeRaw`
+        UPDATE contacts SET name = NULL, email = NULL, phone_number = NULL, description = '[removed: account deleted]', updated_at = now()
+        WHERE account_id = ${accountId}`;
+    }
+    if (tables.has('bx_block_stripe_integration_payment_cards')) await tx.$executeRaw`DELETE FROM bx_block_stripe_integration_payment_cards WHERE account_id = ${accountId}`;
+    if (tables.has('social_identities')) await tx.$executeRaw`DELETE FROM social_identities WHERE account_id = ${accountId}`;
+    // Sessions and links: the hashes are of no use any more.
+    await tx.$executeRaw`DELETE FROM app_auth_tokens WHERE account_id = ${accountId}`;
+  }
+
+  /** The optional Rails tables this touches (all exist where Rails ran its migrations; checked to be safe). */
+  private async existingTables(): Promise<Set<string>> {
+    const names = [...PRIZE_TABLES, 'bx_block_stripe_integration_subscriptions', 'delivery_addresses', 'contacts', 'bx_block_stripe_integration_payment_cards', 'social_identities'];
+    const rows = await this.prisma.$queryRaw<{ name: string }[]>`
+      SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name IN (${Prisma.join(names)})`;
+    return new Set(rows.map((r) => r.name));
+  }
+}

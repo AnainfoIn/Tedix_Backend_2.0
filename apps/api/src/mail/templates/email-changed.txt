@@ -1,0 +1,6 @@
+Hello, {{name}}!
+Your sign-in email was changed
+
+The email address of your Tedix account was changed to {{detail}}. From now on, sign in with that address. Every device was signed out.
+
+If you didn't make this change, reply to this email or contact us at {{websiteLabel}} right away so we can secure your account.
