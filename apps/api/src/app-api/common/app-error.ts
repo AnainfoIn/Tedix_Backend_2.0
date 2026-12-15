@@ -40,6 +40,7 @@ export const ERROR_CODES = {
   EMAIL_CHANGE_NOT_PENDING: 'There is no email change to cancel',
   GOOGLE_ACCOUNT_MISMATCH: 'This Google account is not the one linked to this Tedix account',
   SUBSCRIPTION_ACTIVE: 'A paid subscription is still active: cancel it before deleting the account',
+  DUPLICATE_MESSAGE: 'This message was already sent',
   PRIZE_IN_DELIVERY: 'A physical prize is on its way: the account can be deleted once it is delivered',
   SERVICE_NOT_CONFIGURED: 'This feature is not configured on the server yet',
   NEEDS_DB_CHANGE: 'The database is missing a required change',

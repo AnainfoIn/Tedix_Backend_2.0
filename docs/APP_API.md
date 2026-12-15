@@ -622,6 +622,44 @@ Rules:
 - **Others' entries** are hidden while live until the student sends their own (no copying); after the end everyone can
   see them. The old app showed them to everyone at any time.
 
+## About Us, Terms & Conditions and Contact Us
+
+Settings > About. Sponsors are listed by `GET /sponsors` (above). No DB change.
+
+| Call | What it does |
+|---|---|
+| `GET /pages/about-us?languageId=` | The About Us page in a language (no sign-in needed) |
+| `GET /pages/terms?languageId=` | The published Terms & Conditions in a language (no sign-in needed) |
+| `POST /contact` `{message, name?}` | A signed-in student writes to Tedix (201) |
+
+Rules:
+
+- **Language**: send the student's `appLanguage.id` from `GET /me` (before sign-in, the language chosen in the app);
+  without it, Romanian. An unknown id answers 422. The Romanian page is the original; every other language is its
+  translation, managed in Admin > Legal & About. A translation is shown when it exists and was written for the current
+  original; otherwise the Romanian original is shown with `fallback: true` (the app may say the page is not available in
+  the student's language yet). `language` is the language of `content`.
+- **About Us**: machine translations are shown too. A page saved per language in the old admin counts as that language's
+  translation until a new one is saved (as the admin shows it).
+- **Terms & Conditions**: a legal text, so only translations an admin wrote or checked (`edited`, `reviewed`) are shown,
+  never machine translations; and only the published version, never the admin's draft. `publishedAt` is when it was
+  published; `version` changes when the text students can see changes, in any language (a hidden machine translation
+  does not count).
+- **Content** is HTML from the admin's editor, cleaned on the way out: paragraphs, bold, italic, underline, strike-through,
+  lists, quotes, headings, Quill alignment classes, and links to http, https, mailto and tel (they open in a new tab).
+  Everything else (scripts, styles, images, iframes, event handlers, other link types) is removed. Show it as rich text.
+  Answers may be cached for 5 minutes (`Cache-Control`). `404 NOT_FOUND` when the page has not been written yet.
+- **Contact Us**: signed in only. The form (as the prototype) has Name, Email and Message. **Email** is the account's own
+  (verified) email from `GET /me`, shown read-only: the answer goes there (`replyTo`), and the API takes no email (an
+  `email` field from an older app is ignored), so nobody can write in someone else's name; to get answers elsewhere, the
+  student changes the account email. **Name** is prefilled from the profile and can be changed (a parent may write):
+  2-60 characters (letters first; no tags or links); the profile's first and last name (or user name) when missing. No
+  phone. `message`: plain text, 10-2000 characters after cleaning (line breaks kept, control and invisible characters removed, at
+  most one empty line in a row; HTML is kept as typed and never shown as HTML). Limits: one message a minute and 5 per 24 hours
+  per account, counted from the saved messages (so two sends at once, a restart or several servers can't get past them); the same text within 24 hours answers `409 DUPLICATE_MESSAGE`. Messages are
+  stored in the Rails table `contacts` and listed, read-only and newest first, in Admin > Legal & About > Contact Messages.
+  Students cannot list, read, change or delete messages (the Rails routes let any signed-in user do that).
+
 ## Edit account (profile, login email, password, delete account)
 
 The Profile > Settings screens: **Edit account** (the form), **Password** and **Delete account**. `GET /me` (above) reads the
@@ -695,6 +733,7 @@ Counters are in memory (one server).
 - Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the monthly progress and its Shadow claim. Rails `weekly_challenges/*` routes are replaced.
 - Periodic Arena and Special Arena (new, see "Periodic Arena and Special Arena"): the paywall from `/{arena}/access` (or `402 PAYMENT_REQUIRED`), the campaign list with the countdown to upcoming ones and their sponsors, start once (`ALREADY_ATTEMPTED`, `CAMPAIGN_NOT_AVAILABLE`, `NO_QUESTIONS`), the 20 questions from the API (no more external `exeURL` question service, `campaign_type` MAINSTAGE / SPECIALARENA), `result: time_up` / `campaign_ended`, a countdown from `remainingSeconds` that does not stop on pause (the 300-second client timer goes), and the leaderboard. The Special Arena paywall text changes: Paid subscription, or the Learning subscription (1000 XP and 5 Shadows). Sponsors from `GET /sponsors`. Rails `campaigns/*` arena routes are replaced.
 - TIP Competitions (new, see "TIP Competitions"): list, detail, one entry as multipart (`file`, `description`), others' entries after sending one (`TIP_ENTRIES_HIDDEN`), results only once `final`, the gift claim. Handle `TIP_COMPETITION_NOT_OPEN` (`errors.reason`) and `ALREADY_SUBMITTED`. Rails `tip_competitions`, `tip_competitions/leaderboards`, `tip_competitions/{id}/leaderboard`, `tip_submissions` and `reward_allocations/{type}/{id}/claim` (for TIP rewards) are replaced (the leaderboard is now `results`, empty until finalized).
+- About Us, Terms & Conditions and Contact Us (new, see that section): `GET /pages/about-us` and `GET /pages/terms` with `?languageId=` (the student's language; show a note when `fallback` is true, and render `content` as rich text), `POST /contact` with `name` and `message` (the form's Email shows the account email read-only and is not sent: the answer goes there; handle `DUPLICATE_MESSAGE` and `RATE_LIMITED`). Rails `bx_block_about_us/about_uses` (all languages at once), `terms_and_conditions` and `bx_block_contact_us/contacts` are replaced.
 - Edit account (new, see "Edit account"): the form saves with `PATCH /me` (send the fields; `null` clears), the login email with `POST /me/email-change` and the new page `/ConfirmEmailChange?token=` (verify, then confirm; then sign in again), the password with `POST /me/password` (store the new tokens it returns), Delete account with `POST /me/delete` (password, or Google for Google accounts; handle `SUBSCRIPTION_ACTIVE` and `PRIZE_IN_DELIVERY`). Show `pendingEmailChange` from `GET /me` with a Cancel button. Rails `account_block/accounts` update, `change_email_address`, `change_password`, `destroy` and `bx_block_profile/profiles/update_user_profile` are replaced; the change-password screen must ask for the current password.
 - Puzzle Mix: several lessons can each have a run in progress (`activeSessionId` per lesson); starting another lesson no longer ends the first.
 - `GET /lesson-sessions/current` is new (as Puzzle Mix and Training Arena): the latest Lesson or `null`.

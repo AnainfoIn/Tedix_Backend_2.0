@@ -48,7 +48,7 @@ const SECTIONS: Array<{ name: string; resources: string[] }> = [
   { name: 'Shields & Shadows', resources: ['shields', 'shadow_categories', 'shadows'] },
   // Student Feedback (report_problems, feedback, ratings) is hidden for now; its pages still open by address.
   { name: 'Cities & Schools', resources: ['cities', 'schools'] },
-  { name: 'Legal & About', resources: ['terms_and_conditions', 'about_us', 'authors_and_contributors'] },
+  { name: 'Legal & About', resources: ['terms_and_conditions', 'about_us', 'authors_and_contributors', 'contact_messages'] },
   // A section with one page is shown as a plain link, without a dropdown.
   { name: 'Languages', resources: ['languages'] },
   // Who can sign in to this panel, and the fixed roles. App users (students, teachers) will join this section.

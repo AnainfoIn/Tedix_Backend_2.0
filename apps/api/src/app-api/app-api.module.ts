@@ -32,6 +32,9 @@ import { EmailChangeService } from './account/email-change.service';
 import { PasswordChangeService } from './account/password-change.service';
 import { ProfileUpdateService } from './account/profile-update.service';
 import { StripeCustomerService } from './account/stripe-customer.service';
+import { ContactService } from './info/contact.service';
+import { ContactController, PagesController } from './info/info.controller';
+import { PagesService } from './info/pages.service';
 import { ProfileController } from './profile/profile.controller';
 import { ProfileService } from './profile/profile.service';
 import { PuzzleMixController } from './puzzle-mix/puzzle-mix.controller';
@@ -55,7 +58,7 @@ import { SponsorsService } from './sponsors/sponsors.service';
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, AccountController, EmailChangeLinkController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, AccountController, EmailChangeLinkController, PagesController, ContactController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -83,6 +86,8 @@ import { SponsorsService } from './sponsors/sponsors.service';
     PasswordChangeService,
     AccountDeletionService,
     StripeCustomerService,
+    PagesService,
+    ContactService,
     PracticeService,
     PuzzleMixService,
     TrainingArenaService,
