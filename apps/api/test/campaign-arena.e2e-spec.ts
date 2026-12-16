@@ -161,7 +161,8 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     }
     await x(`UPDATE accounts SET payment_premium = true WHERE id = ${accountIds.pay}`);
     await x(`UPDATE accounts SET total_xp = 1200, learning_premium = true WHERE id = ${accountIds.learn}`);
-    for (let i = 1; i <= 5; i++) await x(`INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, active, created_at, updated_at) VALUES (${accountIds.learn}, ${i}, ${NOW}, true, ${NOW}, ${NOW})`);
+    // As a claim saves them: active = false (only the old app's "activate", here on the first one, set it to true).
+    for (let i = 1; i <= 5; i++) await x(`INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, active, created_at, updated_at) VALUES (${accountIds.learn}, ${i}, ${NOW}, ${i === 1}, ${NOW}, ${NOW})`);
 
     const dir = join(ROOT, 'db', 'changes');
     for (const change of readdirSync(dir).filter((d) => /^\d{3}-/.test(d)).sort()) {

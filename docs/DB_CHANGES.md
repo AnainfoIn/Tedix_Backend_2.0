@@ -32,6 +32,9 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 013 | Weekly Challenge flow: frozen exercises per session, one session per student and challenge (needs 007, 010) | not applied yet | not applied yet |
 | 014 | Periodic / Special Arena: each campaign's 20 frozen questions, one 2.0 session per student and campaign (needs 012) | not applied yet | not applied yet |
 | 015 | Account editing: login email change links (needs 006) | not applied yet | not applied yet |
+| 017 | Puzzle Mix with several lessons, one Shadow per lesson per day (needs 008, 011) | not applied yet | not applied yet |
+
+016 (Shield activations) is separate work, not in this branch yet; 017 does not need it.
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
@@ -837,3 +840,97 @@ save, the email change (checks, cancel, newest link only, confirm, every session
 link dying on a password change or when the address is taken meanwhile, Google-only accounts), the password change and
 deleting an account. Every other e2e suite gives the same results as before the change.
 
+---
+
+## 017 Puzzle Mix with several lessons, a Shadow per lesson per day
+
+Needed by Puzzle Mix runs of 1 to 5 lessons and the daily Shadow (see APP_API.md, "Puzzle Mix"). Needs 007, 008 and 011.
+`-- @kind additive`: one new table, two nullable columns, and the one-open-run index of 011 replaced. No existing row is changed
+or deleted; Rails ignores all of it.
+
+### What `up.sql` does
+
+| Object | Purpose |
+| --- | --- |
+| `puzzle_mix_session_lessons` | The lessons of a run, one row each: position (curriculum order), `planned_questions`, and, once its Shadow is claimed, `shadow_day` (date, Romania time) and `shadow_reward` (`shadow`, or `xp` when every Shadow was unlocked: it limits the 50 XP to once a day). Deleted with its session |
+| `index_puzzle_mix_session_lessons_one_shadow_a_day` | Unique (account, lesson, `shadow_day`): the database itself refuses a second Shadow of a lesson on one day |
+| `index_puzzle_mix_session_lessons_on_account_and_day`, `..._on_lesson` | The daily XP check; the admin's "is this lesson used" check |
+| `puzzle_mix_session_items.lesson_id` | The lesson of each question. Empty on older rows: the session's lesson |
+| `puzzle_mix_sessions.lesson_set` | The selection, ascending ("41,42,43"). Empty on older rows: `lesson_id` |
+| `index_puzzle_mix_sessions_one_open_run` | Replaced: one open 2.0 run per student and selection (was: per lesson) |
+
+`puzzle_mix_sessions.lesson_id` stays required: the first lesson with a question in the run. Every existing run, Rails' included,
+gets one row in the new table; a Shadow it gave counts for the Romanian day it was completed.
+
+### Order of steps
+
+Run it in one terminal. The database, port and owner are read from `apps/api/.env` and the server, so nothing is applied to
+another local copy by mistake: read the line step 0 prints before going on. The superuser applies it, then hands the new table to
+the owner of `puzzle_mix_sessions` and lets the API user use it.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/017-puzzle-mix-multi-lesson
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+
+# 0. Which database? Stop if it is not the one you mean
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); API=$(psql "$DATABASE_URL" -Atc 'SELECT current_user')
+OWNER=$(psql "$DATABASE_URL" -Atc "SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'puzzle_mix_sessions'")
+echo "database=$DB port=$PORT api_user=$API owner=$OWNER"
+
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-017-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && ls -lh "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+
+# 2. Check (read-only): t | t | t | t, and same_first_lesson_open 0. can_alter_tables may be f: the superuser applies it
+psql "$DATABASE_URL" -f $C/check-before.sql
+
+# 3. Apply, then the new table's owner and the API user's access
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 < $C/up.sql
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 <<SQL
+ALTER TABLE puzzle_mix_session_lessons OWNER TO "$OWNER";
+GRANT SELECT, INSERT, UPDATE, DELETE ON puzzle_mix_session_lessons TO "$API";
+GRANT USAGE, SELECT ON SEQUENCE puzzle_mix_session_lessons_id_seq TO "$API";
+SQL
+
+# 4. Verify (read-only): t | 2 | 1 | t | 0, then t | t | t
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+On Dev, where the API user owns the tables, steps 2 and 4 are the same and step 3 is only
+`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql` (back up with `pg_dump --format=custom "$DATABASE_URL"`). Apply it **before**
+deploying the code: the code answers `503 NEEDS_DB_CHANGE` on the Puzzle Mix routes until then (no restart needed after). The code
+deployed before it keeps working meanwhile; the runs it makes have no row in the new table and the new code reads them by their
+one lesson.
+
+### Undo
+
+Go back to the code before 017 first (the new code answers 503 without the table; a running API remembers that it was there, so
+restart it). Same terminal, or run step 0 again:
+
+```sh
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 < $C/down.sql
+```
+
+It drops the table (which lessons were mixed, and the days) and the two columns, and restores 011's index. Runs, answers, XP and
+Shadows stay. It is refused, changing nothing, while a student has two open runs with the same first lesson. Then end the open
+runs of several lessons (their XP stays) and run it again:
+
+```sh
+sudo -u postgres psql -p "$PORT" -d "$DB" -c "UPDATE puzzle_mix_sessions SET status = 3, ended_reason = 'exited', completed_at = now() AT TIME ZONE 'UTC', paused_at = NULL WHERE status = 0 AND flow_version = 2 AND lesson_set LIKE '%,%'"
+```
+
+If everything must go back to the backup, restore it into a new database and point `DATABASE_URL` at it, so the current one is kept:
+
+```sh
+sudo -u postgres createdb -p "$PORT" "${DB}_restored" && sudo -u postgres pg_restore -p "$PORT" -d "${DB}_restored" < "$BACKUP"
+```
+
+### How it was tested
+
+On a throwaway Postgres 16 with `db/rails-full-schema.sql` and 001 to 015: check-before, up, verify, a second up refused, an open
+1.1 next to an open 1.1 + 1.2 accepted, a second open 1.1 refused, down refused while both are open, down, up again.
+`test/puzzle-mix.e2e-spec.ts` (10 tests) covers the runs made before the change, the split, one open run per selection, claims sent at
+the same time, days on both clock changes, the Special Arena entry the claims give and the admin's delete check. The steps above, the
+refused undo and the restore were run as written on a throwaway database with the owner `rails` and the API user `tedix`. Not yet
+run on a copy of prod data.

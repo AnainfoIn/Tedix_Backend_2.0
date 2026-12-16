@@ -2,11 +2,24 @@ import { exerciseExample, exerciseListExample, progressExample, sessionFieldsExa
 
 /** Swagger examples of Puzzle Mix (checked against the schemas in exercise-session.examples.spec.ts). */
 
-const shadow = (o: Record<string, boolean> = {}) => ({ earned: false, unlocked: false, canClaim: false, lessonUnlocked: false, ...o });
+const shadow = (o: Record<string, boolean> = {}) => ({
+  earned: false,
+  unlocked: false,
+  canClaim: false,
+  lessonUnlocked: false,
+  blockedReason: null as string | null,
+  lessonsUsedToday: [] as number[],
+  availableAt: null as string | null,
+  ...o,
+});
+const lesson = (lessonId: number, name: string, planned: number, answered: number, correct: number) => ({ lessonId, name, planned, answered, correct });
+const exercises = exerciseListExample({ lessonId: 42 });
 const progress = (o: Record<string, number> = {}) => ({ ...progressExample(o), stillPossible: true });
 export const puzzleSession = (o: Record<string, unknown> = {}) => ({
   ...sessionFieldsExample({ sessionId: 2001 }),
   lessonId: 42,
+  lessonIds: [42],
+  lessons: [lesson(42, 'Prime numbers', 10, 1, 1)],
   xpEarned: 10,
   targetCorrect: 5,
   progress: progress(),
@@ -14,7 +27,22 @@ export const puzzleSession = (o: Record<string, unknown> = {}) => ({
   ...o,
 });
 const pool = { availability: 'AVAILABLE', available: true, challengeExercises: 6, fillTemplates: 2, fillFrom: 'challenge' };
-const availability = { lessonId: 42, ...pool };
+const poolOnly = { challengeExercises: 6, fillTemplates: 2, fillFrom: 'challenge' };
+const availability = { lessonId: 42, ...pool, lessons: [{ lessonId: 42, planned: 10, ...poolOnly }] };
+/** Three lessons: 42 has only 2 Regular exercises, so the others take the rest of its share (2, 4, 4). */
+const mixAvailability = {
+  lessonId: 42,
+  availability: 'AVAILABLE',
+  available: true,
+  challengeExercises: 16,
+  fillTemplates: 1,
+  fillFrom: 'challenge',
+  lessons: [
+    { lessonId: 42, planned: 2, challengeExercises: 2, fillTemplates: 0, fillFrom: null },
+    { lessonId: 43, planned: 4, challengeExercises: 12, fillTemplates: 0, fillFrom: null },
+    { lessonId: 44, planned: 4, challengeExercises: 2, fillTemplates: 1, fillFrom: 'challenge' },
+  ],
+};
 const completed = puzzleSession({
   status: 'completed',
   endedReason: 'completed',
@@ -24,6 +52,7 @@ const completed = puzzleSession({
   timeSpentSeconds: 170,
   timeSpent: '2m 50s',
   xpEarned: 50,
+  lessons: [lesson(42, 'Prime numbers', 10, 5, 5)],
   progress: progress({ answered: 5, remaining: 5, correct: 5, correctFirstTry: 5 }),
   shadow: shadow({ earned: true, canClaim: true }),
 });
@@ -32,13 +61,24 @@ export const PUZZLE_EXAMPLES = {
   lessons: {
     unit: { id: 7, name: 'Numbers' },
     exerciseCount: 10,
+    maxLessons: 5,
     lessons: [
-      { id: 42, name: 'Prime numbers', position: 1, ...pool, shadowUnlocked: false, completedRuns: 0, activeSessionId: 2001 },
-      { id: 43, name: 'Fractions', position: 2, availability: 'NOT_ENOUGH_EXERCISES', available: false, challengeExercises: 4, fillTemplates: 0, fillFrom: null, shadowUnlocked: false, completedRuns: 0, activeSessionId: null },
+      { id: 42, name: 'Prime numbers', position: 1, ...pool, selectable: true, shadowUnlocked: true, shadowUsedToday: true, shadowAvailableAt: '2026-12-09T22:00:00.000Z', completedRuns: 1, activeSessionId: 2001 },
+      { id: 43, name: 'Fractions', position: 2, availability: 'NOT_ENOUGH_EXERCISES', available: false, challengeExercises: 4, fillTemplates: 0, fillFrom: null, selectable: true, shadowUnlocked: false, shadowUsedToday: false, shadowAvailableAt: null, completedRuns: 0, activeSessionId: null },
     ],
+    activeSessions: [{ sessionId: 2002, lessonIds: [42, 43] }, { sessionId: 2001, lessonIds: [42] }],
   },
-  start: { availability, session: puzzleSession({ resumed: false }), exercises: exerciseListExample() },
-  view: { session: puzzleSession(), exercises: exerciseListExample() },
+  start: { availability, session: puzzleSession({ resumed: false }), exercises },
+  startMix: {
+    availability: mixAvailability,
+    session: puzzleSession({
+      resumed: false,
+      lessonIds: [42, 43, 44],
+      lessons: [lesson(42, 'Prime numbers', 2, 1, 1), lesson(43, 'Fractions', 4, 0, 0), lesson(44, 'Percentages', 4, 0, 0)],
+    }),
+    exercises: [exercises[0], { ...exercises[1], lessonId: 43 }],
+  },
+  view: { session: puzzleSession(), exercises },
   answer: {
     result: 'correct',
     exercise: exerciseExample({ state: 'correct', attempts: 1, xpAwarded: 10, timeSpentSeconds: 14, position: 5 }),
