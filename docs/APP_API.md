@@ -283,43 +283,69 @@ XP for Challenge and AHA is not given by these calls yet (Rails gives it on subm
 
 ## Puzzle Mix
 
-The Challenge exercises (Challenge tick) of one lesson, asked one after another until **5 are answered
-correctly**; then a **Shadow** is claimed, once per lesson. Replaces the old AI/Python generator: a Template
-exercise gets new values for every run, a Regular one is asked exactly as saved. Grading is on the server,
-with the Lesson's answer forms, opaque option keys and `requestId` retries. Needs DB changes 007, 008 and 011.
-
-Named like the Lesson (`/lessons/{lessonId}/sessions`, `/lesson-sessions/{sessionId}/...`).
+The Challenge exercises (Challenge tick) of **1 to 5 lessons of one unit**, asked one after another until **5 are
+answered correctly**; then a **Shadow** is claimed, each lesson once a day. Replaces the old AI/Python generator: a
+Template exercise gets new values for every run, a Regular one is asked exactly as saved. Grading is on the server,
+with the Lesson's answer forms, opaque option keys and `requestId` retries. Needs DB changes 007, 008, 011 and 017.
 
 | Call | What it does |
 |---|---|
-| `GET /puzzle-mix/lessons?unitId=` | The unit's lessons (unit from `GET /curriculum`): `availability` and `available` of each (see Availability below), Shadow already earned, run in progress |
-| `POST /puzzle-mix/{lessonId}/sessions` `{restart?}` | Resumes the run of this lesson (200), or starts one (201): 10 questions, shuffled and frozen. One run in progress per lesson; runs of other lessons stay, each resumable. A lesson where no run can be made: 200 with `availability`, `session: null` |
+| `GET /puzzle-mix/lessons?unitId=` | The unit's lessons (unit from `GET /curriculum`): `availability` and `available` of each alone (see Availability below), `selectable` (can be picked in a mix), `shadowUsedToday` and `shadowAvailableAt`, run in progress; `maxLessons` (5) and `activeSessions` (every open run with its `lessonIds`) |
+| `POST /puzzle-mix/sessions` `{lessonIds, restart?}` | Resumes the run of this selection, in any order (200), or starts one (201): 10 questions split over the lessons and frozen. A selection where no run can be made: 200 with `availability`, `session: null`. `422` (`errors.lessonIds`): none, more than 5, or lessons of different units |
+| `POST /puzzle-mix/{lessonId}/sessions` `{restart?}` | The same for one lesson |
 | `GET /puzzle-mix-sessions/current` | The latest run (any status), or `null` (see "The current call" below) |
-| `GET /puzzle-mix-sessions/{sessionId}` | A run with its exercises (`exercises[].exerciseId`) and progress |
+| `GET /puzzle-mix-sessions/{sessionId}` | A run with its exercises (`exercises[].exerciseId`, `lessonId`) and progress |
 | `POST /puzzle-mix-sessions/{sessionId}/exercises/{exerciseId}/answer` `{requestId, answer}` | Check an answer: `correct`, `wrong` (Retry), `step_correct` |
 | `.../exercises/{exerciseId}/hint`, `.../solution`, `.../skip` `{requestId}` | After a wrong answer only |
 | `POST /puzzle-mix-sessions/{sessionId}/pause` | App to the background or screen left: the clock stops (see "Time and pause") |
 | `POST /puzzle-mix-sessions/{sessionId}/exit` | Leave early; XP earned stays, no Shadow |
-| `POST /puzzle-mix-sessions/{sessionId}/shadow` | After a completed run: the next Shadow (or 50 XP when all are unlocked). `409 SHADOW_ALREADY_UNLOCKED` for a lesson already rewarded |
+| `POST /puzzle-mix-sessions/{sessionId}/shadow` | After a completed run: the next Shadow (or 50 XP when all are unlocked). Refusals: see "Shadow" below |
 
 
 Rules:
 
-- **Questions**: always 10, from the Challenge exercises of all the lesson's micro lessons (see "Choosing the
+- **Selection**: show the lessons with `selectable: true`. `available` is about a run of that lesson alone: a lesson with 4
+  Regular exercises is not `available`, but can be picked with others. The same lesson twice counts once.
+- **Questions**: always 10, from the Challenge exercises of all the lessons' micro lessons (see "Choosing the
   questions" below), in order: act on `session.nextExerciseId` (`409 NOT_CURRENT_EXERCISE` otherwise).
 - **End**: the run completes by itself at 5 correct answers (`targetCorrect`, never lowered; a correct answer
   after retries counts, each question once) (`status: completed`). When every
   question is finished without them, it ends as `exited` with `endedReason: out_of_questions` (the app's
   "Incomplete" screen). `progress.stillPossible: false` says early that 5 can no longer be reached.
+- **Result per lesson**: `session.lessons[]` (`lessonId`, `name`, `planned`, `answered`, `correct`), in curriculum order.
+  `planned: 0`: the lesson had nothing to ask and the others took its share.
 - **XP**: 10 for a correct first answer, 5 after a wrong answer (with or without Hint), 0 for Solution and Skip.
-  Awarded as Rails competitions (`competition_question_correct_*`, `competition_type: puzzle_mix`), booster and
-  shield included (`xpCredited`).
+  Awarded as Rails competitions (`competition_question_correct_*`, `competition_type: puzzle_mix`, the question's own
+  lesson), booster and shield included (`xpCredited`).
 - **Time**: no time limit and no timeout; the server counts the active time (see "Time and pause").
   `session.timeSpentSeconds` lets the app resume its count-up clock.
-- **Resume**: a run in progress is kept until it ends, is exited or restarted, whatever the time. Several lessons
-  can each have one; `restart: true` ends this lesson's run (`restarted`). An old Rails run of the lesson still
-  open is ended (`replaced`) when 2.0 starts one.
-- **Shadow**: once per lesson per user, however many times the lesson is completed (`session.shadow.canClaim`).
+- **Resume**: a run in progress is kept until it ends, is exited or restarted, whatever the time. One open run per
+  **selection**: 1.1 and 1.1 + 1.2 can both be open (`activeSessions`). `restart: true` ends the run of that selection only
+  (`restarted`). An old Rails run of one of the lessons still open is ended (`replaced`) when 2.0 starts one.
+- **Shadow**: each lesson once a day. See below.
+
+### Shadow: each lesson once a day
+
+- A completed run gives **one** Shadow when at least one of its lessons has not given one that day **and** has a correct answer
+  in the run. The claim uses up **every** lesson of the run for that day (not those with `planned: 0`).
+- It is always the next Shadow in album order: the next day the same lesson gives the next one, not the same one again.
+- The **day** is the one the run was **completed**, in **Romania time** (`PUZZLE_DAY_TIME_ZONE`), however late it is claimed. A run
+  completed on Monday and claimed on Tuesday uses Monday; Tuesday's Shadow is still there.
+- A run of lessons already used can be played as often as wanted: XP, no Shadow.
+- Every Shadow already unlocked: 50 XP instead, at most **once a day per student** (Puzzle Mix claims).
+- Training Arena (per unit) and Weekly Challenge Shadows have their own rules and do not use a lesson up.
+
+`session.shadow`: `earned` (completed), `unlocked` (this run gave it), `canClaim`, `lessonUnlocked` (every lesson of the run is
+used that day), `lessonsUsedToday`, `availableAt` (the next midnight in Romania when they are all used today, else `null`) and
+`blockedReason`. A refused claim has the same reason in `errors.reason`:
+
+| `blockedReason` | Claim answers | When |
+| --- | --- | --- |
+| `session` | `409 SHADOW_ALREADY_UNLOCKED` | this run's Shadow was already claimed |
+| `lesson_today` | `409 SHADOW_ALREADY_UNLOCKED`, `errors.shadowAvailableAt` while that day lasts | all its lessons gave a Shadow that day |
+| `no_correct_answer` | `409 SHADOW_NOT_EARNED` | its unused lessons have no correct answer |
+| `daily_xp` | `409 SHADOW_ALREADY_UNLOCKED` | every Shadow is unlocked and that day's 50 XP were claimed |
+| `null`, not completed | `409 SESSION_NOT_COMPLETED` | fewer than 5 correct answers |
 
 ## Training Arena
 
@@ -443,7 +469,8 @@ Rules:
 
 - **Entry.** Periodic Arena: **3 free entries per account for life** (`accounts.freemium_arena_attempts_count`, as Rails; one
   per campaign entered), then a subscription. Special Arena: a subscription, **no free entry**. A subscription is the **Paid
-  subscription** (`payment_premium`) or the **Learning subscription** (1000 XP or more **and** 5 Shadows or more, together); both
+  subscription** (`payment_premium`) or the **Learning subscription** (1000 XP or more **and** 5 Shadows or more, together; every
+  unlocked Shadow counts, whichever flow gave it, the 50 XP given instead of one do not); both
   count the same, and a subscriber never uses a free entry. Resuming never costs anything.
 - **Campaigns.** Live from `from_date` to `to_date` once published; before that listed as upcoming (countdown, not playable).
   Students see the campaigns of their country, grade, city and school, each only when the campaign names some (none named =
@@ -495,9 +522,9 @@ The same rules for both (`common/question-plan.ts`); only the scope and the numb
 
 | | Puzzle Mix | Training Arena |
 | --- | --- | --- |
-| Exercises from | all micro lessons of the selected lesson | all micro lessons of all lessons of the selected unit |
+| Exercises from | all micro lessons of the 1 to 5 selected lessons | all micro lessons of all lessons of the selected unit |
 | Questions per run | 10 | 15 |
-| Shadow | 5 correct, once per lesson | 10 correct, once per unit |
+| Shadow | 5 correct, each lesson once a day | 10 correct, once per unit |
 | Run ends | at 5 correct (as Rails), or after the 10th question (`out_of_questions`) | after the 15th question, whatever the score |
 
 **Choosing the questions** (when a run starts):
@@ -511,6 +538,18 @@ The same rules for both (`common/question-plan.ts`); only the scope and the numb
    made in the run; a Template with few possible questions repeats one only when it has no new one left.
 4. No Challenge exercise but Templates in the lesson (unit): the whole run is made from those Templates.
 5. The whole run is shuffled. A Regular exercise is never asked twice (it would be the same question).
+
+**Several lessons** (Puzzle Mix, `planMix`): the same sources, lesson by lesson.
+
+1. Each lesson gets an equal share: 10 / 5+5 / 4+3+3 / 3+3+2+2 / 2+2+2+2+2 (the remainder to the first in curriculum order),
+   from its own Challenge exercises first, then its own Templates (rules 3 and 4).
+2. What a lesson cannot fill goes to the others, one question at a time, to the one with the fewest so far. 2 Regular exercises,
+   12, and a lesson with a Template: 2, 4, 4.
+3. A Template repeats a question only when no selected lesson can make a new one.
+4. Not shuffled as a whole: the lessons take turns, in a new random order each round, so a run that ends at its 5th correct
+   answer has asked every lesson.
+5. `AVAILABLE` when one of the lessons has a Template, or their Regular exercises together reach 10: two lessons that cannot run
+   alone can run together.
 
 So the same exercise (a Template) can appear more than once in a run, with other values each time. The URLs still
 use `exerciseId`: it always means the current question (`session.nextExerciseId`, `nextPosition`); use
@@ -539,8 +578,8 @@ counts: nothing was counted). Only a new run (or `restart` when a run can be mad
 
 **Unlock**: `shadow.canClaim` is true when the run is completed with at least 5 (10) different questions answered
 correctly (a correct answer after retries counts; Solution and Skip do not), and the lesson's (unit's) Shadow was not
-earned before. The claim is refused with `SESSION_NOT_COMPLETED`, `SHADOW_NOT_EARNED` (Training Arena, under 10) or
-`SHADOW_ALREADY_UNLOCKED` (`errors.reason`: `session`, `lesson` / `unit`). Every Shadow already unlocked: 50 XP instead.
+earned before (Puzzle Mix: that day, see "Shadow: each lesson once a day"). The claim is refused with `SESSION_NOT_COMPLETED`, `SHADOW_NOT_EARNED` (Training Arena, under 10) or
+`SHADOW_ALREADY_UNLOCKED` (`errors.reason`: `session`, `lesson_today` / `unit`). Every Shadow already unlocked: 50 XP instead.
 
 ## Time and pause (Lesson, Puzzle Mix, Training Arena)
 
@@ -735,6 +774,7 @@ Counters are in memory (one server).
 - TIP Competitions (new, see "TIP Competitions"): list, detail, one entry as multipart (`file`, `description`), others' entries after sending one (`TIP_ENTRIES_HIDDEN`), results only once `final`, the gift claim. Handle `TIP_COMPETITION_NOT_OPEN` (`errors.reason`) and `ALREADY_SUBMITTED`. Rails `tip_competitions`, `tip_competitions/leaderboards`, `tip_competitions/{id}/leaderboard`, `tip_submissions` and `reward_allocations/{type}/{id}/claim` (for TIP rewards) are replaced (the leaderboard is now `results`, empty until finalized).
 - About Us, Terms & Conditions and Contact Us (new, see that section): `GET /pages/about-us` and `GET /pages/terms` with `?languageId=` (the student's language; show a note when `fallback` is true, and render `content` as rich text), `POST /contact` with `name` and `message` (the form's Email shows the account email read-only and is not sent: the answer goes there; handle `DUPLICATE_MESSAGE` and `RATE_LIMITED`). Rails `bx_block_about_us/about_uses` (all languages at once), `terms_and_conditions` and `bx_block_contact_us/contacts` are replaced.
 - Edit account (new, see "Edit account"): the form saves with `PATCH /me` (send the fields; `null` clears), the login email with `POST /me/email-change` and the new page `/ConfirmEmailChange?token=` (verify, then confirm; then sign in again), the password with `POST /me/password` (store the new tokens it returns), Delete account with `POST /me/delete` (password, or Google for Google accounts; handle `SUBSCRIPTION_ACTIVE` and `PRIZE_IN_DELIVERY`). Show `pendingEmailChange` from `GET /me` with a Cancel button. Rails `account_block/accounts` update, `change_email_address`, `change_password`, `destroy` and `bx_block_profile/profiles/update_user_profile` are replaced; the change-password screen must ask for the current password.
+- Puzzle Mix, several lessons: pick lessons with `selectable` (at most `maxLessons`), start with `POST /puzzle-mix/sessions { lessonIds }`, show `session.lessons[]` on the result screen, and take the Shadow state from `session.shadow` (`canClaim`, `blockedReason`, `availableAt`): a lesson gives one once a day now, not once ever. `errors.reason` `lesson` is now `lesson_today`. The one-lesson start route still works.
 - Puzzle Mix: several lessons can each have a run in progress (`activeSessionId` per lesson); starting another lesson no longer ends the first.
 - `GET /lesson-sessions/current` is new (as Puzzle Mix and Training Arena): the latest Lesson or `null`.
 - Lesson: `complete`, `history` and `reveal` are gone: the Lesson completes on its last exercise (that answer's `session` has `grade` and `minutes`), `GET /lesson-sessions/{sid}` lists what was answered, and a memory card is `answer` with `{ "reveal": true }` (was `NOT_GRADABLE` on answer).

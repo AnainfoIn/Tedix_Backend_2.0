@@ -26,6 +26,7 @@ const cases: Array<[string, z.ZodType, unknown]> = [
   ['exercise view', exerciseViewSchema, LE.view_exercise],
   ['puzzle lessons', P.lessonsSchema, PE.lessons],
   ['puzzle start', P.startResultSchema, PE.start],
+  ['puzzle start, several lessons', P.startResultSchema, PE.startMix],
   ['puzzle view', P.viewSchema, PE.view],
   ['puzzle answer', P.actionResultSchema, PE.answer],
   ['puzzle hint', P.actionResultSchema, PE.hint],

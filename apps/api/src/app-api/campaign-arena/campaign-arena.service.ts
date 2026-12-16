@@ -185,12 +185,16 @@ export class CampaignArenaService {
 
   // ------------------------------------------------------------------ entry
 
-  /** The student's entry state for the arena: subscriptions (Paid, Learning), free entries (Periodic). */
+  /**
+   * The student's entry state for the arena: subscriptions (Paid, Learning), free entries (Periodic). Every Shadow the
+   * student unlocked counts, as Rails (profile `shadows_unlocked`: account.shadows.count). account_shadows.active is not
+   * "unlocked": it is the old app's "activated" power, false on every Shadow a claim gives.
+   */
   async access(kind: ArenaKind, accountId: bigint, db: Db = this.prisma) {
     const arena = ARENAS[kind];
     const [a] = await db.$queryRaw<Row[]>`
       SELECT COALESCE(a.payment_premium, false) AS paid, COALESCE(a.total_xp, 0)::int AS total_xp, COALESCE(a.freemium_arena_attempts_count, 0)::int AS free_used,
-        (SELECT COUNT(*)::int FROM account_shadows sh WHERE sh.account_id = a.id AND sh.active = true) AS shadows
+        (SELECT COUNT(*)::int FROM account_shadows sh WHERE sh.account_id = a.id) AS shadows
       FROM accounts a WHERE a.id = ${accountId}`;
     if (!a) throw new AppError(401, 'SESSION_REVOKED');
     return accessOf(arena, { paymentPremium: !!a.paid, totalXp: a.total_xp, shadows: a.shadows, freeEntriesUsed: a.free_used });

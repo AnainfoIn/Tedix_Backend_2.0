@@ -133,6 +133,7 @@ export const LEVELS: Record<LevelKey, LevelConfig> = {
       ...below('lesson_id', 6),
       dep('bx_block_profile_micro_summaries', 'lesson_id', 'micro summaries'),
       dep('puzzle_mix_sessions', 'lesson_id', 'puzzle mix sessions'),
+      dep('puzzle_mix_session_lessons', 'lesson_id', 'puzzle mix lesson selections'),
       dep('lesson_sessions', 'lesson_id', 'lesson sessions'),
       dep('campaign_lessons', 'lesson_id', 'campaigns'),
       dep('weekly_challenges', 'lesson_id', 'weekly challenges'),

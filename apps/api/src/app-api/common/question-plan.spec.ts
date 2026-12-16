@@ -1,5 +1,5 @@
 import { ExerciseContent } from '../lesson/exercise-content';
-import { availabilityOf, hasCorrectAnswer, planQuestions, planRun, poolOf, rngOf, usableExercises } from './question-plan';
+import { availabilityOf, equalShares, hasCorrectAnswer, mixAvailabilityOf, planMix, planQuestions, planRun, poolOf, rngOf, usableExercises } from './question-plan';
 
 let n = 1;
 const choice = (id: number, correct: boolean[], o: Partial<ExerciseContent> = {}): ExerciseContent =>
@@ -116,5 +116,61 @@ describe('question plan', () => {
     const plan = planRun(poolOf([...regulars(5), template(90)]), rngOf(11), 10);
     const lastFive = plan.slice(5).map((p) => p.content.exerciseId);
     expect(lastFive.every((x) => x === 90)).toBe(false);
+  });
+});
+
+/** Puzzle Mix with several lessons: one pool per lesson, in curriculum order. */
+describe('question plan of several lessons', () => {
+  const count = (plan: { lesson: number }[], lessons: number) => Array.from({ length: lessons }, (_, i) => plan.filter((q) => q.lesson === i).length);
+  const seeds = Array.from({ length: 40 }, (_, i) => i + 1);
+
+  it('equal shares, the remainder to the first lessons', () => {
+    expect([1, 2, 3, 4, 5].map((n) => equalShares(10, n))).toEqual([[10], [5, 5], [4, 3, 3], [3, 3, 2, 2], [2, 2, 2, 2, 2]]);
+  });
+
+  const A = (n: number) => poolOf(regulars(n, 100));
+  const B = (n: number) => poolOf(regulars(n, 200));
+  const C = (n: number) => poolOf(regulars(n, 300));
+  it.each([
+    ['enough everywhere', () => [A(12), B(12), C(12)], [4, 3, 3]],
+    ['a short lesson: the others take the rest', () => [A(2), B(12), poolOf([regular(300), template(301)])], [2, 4, 4]],
+    ['a lesson with nothing', () => [A(0), B(12), C(12)], [0, 5, 5]],
+    ['neither lesson can run alone', () => [A(4), B(6)], [4, 6]],
+    ['one Template makes all the rest', () => [A(1), B(1), poolOf([template(301)])], [1, 1, 8]],
+    ['five lessons', () => [A(9), B(9), C(9), poolOf(regulars(9, 400)), poolOf([template(500)])], [2, 2, 2, 2, 2]],
+  ])('%s', (_name, pools, expected) => {
+    for (const seed of seeds) {
+      const p = pools();
+      expect(mixAvailabilityOf(p, 10)).toBe('AVAILABLE');
+      const plan = planMix(p, rngOf(seed), 10);
+      expect(count(plan, p.length)).toEqual(expected);
+      const regularIds = plan.filter((q) => !q.generated).map((q) => q.content.exerciseId);
+      expect(new Set(regularIds).size).toBe(regularIds.length);
+      expect(new Set(asked(plan)).size).toBe(10);
+    }
+  });
+
+  it('not enough together: a status, as for one lesson', () => {
+    expect(mixAvailabilityOf([A(3), B(2)], 10)).toBe('NOT_ENOUGH_EXERCISES');
+    expect(mixAvailabilityOf([A(0), B(0)], 10)).toBe('CHALLENGE_EXERCISES_NOT_AVAILABLE');
+  });
+
+  it('the lessons take turns: every lesson is asked in the first round, whatever the seed', () => {
+    for (const seed of seeds) {
+      const plan = planMix([A(9), B(9), C(9), poolOf(regulars(9, 400)), poolOf(regulars(9, 500))], rngOf(seed), 10);
+      expect(new Set(plan.slice(0, 5).map((q) => q.lesson)).size).toBe(5);
+      expect(new Set(plan.slice(5).map((q) => q.lesson)).size).toBe(5);
+    }
+    const orders = new Set(seeds.map((seed) => planMix([A(9), B(9)], rngOf(seed), 10).map((q) => q.lesson).join('')));
+    expect(orders.size).toBeGreaterThan(5);
+  });
+
+  it('a Template with few different questions: the other lessons go first; it repeats only when nobody has a new one', () => {
+    // template(901, 1): one different question only (1 + 1).
+    const small = () => poolOf([template(901, 1)]);
+    expect(count(planMix([small(), B(12)], rngOf(3), 10), 2)).toEqual([1, 9]);
+    const plan = planMix([small(), B(4)], rngOf(3), 10);
+    expect(count(plan, 2)).toEqual([6, 4]);
+    expect(new Set(plan.filter((q) => q.lesson === 1).map((q) => q.content.exerciseId)).size).toBe(4);
   });
 });

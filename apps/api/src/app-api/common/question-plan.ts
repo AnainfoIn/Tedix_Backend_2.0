@@ -142,31 +142,7 @@ const FRESH_TRIES = 20;
  * and the API's exerciseId always means the current question.
  */
 export function planRun(pool: RunPool, random: () => number, count: number): PlannedQuestion[] {
-  const shuffle = <T>(xs: T[]) => {
-    const a = [...xs];
-    for (let i = a.length - 1; i > 0; i--) {
-      const j = Math.floor(random() * (i + 1));
-      [a[i], a[j]] = [a[j], a[i]];
-    }
-    return a;
-  };
-  const seedOf = () => 1 + Math.floor(random() * (2 ** 31 - 2));
-  const made = new Map<number, Set<string>>();
-  /** A question of Template `c` not made yet in this run (or any question when `repeat`). */
-  const fresh = (c: ExerciseContent, repeat: boolean): PlannedQuestion | null => {
-    const seen = made.get(c.exerciseId) ?? new Set<string>();
-    for (let t = 0; t < FRESH_TRIES; t++) {
-      const v = variantOf(c, seedOf);
-      if (!v) return null;
-      const sig = signatureOf(v.generated);
-      if (repeat || !seen.has(sig)) {
-        made.set(c.exerciseId, seen.add(sig));
-        return { content: c, seed: v.seed, generated: v.generated };
-      }
-    }
-    return null;
-  };
-
+  const { shuffle, fresh, seedOf } = drawer(random);
   const out: PlannedQuestion[] = [];
   for (const c of shuffle(pool.exercises)) {
     if (out.length >= count) break;
@@ -195,6 +171,116 @@ export function planRun(pool: RunPool, random: () => number, count: number): Pla
     }
   }
   return shuffle(out);
+}
+
+/** What planRun and planMix draw with: one random source, and the Template questions already made in the run. */
+function drawer(random: () => number) {
+  const shuffle = <T>(xs: T[]) => {
+    const a = [...xs];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  };
+  const seedOf = () => 1 + Math.floor(random() * (2 ** 31 - 2));
+  const made = new Map<number, Set<string>>();
+  /** A question of Template `c` not made yet in this run (or any question when `repeat`). */
+  const fresh = (c: ExerciseContent, repeat: boolean): PlannedQuestion | null => {
+    const seen = made.get(c.exerciseId) ?? new Set<string>();
+    for (let t = 0; t < FRESH_TRIES; t++) {
+      const v = variantOf(c, seedOf);
+      if (!v) return null;
+      const sig = signatureOf(v.generated);
+      if (repeat || !seen.has(sig)) {
+        made.set(c.exerciseId, seen.add(sig));
+        return { content: c, seed: v.seed, generated: v.generated };
+      }
+    }
+    return null;
+  };
+  return { shuffle, seedOf, fresh };
+}
+
+/** `count` split equally over `n` lessons; the remainder goes one each to the first ones (10 over 3: 4, 3, 3). */
+export const equalShares = (count: number, n: number): number[] =>
+  Array.from({ length: n }, (_, i) => Math.floor(count / n) + (i < count % n ? 1 : 0));
+
+/**
+ * Availability of a run mixing several lessons (one pool each): a Template in any of them can always make the rest;
+ * without one, the lessons' Regular exercises together must reach `count`.
+ */
+export function mixAvailabilityOf(pools: RunPool[], count: number): RunAvailability {
+  return availabilityOf({ exercises: pools.flatMap((p) => p.exercises), fillTemplates: pools.flatMap((p) => p.fillTemplates), fillFrom: null }, count);
+}
+
+/** A question of a mixed run and the index of its lesson in the `pools` given to planMix. */
+export interface MixedQuestion extends PlannedQuestion {
+  lesson: number;
+}
+
+/**
+ * The questions of a run mixing several lessons, `count` when mixAvailabilityOf is AVAILABLE (`pools`: one per
+ * lesson, in curriculum order):
+ * 1. each lesson gets an equal share (equalShares), from its own exercises first (shuffled, each once), then from
+ *    its own fill Templates, each question different from the ones that Template already made;
+ * 2. what a lesson cannot fill goes to the others, one question at a time, to the lesson with the fewest so far
+ *    (the first in curriculum order when equal), with the same order of sources;
+ * 3. only when no lesson can make a new question may a Template repeat one. A Regular exercise is never asked twice;
+ * 4. the lessons take turns: one question of each (their order is drawn again every round), so a run that ends
+ *    early at its correct answers has still asked every lesson evenly.
+ */
+export function planMix(pools: RunPool[], random: () => number, count: number): MixedQuestion[] {
+  const { shuffle, fresh, seedOf } = drawer(random);
+  const lessons = pools.map((pool, lesson) => {
+    const exercises = shuffle(pool.exercises);
+    const templates = shuffle(pool.fillTemplates);
+    let turn = 0;
+    /** Tries each fill Template once, starting after the last one used. */
+    const fill = (repeat: boolean): PlannedQuestion | null => {
+      for (let i = 0; i < templates.length; i++) {
+        const q = fresh(templates[turn++ % templates.length], repeat);
+        if (q) return q;
+      }
+      return null;
+    };
+    const next = (): PlannedQuestion | null => {
+      for (let c = exercises.shift(); c; c = exercises.shift()) {
+        if (!isTemplate(c)) return { content: c, seed: seedOf(), generated: null };
+        const q = fresh(c, false);
+        if (q) return q;
+      }
+      return fill(false);
+    };
+    return { lesson, next, again: () => fill(true), questions: [] as PlannedQuestion[] };
+  });
+
+  equalShares(count, lessons.length).forEach((share, i) => {
+    while (lessons[i].questions.length < share) {
+      const q = lessons[i].next();
+      if (!q) break;
+      lessons[i].questions.push(q);
+    }
+  });
+  let total = lessons.reduce((n, l) => n + l.questions.length, 0);
+  for (const draw of ['next', 'again'] as const) {
+    let able = [...lessons];
+    while (total < count && able.length) {
+      const l = able.reduce((a, b) => (b.questions.length < a.questions.length ? b : a));
+      const q = l[draw]();
+      if (q) {
+        l.questions.push(q);
+        total++;
+      } else able = able.filter((x) => x !== l);
+    }
+  }
+
+  const queues = lessons.map((l) => ({ lesson: l.lesson, questions: shuffle(l.questions) }));
+  const out: MixedQuestion[] = [];
+  while (queues.some((l) => l.questions.length)) {
+    for (const l of shuffle(queues.filter((x) => x.questions.length))) out.push({ ...l.questions.shift()!, lesson: l.lesson });
+  }
+  return out;
 }
 
 /**

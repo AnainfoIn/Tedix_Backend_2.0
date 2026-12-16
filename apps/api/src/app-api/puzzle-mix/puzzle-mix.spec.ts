@@ -18,6 +18,8 @@ let lessonExercises: ExerciseContent[] = [];
 const byLesson = new Map<number, ExerciseContent[]>();
 /** Exercises without the Challenge tick per lesson id (only their Templates are used, when the lesson has no Challenge Template). */
 const otherByLesson = new Map<number, ExerciseContent[]>();
+/** Lessons in another unit than 7. */
+const unitOf = new Map<number, number>();
 let lessonCategories: number[] | undefined;
 jest.mock('../lesson/exercise-content', () => {
   const real = jest.requireActual('../lesson/exercise-content');
@@ -84,9 +86,20 @@ describe('the questions of a run', () => {
   it('Rails time format', () => expect(formatTime(192)).toBe('3m 12s'));
 });
 
+/** The calendar day of a moment in Romania ("2026-12-16"), and the midnight that ends it: what the service asks Postgres. */
+const dayIn = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+const endOf = (day: string) => {
+  let t = Date.parse(`${day}T00:00:00Z`);
+  while (dayIn(new Date(t)) <= day) t += 1_800_000;
+  return new Date(t);
+};
+
 /** A fake database answering the SQL of the service, XP service included. */
 class FakeDb {
   sessions: any[] = [];
+  /** puzzle_mix_session_lessons. */
+  lessons: any[] = [];
+  now = new Date('2026-12-16T14:00:00Z');
   items: any[] = [];
   attempts: any[] = [];
   events: any[] = [];
@@ -111,14 +124,46 @@ class FakeDb {
     // Subject tier after a session ends (common/subject-tier, covered by the e2e tests): savepoint, then the session's owner.
     if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) subject_tier$/.test(t)) return (t.startsWith('SAVEPOINT') && this.tierChecks++, 1);
     if (t.startsWith('SELECT account_id, status FROM puzzle_mix_sessions WHERE id =')) return [];
-    if (t.startsWith('SELECT country_id FROM bx_block_profile_lessons WHERE id')) return v[0] === 999n ? [] : [{ country_id: 1n }];
+    if (t.startsWith('SELECT id, country_id, unit_id FROM bx_block_profile_lessons WHERE id = ANY')) {
+      return v[0].filter((id: bigint) => id !== 999n).map((id: bigint) => ({ id, country_id: id === 998n ? 2n : 1n, unit_id: BigInt(unitOf.get(Number(id)) ?? 7) }));
+    }
+    if (t.startsWith('SELECT name FROM bx_block_profile_lessons')) return [{ name: `L${v[0]}` }];
+    if (t.startsWith('SELECT d.day::text AS day')) {
+      const day = dayIn(session(v[v.findIndex((x: unknown) => x !== 'Europe/Bucharest')] ?? 0)?.completed_at ?? this.now);
+      return [{ day, next_at: endOf(day), running: this.now < endOf(day) }];
+    }
+    if (t.startsWith('SELECT l.lesson_id FROM puzzle_mix_session_lessons l')) {
+      const [account, day, ids, except] = v;
+      const rows = this.lessons.filter((l) => l.account_id === account && l.shadow_day === day && ids.includes(l.lesson_id) && l.session_id !== except);
+      const old = this.sessions.filter((x) => x.account_id === account && x.shadow_unlocked && ids.includes(x.lesson_id) && x.id !== except && x.completed_at && dayIn(x.completed_at) === day && !this.lessons.some((l) => l.session_id === x.id));
+      return [...rows, ...old].map((x) => ({ lesson_id: x.lesson_id }));
+    }
+    if (t.startsWith('SELECT EXISTS (SELECT 1 FROM puzzle_mix_session_lessons WHERE')) return [{ taken: this.lessons.some((l) => l.account_id === v[0] && l.shadow_day === v[1] && l.shadow_reward === 'xp') }];
+    if (t.startsWith('SELECT EXISTS (SELECT 1 FROM shadows s')) return [{ left: this.shadows.some((s) => !this.accountShadows.some((a) => a.shadow_id === s.id)) }];
+    if (t.startsWith('SELECT x.lesson_id, l.name, x.planned_questions')) {
+      return this.lessons.filter((l) => l.session_id === v[0]).sort((a, b) => a.position - b.position).map((l) => ({ ...l, name: `L${l.lesson_id}` }));
+    }
+    if (t.startsWith('INSERT INTO puzzle_mix_session_lessons')) {
+      const row = { session_id: v[0], account_id: v[1], lesson_id: v[2], position: v[3], planned_questions: v[4], shadow_day: v[5] ?? null, shadow_reward: v[6] ?? null };
+      // The unique index of change 017: one Shadow per student, lesson and day.
+      if (row.shadow_day && this.lessons.some((l) => l.session_id !== row.session_id && l.account_id === row.account_id && l.lesson_id === row.lesson_id && l.shadow_day === row.shadow_day)) throw new Error('one_shadow_a_day');
+      const mine = this.lessons.find((l) => l.session_id === row.session_id && l.lesson_id === row.lesson_id);
+      if (mine) Object.assign(mine, { shadow_day: row.shadow_day, shadow_reward: row.shadow_reward });
+      else this.lessons.push(row);
+      return 1;
+    }
     if (t.startsWith('SELECT country_id FROM bx_block_profile_profiles')) return [{ country_id: 1n }];
     if (t.startsWith('SELECT u.id, u.name FROM bx_block_profile_units')) return [{ id: BigInt(v[0]), name: 'Unit' }];
     if (t.startsWith('SELECT l.id, l.name, l.position')) return [...byLesson.keys()].map((id) => ({ id: BigInt(id), name: `L${id}`, position: id, shadow_unlocked: false, completed_runs: 0 }));
     if (t.startsWith('SELECT app_language_id FROM accounts')) return [{ app_language_id: 1n }];
-    if (t.startsWith('SELECT id, lesson_id FROM puzzle_mix_sessions')) return [];
-    if (t.startsWith('SELECT id, account_id, lesson_id, status') && t.includes('WHERE account_id = $1 AND lesson_id = $2 AND status = $3')) {
-      return this.sessions.filter((s) => s.account_id === v[0] && s.lesson_id === v[1] && s.status === v[2]).reverse().map((s) => ({ ...s, gap_seconds: this.gap }));
+    if (t.startsWith('SELECT id, lesson_id, lesson_set FROM puzzle_mix_sessions')) {
+      return this.sessions.filter((s) => s.account_id === v[0] && s.status === 0 && s.flow_version === 2 && v[3].includes(s.lesson_id)).reverse();
+    }
+    if (t.startsWith('SELECT id, account_id, lesson_id, status') && t.includes('WHERE account_id = $1 AND status = $2 AND ((flow_version')) {
+      const [account, status, , set, , ids] = v;
+      return this.sessions
+        .filter((s) => s.account_id === account && s.status === status && (s.flow_version === 2 ? (s.lesson_set ?? String(s.lesson_id)) === set : ids.includes(s.lesson_id)))
+        .reverse().map((s) => ({ ...s, gap_seconds: this.gap }));
     }
     if (t.startsWith('SELECT id, account_id, lesson_id, status') && t.includes('WHERE id = $1 AND account_id = $2')) {
       return this.sessions.filter((s) => s.id === v[0] && s.account_id === v[1]).map((s) => ({ ...s, gap_seconds: this.gap }));
@@ -126,7 +171,7 @@ class FakeDb {
     if (t.startsWith('UPDATE puzzle_mix_sessions SET status')) {
       const s = session(v[v.length - 1]);
       const reason = t.match(/ended_reason = '(\w+)'/)?.[1] ?? v[1];
-      Object.assign(s, { status: v[0], ended_reason: reason, completed_at: new Date(), paused_at: null });
+      Object.assign(s, { status: v[0], ended_reason: reason, completed_at: this.now, paused_at: null });
       return 1;
     }
     if (t.startsWith('UPDATE puzzle_mix_sessions SET paused_at = NULL')) return ((session(v[0]).paused_at = null), 1);
@@ -142,14 +187,14 @@ class FakeDb {
     if (t.includes('FROM accounts a LEFT JOIN LATERAL')) return [{ app_language_id: 1n, country_id: 1n }];
     if (t.startsWith('INSERT INTO puzzle_mix_sessions')) {
       const s = { id: BigInt(this.sessions.length + 100), account_id: v[0], lesson_id: v[1], status: v[2], started_at: new Date(), completed_at: null, total_questions: 0,
-        shadow_unlocked: false, flow_version: v[3], language_id: v[4], ended_reason: null, paused_at: null };
+        shadow_unlocked: false, flow_version: v[3], language_id: v[4], ended_reason: null, paused_at: null, lesson_set: v[5] };
       this.sessions.push(s);
       return [{ id: s.id }];
     }
     if (t.startsWith('INSERT INTO puzzle_mix_session_items')) {
       this.items.push({ id: BigInt(this.items.length + 1), puzzle_mix_session_id: v[0], position: v[1], micro_lesson_id: BigInt(v[2]), exercise_id: BigInt(v[3]),
         content_version_id: v[4], seed: v[5], generated: v[6] ? JSON.parse(v[6]) : null, state: 'pending', attempts: 0, retry_count: 0, hint_used: false,
-        step_progress: null, final_answer: null, final_correct: null, xp_awarded: 0, time_spent_seconds: 0, last_request_id: null, last_response: null });
+        step_progress: null, final_answer: null, final_correct: null, xp_awarded: 0, time_spent_seconds: 0, last_request_id: null, last_response: null, lesson_id: v[7] });
       return 1;
     }
     if (t.includes('FROM puzzle_mix_session_items WHERE puzzle_mix_session_id = $1 AND exercise_id = $2')) {
@@ -183,9 +228,6 @@ class FakeDb {
       return [{ id: BigInt(this.events.length + 900) }];
     }
     if (t.startsWith('UPDATE accounts SET')) return ((this.totalXp = Math.max(this.totalXp + v[0], 0)), 1);
-    if (t.includes('shadow_unlocked = true AND id <>')) {
-      return [{ found: this.sessions.some((s) => s.account_id === v[0] && s.lesson_id === v[1] && s.shadow_unlocked && s.id !== v[2]) }];
-    }
     if (t.startsWith('SELECT s.id, s.name, s.tagline')) return this.shadows.filter((s) => !this.accountShadows.some((a) => a.shadow_id === s.id));
     if (t.startsWith('INSERT INTO account_shadows')) return (this.accountShadows.push({ account_id: v[0], shadow_id: v[1] }), 1);
     if (t.startsWith('SELECT blob_id FROM active_storage_attachments')) return [];
@@ -197,6 +239,7 @@ const setup = (exercises: ExerciseContent[]) => {
   otherByLesson.clear();
   lessonExercises = exercises;
   byLesson.clear();
+  unitOf.clear();
   const db = new FakeDb();
   const versions = {
     idFor: async (_db: unknown, _k: string, id: number, _l: bigint, c: ExerciseContent) => (db.versions.set(String(id), c), BigInt(id)),
@@ -332,7 +375,8 @@ describe('Puzzle Mix flow (service, fake database)', () => {
     const other = await startRun(service, 7n, 43n, false); // a run of another lesson in progress
     const r = await service.start(7n, 42n, false);
     expect(r).toEqual({
-      availability: { lessonId: 42, availability: 'NOT_ENOUGH_EXERCISES', available: false, challengeExercises: 9, fillTemplates: 0, fillFrom: null },
+      availability: { lessonId: 42, availability: 'NOT_ENOUGH_EXERCISES', available: false, challengeExercises: 9, fillTemplates: 0, fillFrom: null,
+        lessons: [{ lessonId: 42, planned: 0, challengeExercises: 9, fillTemplates: 0, fillFrom: null }] },
       session: null,
       exercises: [],
     });
@@ -440,7 +484,7 @@ describe('Puzzle Mix flow (service, fake database)', () => {
     expect(db.events).toHaveLength(1);
   });
 
-  it('Shadow once per lesson: claimed after completion, refused for the same run and for a later run of the lesson', async () => {
+  it('Shadow once per lesson and day: claimed after completion, refused for the same run and for a later run of the lesson that day', async () => {
     const { service, answer, db, win } = setup(regulars());
     let { session } = await startRun(service, 7n, 42n, false);
     for (const p of [1, 2, 3, 4]) await answer(session.sessionId, p, true);
@@ -451,7 +495,7 @@ describe('Puzzle Mix flow (service, fake database)', () => {
     ({ session } = await startRun(service, 7n, 42n, false));
     const done = await win(session.sessionId);
     expect(done.session).toMatchObject({ status: 'completed', shadow: { unlocked: false, lessonUnlocked: true, canClaim: false } });
-    await expect(service.claimShadow(7n, BigInt(session.sessionId))).rejects.toMatchObject({ code: 'SHADOW_ALREADY_UNLOCKED', errors: { reason: ['lesson'] } });
+    await expect(service.claimShadow(7n, BigInt(session.sessionId))).rejects.toMatchObject({ code: 'SHADOW_ALREADY_UNLOCKED', errors: { reason: ['lesson_today'], shadowAvailableAt: ['2026-12-16T22:00:00.000Z'] } });
     expect(db.accountShadows).toHaveLength(1);
   });
 
@@ -496,5 +540,220 @@ describe('Puzzle Mix flow (service, fake database)', () => {
     const { service } = setup(regulars());
     const { session } = await startRun(service, 7n, 42n, false);
     await expect(service.view(8n, BigInt(session.sessionId))).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+});
+
+describe('several lessons in one run (service, fake database)', () => {
+  /** Lessons 41 to 45, 12 Regular exercises each (lesson 41: 4101, 4102...). */
+  const mix = () => {
+    const t = setup([]);
+    for (const l of [41, 42, 43, 44, 45, 46]) byLesson.set(l, regulars(12, l * 100 + 1));
+    const start = async (ids: number[], restart = false) => {
+      const r = await t.service.startMix(7n, ids.map(BigInt), restart);
+      if (!r.session) throw new Error(`not started: ${r.availability.availability}`);
+      return r as typeof r & { session: NonNullable<typeof r.session> };
+    };
+    const claim = (sessionId: number) => t.service.claimShadow(7n, BigInt(sessionId)) as Promise<any>;
+    /** Plays a selection to 5 correct answers (the latest run). */
+    const play = async (ids: number[]) => {
+      const { session } = await start(ids);
+      return (await t.win(session.sessionId)).session;
+    };
+    t.db.shadows = Array.from({ length: 20 }, (_, i) => ({ id: BigInt(301 + i), name: `S${i}`, tagline: 't', content: 'c', shadow_category_id: 9n, category_name: 'Speed' }));
+    return { ...t, start, claim, play };
+  };
+
+  it('splits the 10 questions equally, says the lesson of each, and gives the result per lesson', async () => {
+    const { start, answer, db } = mix();
+    const r = await start([43, 41, 42]);
+    expect(r.session).toMatchObject({ lessonId: 41, lessonIds: [41, 42, 43], targetCorrect: 5, progress: { total: 10 }, resumed: false });
+    expect(r.session.lessons.map((l) => [l.lessonId, l.planned, l.answered, l.correct])).toEqual([[41, 4, 0, 0], [42, 3, 0, 0], [43, 3, 0, 0]]);
+    expect(r.availability.lessons.map((l) => [l.lessonId, l.planned, l.challengeExercises])).toEqual([[41, 4, 12], [42, 3, 12], [43, 3, 12]]);
+    for (const e of r.exercises) expect(Math.floor(e.exerciseId / 100)).toBe(e.lessonId);
+    // Turns: the first 3 questions are of 3 different lessons.
+    expect(new Set(r.exercises.slice(0, 3).map((e) => e.lessonId)).size).toBe(3);
+    const a = await answer(r.session.sessionId, 1, true);
+    const asked = r.exercises[0].lessonId;
+    expect(a.session.lessons.find((l: any) => l.lessonId === asked)).toMatchObject({ answered: 1, correct: 1 });
+    // The XP event and the Rails attempt say the lesson of the question, not the first one of the run.
+    await answer(r.session.sessionId, 2, true);
+    await answer(r.session.sessionId, 3, true);
+    expect(db.events.map((e) => e.metadata.lesson_id)).toEqual(r.exercises.slice(0, 3).map((e) => e.lessonId));
+    expect(db.attempts.map((x) => x.snapshot.attributes.lesson_id)).toEqual(r.exercises.slice(0, 3).map((e) => e.lessonId));
+  });
+
+  it('refuses no lesson, more than 5, other units, unknown lessons and lessons of another country; the same id twice counts once', async () => {
+    const { service, start, db } = mix();
+    await expect(service.startMix(7n, [], false)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(service.startMix(7n, [41n, 42n, 43n, 44n, 45n, 46n], false)).rejects.toMatchObject({ code: 'VALIDATION_FAILED', errors: { lessonIds: ['Choose at most 5 lessons'] } });
+    unitOf.set(42, 8);
+    await expect(service.startMix(7n, [41n, 42n], false)).rejects.toMatchObject({ code: 'VALIDATION_FAILED', errors: { lessonIds: ['Choose lessons of the same unit'] } });
+    await expect(service.startMix(7n, [41n, 999n], false)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(service.startMix(7n, [41n, 998n], false)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(db.sessions).toHaveLength(0);
+    expect((await start([41, 41, 41, 43, 43, 41])).session.lessonIds).toEqual([41, 43]);
+    expect((await start([41, 43, 44, 45, 46])).session.lessons.map((l) => l.planned)).toEqual([2, 2, 2, 2, 2]);
+  });
+
+  it('a lesson with nothing to ask is left out: the app is told, and a Shadow does not use it up', async () => {
+    const { start, win, claim, db } = mix();
+    byLesson.set(41, [memory(1)]);
+    const r = await start([41, 42, 43]);
+    expect(r.session).toMatchObject({ lessonId: 42, lessonIds: [41, 42, 43] });
+    expect(r.session.lessons.map((l) => l.planned)).toEqual([0, 5, 5]);
+    await win(r.session.sessionId);
+    expect(await claim(r.session.sessionId)).toMatchObject({ reward: 'shadow' });
+    expect(db.lessons.map((l) => [Number(l.lesson_id), l.shadow_day])).toEqual([[41, null], [42, '2026-12-16'], [43, '2026-12-16']]);
+  });
+
+  it('two lessons that cannot run alone can run together; too few together: a status, nothing started', async () => {
+    const { start, service, db } = mix();
+    byLesson.set(41, regulars(4, 4101));
+    byLesson.set(42, regulars(6, 4201));
+    expect((await start([41, 42])).session.lessons.map((l) => l.planned)).toEqual([4, 6]);
+    byLesson.set(43, regulars(3, 4301));
+    const r = await service.startMix(7n, [41n, 43n], false);
+    expect(r).toMatchObject({ session: null, exercises: [], availability: { availability: 'NOT_ENOUGH_EXERCISES', available: false, challengeExercises: 7, lessons: [{ lessonId: 41, planned: 0 }, { lessonId: 43, planned: 0 }] } });
+    expect(db.sessions).toHaveLength(1);
+  });
+
+  it('one open run per selection: any order resumes it; other selections stay open; restart ends only its own', async () => {
+    const { start, db } = mix();
+    const one = await start([41]);
+    const two = await start([41, 42]);
+    const again = await start([42, 41]);
+    expect(again.session).toMatchObject({ sessionId: two.session.sessionId, resumed: true });
+    expect(again.exercises.map((e) => e.exerciseId)).toEqual(two.exercises.map((e) => e.exerciseId));
+    expect(again.availability).toMatchObject({ availability: 'AVAILABLE', challengeExercises: null, lessons: [{ lessonId: 41, planned: 5 }, { lessonId: 42, planned: 5 }] });
+    const fresh = await start([41, 42], true);
+    expect(fresh.session.sessionId).not.toBe(two.session.sessionId);
+    expect(db.sessions.map((s) => [s.status, s.ended_reason])).toEqual([[0, null], [PUZZLE_STATUS.exited, 'restarted'], [0, null]]);
+    expect((await start([41])).session).toMatchObject({ sessionId: one.session.sessionId, resumed: true });
+  });
+
+  it('an open Rails run of a selected lesson is ended (replaced)', async () => {
+    const { start, db } = mix();
+    db.sessions.push({ id: 90n, account_id: 7n, lesson_id: 42n, status: 0, flow_version: null, shadow_unlocked: false, started_at: new Date(), completed_at: null });
+    await start([41, 42]);
+    expect(db.sessions[0]).toMatchObject({ status: PUZZLE_STATUS.exited, ended_reason: 'replaced' });
+  });
+
+  it('the list: lessons that can be picked, used today, and every open run', async () => {
+    const { service, start, play, claim } = mix();
+    byLesson.set(44, regulars(4, 4401));
+    byLesson.set(45, [memory(1)]);
+    const done = await play([41]);
+    await claim(done.sessionId);
+    const a = await start([42]);
+    const b = await start([42, 43]);
+    const r = await service.lessons(7n, 7);
+    expect(r).toMatchObject({ maxLessons: 5, activeSessions: [{ sessionId: b.session.sessionId, lessonIds: [42, 43] }, { sessionId: a.session.sessionId, lessonIds: [42] }] });
+    expect(r.lessons.map((l) => [l.id, l.available, l.selectable, l.shadowUsedToday, l.shadowAvailableAt, l.activeSessionId])).toEqual([
+      [41, true, true, true, '2026-12-16T22:00:00.000Z', null],
+      [42, true, true, false, null, a.session.sessionId],
+      [43, true, true, false, null, null],
+      [44, false, true, false, null, null],
+      [45, false, false, false, null, null],
+      [46, true, true, false, null, null],
+    ]);
+  });
+
+  it('the daily Shadow, as the plan\'s example: used lessons, an unused one, 4 correct, the next day, past midnight', async () => {
+    const { play, claim, start, answer, service, rid, item, db } = mix();
+    db.now = new Date('2026-12-14T14:00:00Z'); // Monday 16:00 in Romania
+    expect(await claim((await play([41, 42])).sessionId)).toMatchObject({ reward: 'shadow' });
+    const second = await play([41]);
+    expect(second.shadow).toEqual({
+      earned: true, unlocked: false, canClaim: false, lessonUnlocked: true, blockedReason: 'lesson_today', lessonsUsedToday: [41], availableAt: '2026-12-14T22:00:00.000Z',
+    });
+    await expect(claim(second.sessionId)).rejects.toMatchObject({ code: 'SHADOW_ALREADY_UNLOCKED' });
+    const third = await play([42, 43]);
+    expect(third.shadow).toMatchObject({ canClaim: true, lessonsUsedToday: [42], blockedReason: null, availableAt: null });
+    expect(await claim(third.sessionId)).toMatchObject({ reward: 'shadow' });
+    expect(db.lessons.filter((l) => l.shadow_day).map((l) => [Number(l.session_id), Number(l.lesson_id)])).toEqual([[100, 41], [100, 42], [102, 43]]);
+    // 4 correct only: not completed, nothing to claim and nothing used.
+    const four = (await start([44])).session;
+    for (const p of [1, 2, 3, 4]) await answer(four.sessionId, p, true);
+    let last: any;
+    for (const p of [5, 6, 7, 8, 9, 10]) {
+      await answer(four.sessionId, p, false);
+      last = await service.act(7n, BigInt(four.sessionId), item(p), 'skip', { requestId: rid() });
+    }
+    expect(last.session).toMatchObject({ endedReason: 'out_of_questions', shadow: { canClaim: false, blockedReason: null } });
+    await expect(claim(four.sessionId)).rejects.toMatchObject({ code: 'SESSION_NOT_COMPLETED' });
+    // Tuesday: 1.1 again, and the next Shadow, not the same one.
+    db.now = new Date('2026-12-15T06:00:00Z');
+    expect(await claim((await play([41])).sessionId)).toMatchObject({ reward: 'shadow', shadow: { id: 303 } });
+    // Started Tuesday 23:50, completed Wednesday 00:10: Wednesday's.
+    db.now = new Date('2026-12-15T21:50:00Z');
+    const night = (await start([44])).session;
+    db.now = new Date('2026-12-15T22:10:00Z');
+    for (const p of [1, 2, 3, 4, 5]) await answer(night.sessionId, p, true);
+    await claim(night.sessionId);
+    expect(db.lessons.filter((l) => l.shadow_day).at(-1)).toMatchObject({ lesson_id: 44n, shadow_day: '2026-12-16' });
+  });
+
+  it('an unused lesson needs a correct answer: skipping its questions earns nothing', async () => {
+    const { play, claim, start, answer, service, rid, item, db } = mix();
+    await claim((await play([41])).sessionId);
+    const r = await start([41, 42]);
+    let last: any;
+    for (const e of r.exercises) {
+      last = await answer(r.session.sessionId, e.position, e.lessonId === 41);
+      if (e.lessonId === 42) last = await service.act(7n, BigInt(r.session.sessionId), item(e.position), 'skip', { requestId: rid() });
+      if (last.session.status === 'completed') break;
+    }
+    expect(last.session).toMatchObject({ status: 'completed', shadow: { canClaim: false, blockedReason: 'no_correct_answer', lessonsUsedToday: [41] } });
+    await expect(claim(r.session.sessionId)).rejects.toMatchObject({ code: 'SHADOW_NOT_EARNED', errors: { reason: ['no_correct_answer'] } });
+    expect(db.accountShadows).toHaveLength(1);
+  });
+
+  it('late claims count for the day the run was completed: one Shadow of that day, and today\'s stays', async () => {
+    const { play, claim, db } = mix();
+    db.now = new Date('2026-12-14T10:00:00Z');
+    const a = await play([41]);
+    const b = await play([41]); // a second completed run the same day, neither claimed
+    const c = await play([41, 42]);
+    db.now = new Date('2026-12-15T10:00:00Z');
+    await claim(a.sessionId);
+    await expect(claim(b.sessionId)).rejects.toMatchObject({ code: 'SHADOW_ALREADY_UNLOCKED', errors: { reason: ['lesson_today'] } });
+    expect(await claim(c.sessionId)).toMatchObject({ reward: 'shadow' }); // 1.2 was still unused on Monday
+    expect(await claim((await play([41])).sessionId)).toMatchObject({ reward: 'shadow' });
+    expect(db.lessons.filter((l) => l.shadow_day).map((l) => [Number(l.lesson_id), l.shadow_day])).toEqual([[41, '2026-12-14'], [42, '2026-12-14'], [41, '2026-12-15']]);
+  });
+
+  it('a Shadow given by a run without rows in the new table (the code before 017) uses its lesson up that day', async () => {
+    const { play, db } = mix();
+    db.sessions.push({ id: 90n, account_id: 7n, lesson_id: 41n, status: 1, flow_version: 2, shadow_unlocked: true, completed_at: new Date('2026-12-16T08:00:00Z') });
+    expect((await play([41])).shadow).toMatchObject({ canClaim: false, blockedReason: 'lesson_today' });
+    db.now = new Date('2026-12-17T08:00:00Z');
+    expect((await play([41])).shadow).toMatchObject({ canClaim: true });
+  });
+
+  it('an open run made before 017 is resumed and played as its one lesson', async () => {
+    const { start, db, win, claim } = mix();
+    const { session } = await start([41]);
+    db.lessons.length = 0;
+    db.sessions[0].lesson_set = null;
+    db.items.forEach((i) => (i.lesson_id = null));
+    const again = await start([41]);
+    expect(again.session).toMatchObject({ sessionId: session.sessionId, resumed: true, lessonIds: [41], lessons: [{ lessonId: 41, planned: 10 }] });
+    expect(again.exercises.every((e) => e.lessonId === 41)).toBe(true);
+    await win(session.sessionId);
+    expect(await claim(session.sessionId)).toMatchObject({ reward: 'shadow' });
+    expect(db.lessons).toMatchObject([{ lesson_id: 41n, position: 1, planned_questions: 10, shadow_day: '2026-12-16' }]);
+  });
+
+  it('every Shadow unlocked: 50 XP once a day, whatever the lesson; again the next day', async () => {
+    const { play, claim, db } = mix();
+    db.shadows = [];
+    expect(await claim((await play([41])).sessionId)).toMatchObject({ reward: 'xp', xpAwarded: 50 });
+    const other = await play([42]);
+    expect(other.shadow).toMatchObject({ canClaim: false, blockedReason: 'daily_xp', lessonUnlocked: false, availableAt: '2026-12-16T22:00:00.000Z' });
+    const xp = db.totalXp;
+    await expect(claim(other.sessionId)).rejects.toMatchObject({ code: 'SHADOW_ALREADY_UNLOCKED', errors: { reason: ['daily_xp'] } });
+    expect(db.totalXp).toBe(xp);
+    db.now = new Date('2026-12-17T09:00:00Z');
+    expect(await claim((await play([42])).sessionId)).toMatchObject({ reward: 'xp' });
   });
 });

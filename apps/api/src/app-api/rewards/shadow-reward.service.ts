@@ -9,6 +9,10 @@ type Row = Record<string, any>;
 /** XP given instead of a Shadow when the user already has every Shadow (Rails ShadowsController FALLBACK_XP_AMOUNT). */
 export const SHADOW_FALLBACK_XP = 50;
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
+/** The Shadows of the active shields the account does not have yet. */
+const notUnlocked = (accountId: bigint) => Prisma.sql`
+      FROM shadows s JOIN shadow_categories c ON c.id = s.shadow_category_id JOIN shields sh ON sh.id = c.shield_id
+      WHERE sh.active = true AND NOT EXISTS (SELECT 1 FROM account_shadows a WHERE a.account_id = ${accountId} AND a.shadow_id = s.id)`;
 
 export interface ShadowUnlock {
   reward: 'shadow' | 'xp';
@@ -34,9 +38,7 @@ export class ShadowRewardService {
   async unlockNext(tx: Tx, accountId: bigint): Promise<ShadowUnlock> {
     await tx.$queryRaw`SELECT id FROM accounts WHERE id = ${accountId} FOR UPDATE`;
     const [shadow] = await tx.$queryRaw<Row[]>`
-      SELECT s.id, s.name, s.tagline, s.content, s.shadow_category_id, c.name AS category_name
-      FROM shadows s JOIN shadow_categories c ON c.id = s.shadow_category_id JOIN shields sh ON sh.id = c.shield_id
-      WHERE sh.active = true AND NOT EXISTS (SELECT 1 FROM account_shadows a WHERE a.account_id = ${accountId} AND a.shadow_id = s.id)
+      SELECT s.id, s.name, s.tagline, s.content, s.shadow_category_id, c.name AS category_name ${notUnlocked(accountId)}
       ORDER BY sh.created_at ASC, c.position ASC, s.created_at ASC
       LIMIT 1`;
     if (!shadow) {
@@ -51,6 +53,12 @@ export class ShadowRewardService {
       INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, active, created_at, updated_at)
       VALUES (${accountId}, ${shadow.id}, ${NOW}, false, ${NOW}, ${NOW})`;
     return { reward: 'shadow', xpAwarded: 0, totalXp: null, shadow };
+  }
+
+  /** Whether a claim would still give a Shadow (false: every Shadow is unlocked, a claim gives XP). */
+  async anyLeft(db: Tx | PrismaService, accountId: bigint): Promise<boolean> {
+    const [row] = await db.$queryRaw<{ left: boolean }[]>`SELECT EXISTS (SELECT 1 ${notUnlocked(accountId)}) AS left`;
+    return !!row?.left;
   }
 
   /** The response of a claim (after the transaction): the Shadow with its image link. */

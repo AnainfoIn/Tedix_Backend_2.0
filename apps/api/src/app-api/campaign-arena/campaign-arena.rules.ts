@@ -23,7 +23,7 @@ import { STRETCH_CAP_SECONDS } from '../common/session-clock';
  *   subscription. A subscribed student never uses a free entry.
  * - Special Arena: a subscription; no free entry.
  * - a subscription is either the Paid subscription (accounts.payment_premium) or the Learning subscription (1000 XP or more
- *   AND 5 Shadows or more, together); both count the same.
+ *   AND 5 unlocked Shadows or more, together); both count the same.
  * Rails tables are written in the Rails format (arena_sessions with arena_type periodic / special and campaign_id,
  * arena_attempts), so the Rails leaderboard build, reward distribution and auto-close keep working.
  */
