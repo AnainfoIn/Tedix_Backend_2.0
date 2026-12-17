@@ -33,8 +33,9 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 014 | Periodic / Special Arena: each campaign's 20 frozen questions, one 2.0 session per student and campaign (needs 012) | not applied yet | not applied yet |
 | 015 | Account editing: login email change links (needs 006) | not applied yet | not applied yet |
 | 017 | Puzzle Mix with several lessons, one Shadow per lesson per day (needs 008, 011) | not applied yet | not applied yet |
+| 018 | Periodic / Special Arena: 3 attempts, leagues, results built by the API (needs 014) | not applied yet | not applied yet |
 
-016 (Shield activations) is separate work, not in this branch yet; 017 does not need it.
+016 (Shield activations) is separate work, not in this branch yet; 017 and 018 do not need it.
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
@@ -934,3 +935,82 @@ On a throwaway Postgres 16 with `db/rails-full-schema.sql` and 001 to 015: check
 the same time, days on both clock changes, the Special Arena entry the claims give and the admin's delete check. The steps above, the
 refused undo and the restore were run as written on a throwaway database with the owner `rails` and the API user `tedix`. Not yet
 run on a copy of prod data.
+
+## 018 Periodic and Special Arena: 3 attempts, leagues, results built by the API
+
+Needed by the arenas' 3 attempts, the league and the closing of campaigns in 2.0 (see APP_API.md, "Periodic Arena and Special
+Arena"). Needs 014. **Not only additive:** the index that allowed one session per student and campaign is replaced. No row is
+deleted and no existing column changes.
+
+### What `up.sql` does
+
+| Object | Purpose |
+| --- | --- |
+| `arena_sessions.attempt_number` | 1 to 3. Existing campaign sessions, Rails' included, are numbered in the order they were made; every other row gets 1 |
+| `arena_sessions.score_xp`, `score_seconds` | The attempt's score (sum of `arena_attempts.xp_earned`) and ranking time (start to last finished question, pauses included, 300 at most). Filled for the existing campaign sessions |
+| `arena_sessions_attempt_number` (check) | 2.0 campaign sessions: 1, 2 or 3 |
+| `index_arena_sessions_one_per_campaign` | **Dropped**, replaced by the next two |
+| `index_arena_sessions_campaign_attempt` | Unique (account, campaign, attempt number) for 2.0 sessions |
+| `index_arena_sessions_one_open_attempt` | Unique (account, campaign) for 2.0 sessions in progress |
+| `index_arena_sessions_campaign_ranking` | (campaign, account), for the ranking |
+| `campaign_leaderboards.arena_session_id`, `time_seconds`, `league`, `attempts_used` | The official result of each student; Rails ignores them |
+| `campaigns.results_version` | 2 (the default): the API builds the results when the campaign ends. NULL on the campaigns already ended or closed when the change is applied: nothing is built for them, no late prizes |
+
+**When it is applied, the API starts closing campaigns:** each published campaign that ends from then on gets its leaderboard,
+winners and XP prizes from the API within a minute.
+
+### Order of steps
+
+One terminal; the database, port and owner come from `apps/api/.env` and the server. Read the line step 0 prints before going on.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/018-arena-attempts
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+
+# 0. Which database? Stop if it is not the one you mean
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); API=$(psql "$DATABASE_URL" -Atc 'SELECT current_user')
+echo "database=$DB port=$PORT api_user=$API"
+
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-018-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && ls -lh "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+
+# 2. Check (read-only): t | t | t, and every api_can_* t. can_alter_tables may be f: the superuser applies it
+psql "$DATABASE_URL" -f $C/check-before.sql
+
+# 3. Only if an api_can_* column was f: what closing a campaign writes
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 <<SQL
+GRANT SELECT, UPDATE ON campaigns, accounts TO "$API";
+GRANT SELECT ON campaign_rewards, reward_gifts TO "$API";
+GRANT SELECT, INSERT, UPDATE, DELETE ON campaign_leaderboards TO "$API";
+GRANT SELECT, INSERT, UPDATE ON campaign_reward_allocations, active_storage_attachments TO "$API";
+GRANT USAGE, SELECT ON SEQUENCE campaign_leaderboards_id_seq, campaign_reward_allocations_id_seq, active_storage_attachments_id_seq TO "$API";
+SQL
+
+# 4. Apply
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 < $C/up.sql
+
+# 5. Verify (read-only): 3 | 4 | t | t | t | t | t, then 0 | 0 | 0 | 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+On Dev, where the API user owns the tables, step 4 is `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql`. Apply it **before**
+deploying the code: the arenas answer `503 NEEDS_DB_CHANGE` until then. The code deployed before it keeps working meanwhile (one
+attempt per campaign).
+
+If the Rails app still runs on the same database, its `BuildCampaignLeaderboardsWorker` must not run for campaigns: it adds up every
+attempt of a student. Its `AutoCloseExpiredEntitiesWorker` may close a campaign first; the API builds the results all the same.
+
+### Undo
+
+Go back to the code before 018 first, then `down.sql` the same way as step 4. Refused, changing nothing, once a student has a
+second attempt. Leaderboards and prizes already built stay, without the league, the time and the best attempt.
+
+### How it was tested
+
+On a throwaway Postgres 16 with `db/rails-full-schema.sql` and 001 to 017: up on existing 2.0, Rails and training sessions (numbers and
+scores checked, every existing column the same before and after), verify, a second up refused, down (same data), up again, down
+refused with a second attempt. The code before 018 runs its own arena tests (11) on the changed database.
+`test/campaign-arena.e2e-spec.ts` (25 tests) covers the attempts, the limits, the parallel starts, the closing and the prizes. A campaign of
+5000 students with 3 attempts each closes in about a second. Not yet run on a copy of prod data.

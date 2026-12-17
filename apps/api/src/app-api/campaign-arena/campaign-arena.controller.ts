@@ -1,14 +1,14 @@
-import { Body, Get, HttpCode, Param, Post, Res, Type } from '@nestjs/common';
-import { ApiOperation } from '@nestjs/swagger';
+import { Body, Get, HttpCode, Param, Post, Query, Res, Type } from '@nestjs/common';
+import { ApiBody, ApiOperation, ApiQuery } from '@nestjs/swagger';
 import { Response } from 'express';
 import { z } from 'zod';
 import { AppApiController, AppAuth, APP_TAGS } from '../common/app-api.decorators';
 import { AppPrincipal, CurrentPrincipal } from '../common/app-auth.guard';
 import { ErrorCode } from '../common/app-error';
 import { EXERCISE_DOCS, EXERCISE_ERRORS, exerciseActionErrors } from '../common/exercise-session.docs';
-import { ApiData, ApiDataExamples, ApiErrors, ApiJsonBody, parseOrThrow, ZodPipe } from '../common/validation';
+import { ApiData, ApiDataExamples, ApiErrors, ApiJsonBody, jsonSchema, parseOrThrow, ZodPipe } from '../common/validation';
 import { ARENA_EXAMPLES as EX } from './campaign-arena.examples';
-import { ARENAS, ArenaKind, LEARNING_SUBSCRIPTION_SHADOWS, LEARNING_SUBSCRIPTION_XP, PERIODIC_FREE_ENTRIES } from './campaign-arena.rules';
+import { ARENAS, ArenaKind, LEARNING_SUBSCRIPTION_SHADOWS, LEARNING_SUBSCRIPTION_XP, MAX_ATTEMPTS, PERIODIC_FREE_ENTRIES } from './campaign-arena.rules';
 import {
   accessSchema,
   actionResultSchema,
@@ -16,27 +16,34 @@ import {
   answerSchema,
   ApiArenaIds,
   campaignParam,
+  campaignSchema,
+  claimSchema,
   exerciseParam,
   leaderboardSchema,
   listSchema,
+  resultsQuery,
+  resultsSchema,
   sessionParam,
   startResultSchema,
+  startSchema,
   summarySchema,
   viewSchema,
 } from './campaign-arena.schemas';
 import { ArenaAction, CampaignArenaService } from './campaign-arena.service';
 
 type E = [number, ErrorCode, string];
-const NOT_READY: E = [503, 'NEEDS_DB_CHANGE', 'Database changes 007, 012 and 014 are not applied'];
+const NOT_READY: E = [503, 'NEEDS_DB_CHANGE', 'Database changes 007, 012, 014 and 018 are not applied'];
 const { notFound: NOT_FOUND, closed: CLOSED, afterRetry: AFTER_RETRY } = EXERCISE_ERRORS;
 const ACTION = exerciseActionErrors(NOT_READY, EXERCISE_ERRORS.notCurrent);
 const SUBSCRIPTION = `a Paid subscription or the Learning subscription (${LEARNING_SUBSCRIPTION_XP} XP and ${LEARNING_SUBSCRIPTION_SHADOWS} Shadows, together); both count the same`;
 const ENTRY: Record<ArenaKind, string> = {
-  periodic: `Entry: ${PERIODIC_FREE_ENTRIES} free entries per account for life (one per competition entered); after them ${SUBSCRIPTION}. A subscriber never uses a free entry. `,
+  periodic: `Entry: ${PERIODIC_FREE_ENTRIES} free entries per account for life (one per competition, whatever the attempts); after them ${SUBSCRIPTION}. A subscriber never uses a free entry. `,
   special: `Entry: ${SUBSCRIPTION} is required; there are no free entries. `,
 };
+const ATTEMPTS =
+  `Up to ${MAX_ATTEMPTS} attempts per competition while it is live, one after the other; the BEST one counts (highest score, then lowest time). Starting uses the attempt, however it ends. `;
 const CLOCKS =
-  'Two clocks, both counted by the server and never paused (background, app closed, no network: they keep running): 5 minutes from the start of the session, ' +
+  'Two clocks, both counted by the server and never paused (background, app closed, no network: they keep running): 5 minutes from the start of the attempt, ' +
   'and the competition\'s end (`campaignEndsAt`). The session ends at the first of them (`time_limit`, `campaign_ended`), or when an admin closes the competition ' +
   '(`campaign_closed`); every call checks them first. ';
 
@@ -67,14 +74,54 @@ function arenaController(kind: ArenaKind): Type<unknown> {
     @ApiOperation({
       summary: `${label} competitions`,
       description:
-        `The published ${label} competitions for the student (their country, grade, city and school, each only when the competition names some) that have not ended: ` +
-        'live ones first (ending soonest first), then upcoming ones with the countdown to their start (`startsInSeconds`). Each with its active sponsors, its question count (20), ' +
-        `and the student's one attempt; \`access\` says whether a new one can be entered. ${ENTRY[kind]}Sessions past a clock are ended before answering.`,
+        `The ${label} competitions for the student (their country, grade, city and school, each only when the competition names some), every one in the same shape, by section: ` +
+        '`liveNotAttempted`; `liveAttempted` with the latest and the best attempt and the league so far; `upcoming` (published, starting later) with the countdown (`startsInSeconds`); ' +
+        '`closed`, the latest ended ones the student played, with their official result and prize. Drafts are never shown. `campaigns` is the old list (live, then upcoming). ' +
+        `${ATTEMPTS}${ENTRY[kind]}Attempts past a clock are ended before answering.`,
     })
-    @ApiData(200, 'The list (empty when none)', listSchema, EX.list)
+    @ApiData(200, 'The competitions (empty lists when none)', listSchema, EX.list)
     @ApiErrors([NOT_READY])
     async list(@CurrentPrincipal() me: AppPrincipal) {
       return { data: await this.service.list(kind, me.accountId) };
+    }
+
+    @Get(`${base}/results`)
+    @ApiOperation({ summary: `My ${label} results`, description: 'Every ended competition the student played, the latest first, in the shape of the list: attempts, league, official result and prize (`resultStatus` CALCULATING until they are built).' })
+    @ApiQuery({ name: 'page', required: false, schema: { type: 'integer', minimum: 1, default: 1 } })
+    @ApiQuery({ name: 'perPage', required: false, schema: { type: 'integer', minimum: 1, maximum: 50, default: 10 } })
+    @ApiData(200, 'The results', resultsSchema, EX.results)
+    @ApiErrors([NOT_READY])
+    async results(@Query() query: Record<string, string>, @CurrentPrincipal() me: AppPrincipal) {
+      return { data: await this.service.closedCampaigns(kind, me.accountId, parseOrThrow(resultsQuery, query)) };
+    }
+
+    @Get(`${base}/campaigns/:campaignId`)
+    @ApiArenaIds('campaignId')
+    @ApiOperation({ summary: `One ${label} competition`, description: 'The same shape as in the list: attempts, league, result and prize. For the student\'s audience, or a competition they played.' })
+    @ApiData(200, 'The competition', campaignSchema, EX.campaign)
+    @ApiErrors([[404, 'NOT_FOUND', 'No such competition for this student'], NOT_READY])
+    async campaign(@Param() params: Record<string, string>, @CurrentPrincipal() me: AppPrincipal) {
+      const { campaignId } = parseOrThrow(campaignParam, params);
+      return { data: await this.service.campaign(kind, me.accountId, BigInt(campaignId)) };
+    }
+
+    @Post(`${base}/campaigns/:campaignId/prize/claim`)
+    @ApiArenaIds('campaignId')
+    @HttpCode(200)
+    @ApiOperation({
+      summary: `Claim my ${label} gift (delivery address)`,
+      description: 'For a gift won (`result.prize.canClaim`): the delivery details. The prize becomes `claimed`; an admin then ships it (`shipped`, with a tracking number) and marks it `delivered`. XP prizes need no claim. Answers the competition.',
+    })
+    @ApiJsonBody(claimSchema)
+    @ApiData(200, 'Claimed', campaignSchema, EX.claimed)
+    @ApiErrors([
+      [404, 'NOT_FOUND', 'The student has no prize in this competition'],
+      [409, 'REWARD_NOT_CLAIMABLE', 'An XP prize, or already claimed'],
+      NOT_READY,
+    ])
+    async claim(@Param() params: Record<string, string>, @Body(new ZodPipe(claimSchema)) body: z.output<typeof claimSchema>, @CurrentPrincipal() me: AppPrincipal) {
+      const { campaignId } = parseOrThrow(campaignParam, params);
+      return { data: await this.service.claimPrize(kind, me.accountId, BigInt(campaignId), body) };
     }
 
     @Get(`${base}/campaigns/:campaignId/leaderboard`)
@@ -82,8 +129,8 @@ function arenaController(kind: ArenaKind): Type<unknown> {
     @ApiOperation({
       summary: `${label} leaderboard`,
       description:
-        'Ranked as Rails ranks campaigns: XP of the answers (the joining XP does not count), then the time spent, lowest first. Live while the competition runs; ' +
-        'final (`finalized`) once it ended and Rails built the leaderboard and rewards. The top 50 and the student\'s own row.',
+        'Each student once, with their best attempt: score (the joining XP does not count), then time, lowest first. Live while the competition runs (an attempt in progress counts with what it has); ' +
+        'final (`finalized`) once it ended and its results are built. The top 50 and the student\'s own row.',
     })
     @ApiData(200, 'The leaderboard', leaderboardSchema, EX.leaderboard)
     @ApiErrors([[404, 'NOT_FOUND', 'No such competition for this student'], NOT_READY])
@@ -100,25 +147,27 @@ function arenaController(kind: ArenaKind): Type<unknown> {
       summary: EXERCISE_DOCS.start(label, 'competition').summary,
       description:
         EXERCISE_DOCS.start(label, 'competition').description +
-        `${label}: the competition's 20 questions, the same for every student and in the same order (a Template's values drawn for the session). A competition is played ONCE: ` +
-        'the first call creates the session (201) and takes the entry (the joining XP; a free entry when one is used); later calls resume it (200) while its time is left; ' +
-        'once it ended ALREADY_ATTEMPTED. ' +
+        `${label}: the competition's 20 questions, the same exercises for every student and every attempt, in the same order; a Template's values are drawn for the attempt, new ones each time while its ranges allow. ` +
+        ATTEMPTS +
+        'An attempt in progress is resumed (200) while its time is left, with or without a body. Otherwise: the first call starts attempt 1 (201) and takes the entry (the joining XP; a free entry when one is used); ' +
+        '`{ "attemptNumber": 2 }` or 3 starts the next attempt (201), nothing else is charged. Without it, or with another number, ALREADY_ATTEMPTED (`errors.nextAttempt` when one is left): a repeated call never uses up an attempt. ' +
         ENTRY[kind] +
         CLOCKS +
-        'Checked in this order, nothing created or used before all pass: live (CAMPAIGN_NOT_AVAILABLE, with the countdown when not started), not played, questions available ' +
-        '(HTTP 200 `availability` NO_QUESTIONS, `session: null`), entry (PAYMENT_REQUIRED).',
+        'Checked in this order, nothing created or used before all pass: the attempt asked for is the next one, live (CAMPAIGN_NOT_AVAILABLE, with the countdown when not started), questions available ' +
+        '(HTTP 200 `availability` NO_QUESTIONS, `session: null`), entry for attempt 1 (PAYMENT_REQUIRED).',
     })
+    @ApiBody({ required: false, schema: jsonSchema(startSchema) })
     @ApiData(201, 'Created (200 when resumed, or NO_QUESTIONS)', startResultSchema, EX.start)
     @ApiErrors([
       [402, 'PAYMENT_REQUIRED', `A subscription is needed: \`errors.reason\` ${kind === 'periodic' ? 'FREE_ENTRIES_USED' : 'SUBSCRIPTION_REQUIRED'}; show the paywall (GET /${base}/access)`],
       [404, 'NOT_FOUND', 'No such published competition for this student'],
-      [409, 'ALREADY_ATTEMPTED', 'The student already played it (`errors.sessionId`, `errors.endedReason`): GET the session to show the result'],
+      [409, 'ALREADY_ATTEMPTED', 'Already played, and not the next attempt asked for, or none left: `errors.attemptsUsed`, `errors.attemptsLeft`, `errors.nextAttempt` (when one is left), `errors.sessionId` and `errors.endedReason` of the last one'],
       [409, 'CAMPAIGN_NOT_AVAILABLE', 'Not live: `errors.reason` not_started (with `errors.startsInSeconds`, `errors.startsAt`), ended or closed'],
       NOT_READY,
     ])
-    async start(@Param() params: Record<string, string>, @CurrentPrincipal() me: AppPrincipal, @Res({ passthrough: true }) res: Response) {
+    async start(@Param() params: Record<string, string>, @Body(new ZodPipe(startSchema)) body: z.output<typeof startSchema>, @CurrentPrincipal() me: AppPrincipal, @Res({ passthrough: true }) res: Response) {
       const { campaignId } = parseOrThrow(campaignParam, params);
-      const data = await this.service.start(kind, me.accountId, BigInt(campaignId));
+      const data = await this.service.start(kind, me.accountId, BigInt(campaignId), body.attemptNumber);
       res.status(data.session && !data.session.resumed ? 201 : 200);
       return { data };
     }
@@ -160,7 +209,7 @@ function arenaController(kind: ArenaKind): Type<unknown> {
     @HttpCode(200)
     @ApiOperation({
       summary: EXERCISE_DOCS.exit(label).summary,
-      description: EXERCISE_DOCS.exit(label).description + `${label}: final, the competition cannot be played again (the entry is not given back). Past a clock it ends with that reason instead.`,
+      description: EXERCISE_DOCS.exit(label).description + `${label}: the attempt is used (its score and XP stay; the entry is not given back); another one can be started while the competition is live and one is left. Past a clock it ends with that reason instead.`,
     })
     @ApiData(200, 'Ended', summarySchema, EX.exit)
     @ApiErrors([NOT_FOUND, CLOSED, NOT_READY])

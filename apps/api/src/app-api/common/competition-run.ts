@@ -215,11 +215,12 @@ export async function awardCorrect(
   attemptId: bigint,
   next: RunItemRow,
   metadata: (isRetry: boolean) => Record<string, unknown>,
+  creditOf?: (baseXp: number) => number,
 ): Promise<XpAward> {
   if (next.state !== 'correct') return { baseXp: 0, creditedXp: 0, accountsEventPointId: null };
   const isRetry = next.retry_count > 0;
-  const award = await xp.award(tx, accountId, isRetry ? XP_KEYS.competitionCorrectAfterRetry : XP_KEYS.competitionCorrectFirstAttempt, metadata(isRetry), null);
-  if (award.accountsEventPointId != null) {
+  const award = await xp.award(tx, accountId, isRetry ? XP_KEYS.competitionCorrectAfterRetry : XP_KEYS.competitionCorrectFirstAttempt, metadata(isRetry), null, creditOf);
+  if (award.accountsEventPointId != null || award.baseXp > 0) {
     await tx.$executeRaw`UPDATE ${raw(t.attempts)} SET xp_earned = ${award.baseXp}, updated_at = ${NOW} WHERE id = ${attemptId}`;
   }
   return award;

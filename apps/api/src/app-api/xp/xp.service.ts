@@ -39,8 +39,12 @@ const NONE: XpAward = { baseXp: 0, creditedXp: 0, accountsEventPointId: null };
 export class XpService {
   private readonly logger = new Logger('Xp');
 
-  /** `description` null: the event's own description (what Rails writes for lesson answers). */
-  async award(tx: Db, accountId: bigint, key: string, metadata: Record<string, unknown>, description: string | null): Promise<XpAward> {
+  /**
+   * `description` null: the event's own description (what Rails writes for lesson answers). `creditOf`: how much of the
+   * event's XP reaches the account (the arenas credit only what improves the student's best attempt), before booster and
+   * shield; `baseXp` stays the event's XP. Nothing to credit: no event row, the account is untouched.
+   */
+  async award(tx: Db, accountId: bigint, key: string, metadata: Record<string, unknown>, description: string | null, creditOf?: (baseXp: number) => number): Promise<XpAward> {
     const [event] = await tx.$queryRaw<{ id: bigint; xp: number | null; description: string | null }[]>`
       SELECT id, xp, description FROM bx_block_educational_gamification_event_points WHERE key = ${key} ORDER BY id LIMIT 1`;
     if (!event) {
@@ -50,7 +54,8 @@ export class XpService {
     const [account] = await tx.$queryRaw<{ total_xp: number | null }[]>`SELECT total_xp FROM accounts WHERE id = ${accountId} FOR UPDATE`;
     if (!account) return NONE;
     const baseXp = event.xp ?? 0;
-    let xp = baseXp;
+    let xp = creditOf ? creditOf(baseXp) : baseXp;
+    if (creditOf && xp <= 0) return { ...NONE, baseXp };
     let boosterId: bigint | null = null;
     const meta: Record<string, unknown> = { ...metadata };
     if (xp > 0) {

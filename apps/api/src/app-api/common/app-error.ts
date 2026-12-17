@@ -61,7 +61,7 @@ export const ERROR_CODES = {
   SHADOW_NOT_EARNED: 'Not enough correct answers for the Shadow',
   SESSION_PAUSED: 'The session is paused: open it again (start) to continue',
   REQUEST_ID_REUSED: 'This requestId was already used for a different action',
-  ALREADY_ATTEMPTED: 'This Weekly Challenge was already attempted: it can be attempted only once',
+  ALREADY_ATTEMPTED: 'Already attempted: a Weekly Challenge can be attempted once, an arena competition 3 times',
   CHALLENGE_NOT_AVAILABLE: 'This Weekly Challenge is not live (not started yet, ended or closed)',
   CAMPAIGN_NOT_AVAILABLE: 'This competition is not live (not started yet, ended or closed)',
   PAYMENT_REQUIRED: 'A subscription is needed to enter (Paid or Learning subscription)',

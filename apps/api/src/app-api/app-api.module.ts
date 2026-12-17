@@ -47,6 +47,7 @@ import { PracticeService } from './practice/practice.service';
 import { WeeklyChallengeController } from './weekly-challenge/weekly-challenge.controller';
 import { WeeklyChallengeService } from './weekly-challenge/weekly-challenge.service';
 import { PeriodicArenaController, SpecialArenaController } from './campaign-arena/campaign-arena.controller';
+import { CampaignResultsService } from './campaign-arena/campaign-results.service';
 import { CampaignArenaService } from './campaign-arena/campaign-arena.service';
 import { SponsorsController } from './sponsors/sponsors.controller';
 import { SponsorsService } from './sponsors/sponsors.service';
@@ -93,6 +94,7 @@ import { SponsorsService } from './sponsors/sponsors.service';
     TrainingArenaService,
     WeeklyChallengeService,
     CampaignArenaService,
+    CampaignResultsService,
     SponsorsService,
     ShadowRewardService,
     CurriculumService,
