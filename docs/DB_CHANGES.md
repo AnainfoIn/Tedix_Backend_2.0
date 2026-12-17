@@ -947,7 +947,7 @@ deleted and no existing column changes.
 | Object | Purpose |
 | --- | --- |
 | `arena_sessions.attempt_number` | 1 to 3. Existing campaign sessions, Rails' included, are numbered in the order they were made; every other row gets 1 |
-| `arena_sessions.score_xp`, `score_seconds` | The attempt's score (sum of `arena_attempts.xp_earned`) and ranking time (start to last finished question, pauses included, 300 at most). Filled for the existing campaign sessions |
+| `arena_sessions.score_xp`, `score_seconds` | The attempt's score (sum of `arena_attempts.xp_earned`) and ranking time (the active time up to the last finished question, paused time not counted, 300 at most; old Rails sessions: start to last answer). Filled for the existing campaign sessions |
 | `arena_sessions_attempt_number` (check) | 2.0 campaign sessions: 1, 2 or 3 |
 | `index_arena_sessions_one_per_campaign` | **Dropped**, replaced by the next two |
 | `index_arena_sessions_campaign_attempt` | Unique (account, campaign, attempt number) for 2.0 sessions |

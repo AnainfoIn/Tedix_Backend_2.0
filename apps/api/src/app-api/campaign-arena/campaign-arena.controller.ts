@@ -43,9 +43,9 @@ const ENTRY: Record<ArenaKind, string> = {
 const ATTEMPTS =
   `Up to ${MAX_ATTEMPTS} attempts per competition while it is live, one after the other; the BEST one counts (highest score, then lowest time). Starting uses the attempt, however it ends. `;
 const CLOCKS =
-  'Two clocks, both counted by the server and never paused (background, app closed, no network: they keep running): 5 minutes from the start of the attempt, ' +
-  'and the competition\'s end (`campaignEndsAt`). The session ends at the first of them (`time_limit`, `campaign_ended`), or when an admin closes the competition ' +
-  '(`campaign_closed`); every call checks them first. ';
+  'Two clocks, both counted by the server: 5 minutes of active time per attempt (paused time never counts; opened again without a pause call, 60 s of the time ' +
+  'away at most), and the competition\'s end (`campaignEndsAt`, real time: the student can resume while it is live). The session ends at the first of them ' +
+  '(`time_limit`, `campaign_ended`), or at once when an admin closes the competition (`campaign_closed`); every call checks them first. Ranking time is the active time. ';
 
 /**
  * Periodic Arena and Special Arena: the same routes and the same flow (one controller class per arena, so each has its own
@@ -232,7 +232,7 @@ function arenaController(kind: ArenaKind): Type<unknown> {
       summary: EXERCISE_DOCS.answer.summary,
       description:
         EXERCISE_DOCS.answer.description +
-        ` ${label}: the last finished question completes the session. When a clock ran out first, the action is not taken: \`result: time_up\` (5 minutes) or \`campaign_ended\` ` +
+        ` ${label}: the last finished question completes the session. When a clock ran out first, the action is not taken: \`result: time_up\` (5 minutes of active time) or \`campaign_ended\` ` +
         '(the competition ended or was closed), and the session is ended.',
     })
     @ApiJsonBody(answerSchema)

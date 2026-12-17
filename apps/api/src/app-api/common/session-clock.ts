@@ -1,10 +1,10 @@
 import { Prisma } from '@prisma/client';
 
 /**
- * The server's clock for every learning session (lesson flow, Puzzle Mix, Training Arena; later Periodic and Special
- * Arena). Weekly Challenge counts its exercise time the same way, but its limits are wall-clock deadlines that pause does
- * not stop (weekly-challenge/weekly-challenge.rules.ts). The app sends no time: the server counts the
- * active time itself, from its own timestamps, and credits it to what was on screen.
+ * The server's clock for every learning session: lesson flow and Puzzle Mix (no limit); Training Arena, Weekly
+ * Challenge and Periodic / Special Arena (5 minutes of this active time; the two challenges also end with their live
+ * window, which is real time). The app sends no time: the server counts the active time itself, from its own
+ * timestamps, and credits it to what was on screen.
  *
  * Each session has a time mark (`last_activity_at`). A call that ends a stretch of activity credits the
  * seconds since the mark (`gap_seconds`, computed by the database) and moves the mark to now. A paused
@@ -14,7 +14,7 @@ import { Prisma } from '@prisma/client';
 /** One stretch between two calls counts at most this: a phone left open on a question does not add hours. */
 export const STRETCH_CAP_SECONDS = 300;
 /**
- * Open flows: a session resumed without a pause call (no network when the app went to the background, or the
+ * Every flow: a session resumed without a pause call (no network when the app went to the background, or the
  * app was closed) gets this much of the gap counted, a reasonable guess for the time still on screen; the
  * rest of the gap is time away.
  */
@@ -55,16 +55,19 @@ export function creditForCall(s: ClockState): Credit {
 }
 
 /**
- * The start call on a session still open (the student opens the flow again).
+ * The start call on a session still open (the student opens the flow again, e.g. after the app went to the
+ * background or was closed, or after a guest registered).
  * - Paused: the time away never counts.
- * - Left active (the pause call never arrived): an open flow counts LOST_PAUSE_CREDIT_SECONDS of the gap at
- *   most; a time-limited flow counts nothing, so the student keeps the remaining active time.
+ * - Left active (the pause call never arrived): LOST_PAUSE_CREDIT_SECONDS of the gap at most is counted, the same
+ *   adjustment for every flow; a time-limited flow never past its remaining time (reaching it ends the session).
  */
 export function creditOnResume(s: ClockState): Credit {
   const remaining = remainingOf(s);
   if (remaining <= 0) return { seconds: 0, limitReached: true };
-  if (s.pausedAt || s.limitSeconds != null) return { seconds: 0, limitReached: false };
-  return { seconds: Math.max(0, Math.min(Math.round(s.gapSeconds), LOST_PAUSE_CREDIT_SECONDS)), limitReached: false };
+  if (s.pausedAt) return { seconds: 0, limitReached: false };
+  const seconds = Math.max(0, Math.min(Math.round(s.gapSeconds), LOST_PAUSE_CREDIT_SECONDS));
+  if (seconds >= remaining) return { seconds: remaining, limitReached: true };
+  return { seconds, limitReached: false };
 }
 
 /**

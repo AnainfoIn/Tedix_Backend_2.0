@@ -337,11 +337,13 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect((await periodic.view('pay', paid.body.data.session.sessionId)).status).toBe(404);
   });
 
-  it('clocks: past the 5 minutes the action is not taken (time_up); exit is final', async () => {
+  it('clocks: 5 minutes of active time, used up the session ends (time_limit); exit is final', async () => {
     const p3 = await liveCampaign('Arena 3', 'periodic', [1, 2]);
     const s = (await periodic.start('pay', p3)).body.data.session.sessionId;
     await answer('periodic', 'pay', s);
-    await x(`UPDATE arena_sessions SET started_at = started_at - interval '6 minutes' WHERE id = ${s}`);
+    // 6 minutes on the second question, then the app pauses: the 5 minutes are used up.
+    await x(`UPDATE arena_sessions SET last_activity_at = last_activity_at - interval '6 minutes' WHERE id = ${s}`);
+    expect((await appApi('pay').post(`/periodic-arena-sessions/${s}/pause`)).body.data).toMatchObject({ status: 'timeout', endedReason: 'time_limit' });
     const view = (await periodic.view('pay', s)).body.data;
     expect(view.session).toMatchObject({ status: 'timeout', endedReason: 'time_limit', remainingSeconds: 0 });
     expect(view.session.progress.correct).toBe(1);
@@ -513,7 +515,7 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     await answer('periodic', 'fay', started.sessionId);
     // The campaign's end passed 30 seconds ago, the student never came back in between.
     await x(`UPDATE campaigns SET to_date = ${NOW} - interval '30 seconds' WHERE id = ${id}`);
-    await x(`UPDATE arena_sessions SET started_at = ${NOW} - interval '150 seconds' WHERE id = ${started.sessionId}`);
+    await x(`UPDATE arena_sessions SET last_activity_at = ${NOW} - interval '150 seconds' WHERE id = ${started.sessionId}`);
     const late = await answer('periodic', 'fay', started.sessionId).catch(() => null);
     expect(late).toBeNull(); // the view already ended it: no current question
     const view = (await periodic.view('fay', started.sessionId)).body.data.session;
@@ -527,7 +529,7 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect((await q(`SELECT COUNT(*)::int AS n FROM arena_sessions WHERE campaign_id = ${id}`))[0].n).toBe(1);
   });
 
-  it('time limits: an action sent after the limit is not taken; a repeated one gets its first answer; past 5 minutes ends at 5 minutes', async () => {
+  it('time limits: an action sent after the limit is not taken; a repeated one gets its first answer; exactly 5 minutes are counted', async () => {
     const id = await liveCampaign('Too late', 'periodic', [1, 2]);
     const { session, exercises } = (await startNo('periodic', 'fay', id)).body.data;
     const first = exercises[0];
@@ -535,25 +537,31 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     const url = `/periodic-arena-sessions/${session.sessionId}/exercises/${first.exerciseId}/answer`;
     const ok = (await appApi('fay').post(url, body)).body.data;
     expect(ok.result).toBe('correct');
-    await x(`UPDATE arena_sessions SET started_at = ${NOW} - interval '8 minutes' WHERE id = ${session.sessionId}`);
+    // 8 minutes on the second question (a stretch counts 5 minutes at most): the time runs out before the answer.
+    await x(`UPDATE arena_sessions SET last_activity_at = ${NOW} - interval '8 minutes' WHERE id = ${session.sessionId}`);
     const second = exercises[1];
     const late = (await appApi('fay').post(`/periodic-arena-sessions/${session.sessionId}/exercises/${second.exerciseId}/answer`, { requestId: randomUUID(), answer: { optionKeys: [second.content.options[0].key] } })).body.data;
     expect(late).toMatchObject({ result: 'time_up', xpAwarded: 0, xpCredited: 0, session: { status: 'timeout', endedReason: 'time_limit', score: 10 } });
     expect((await appApi('fay').post(url, body)).body.data).toEqual(ok);
-    const [s] = await q(`SELECT EXTRACT(EPOCH FROM (completed_at - started_at))::int AS seconds, score_xp FROM arena_sessions WHERE id = ${session.sessionId}`);
+    const [s] = await q(`SELECT (SELECT SUM(time_spent_seconds)::int FROM arena_session_items WHERE arena_session_id = ${session.sessionId}) AS seconds, score_xp FROM arena_sessions WHERE id = ${session.sessionId}`);
     expect(s).toEqual({ seconds: 300, score_xp: 10 });
   });
 
-  it('ranking time counts pauses: start to the last finished question', async () => {
+  it('ranking time is active time: paused time never counts, and the attempt resumes with its time', async () => {
     const id = await liveCampaign('Pauses', 'periodic', [1, 2]);
     const sid = (await startNo('periodic', 'fay', id)).body.data.session.sessionId;
-    await appApi('fay').post(`/periodic-arena-sessions/${sid}/pause`);
+    // 30 s on screen, then paused for 100 s.
+    await x(`UPDATE arena_sessions SET last_activity_at = last_activity_at - interval '30 seconds' WHERE id = ${sid}`);
+    const paused = (await appApi('fay').post(`/periodic-arena-sessions/${sid}/pause`)).body.data;
     await x(`UPDATE arena_sessions SET started_at = started_at - interval '100 seconds', last_activity_at = last_activity_at - interval '100 seconds', paused_at = paused_at - interval '100 seconds' WHERE id = ${sid}`);
-    expect((await startNo('periodic', 'fay', id)).status).toBe(200);
+    const resumed = await startNo('periodic', 'fay', id);
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.data.session.remainingSeconds).toBe(paused.remainingSeconds);
     await answer('periodic', 'fay', sid);
-    const [s] = await q(`SELECT score_seconds, (SELECT SUM(time_taken_in_seconds)::int FROM arena_attempts WHERE arena_session_id = ${sid}) AS active FROM arena_sessions WHERE id = ${sid}`);
-    expect(s.score_seconds).toBeGreaterThanOrEqual(100);
-    expect(s.active).toBeLessThan(10);
+    const [s] = await q(`SELECT score_seconds, (SELECT SUM(time_spent_seconds)::int FROM arena_session_items WHERE arena_session_id = ${sid}) AS active FROM arena_sessions WHERE id = ${sid}`);
+    expect(s.score_seconds).toBe(s.active);
+    expect(s.score_seconds).toBeGreaterThanOrEqual(30);
+    expect(s.score_seconds).toBeLessThan(40);
   });
 
   it('two taps or two devices start attempt 2 together: one attempt, the other call resumes it', async () => {

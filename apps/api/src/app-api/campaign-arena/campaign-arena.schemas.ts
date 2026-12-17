@@ -24,7 +24,7 @@ export const campaignParam = z.object({ campaignId: idParam('campaignId') });
 const ENDED_REASONS = ['completed', 'exited', 'time_limit', 'campaign_ended', 'campaign_closed'] as const;
 const endedReason = z.enum(ENDED_REASONS).nullable().meta({
   description:
-    '`completed`: every question finished (status completed); `exited`: the student left (status exited); `time_limit`: the 5 minutes from the start ran out; ' +
+    '`completed`: every question finished (status completed); `exited`: the student left (status exited); `time_limit`: its 5 minutes of active time ran out; ' +
     '`campaign_ended`: the campaign ended first; `campaign_closed`: an admin closed it (status timeout for these three). Answers, XP and time are kept in every case',
   example: null,
 });
@@ -80,7 +80,7 @@ const attemptFields = {
   endedReason,
   completed: z.boolean(),
   score: z.number().int().meta({ description: 'XP of the answers, never boosted: what the league and the leaderboard count', example: 140 }),
-  timeSeconds: z.number().int().meta({ description: 'From the start to the last finished question, pauses included: lower ranks higher on equal scores', example: 251 }),
+  timeSeconds: z.number().int().meta({ description: 'Active time used up to the last finished question (paused time not counted): lower ranks higher on equal scores', example: 251 }),
   startedAt: z.string().nullable(),
   completedAt: z.string().nullable().meta({ description: 'When it ended (the time a clock ran out, not when it was noticed)' }),
 };
@@ -169,7 +169,7 @@ export const summarySchema = z.object({
   ...sessionFields,
   status,
   endedReason,
-  paused: sessionFields.paused.meta({ description: 'The app was away (pause): call start to continue. The clocks do NOT stop while paused', example: false }),
+  paused: sessionFields.paused.meta({ description: 'The app was away (pause): call start to continue. Paused time never counts; the competition\'s end keeps running', example: false }),
   campaignId: z.number().int().meta({ example: 21 }),
   campaignName: z.string().meta({ example: 'December Math Arena' }),
   attemptNumber: z.number().int().meta({ description: '1, 2 or 3', example: 1 }),
@@ -185,12 +185,12 @@ export const summarySchema = z.object({
     total: z.number().int().meta({ description: 'entry + credited', example: 70 }),
   }),
   progress: progressSchema,
-  timeLimitSeconds: z.number().int().meta({ description: 'Time a session has from its start: always 300', example: 300 }),
+  timeLimitSeconds: z.number().int().meta({ description: 'Active seconds a session has: always 300', example: 300 }),
   remainingSeconds: z.number().int().meta({
-    description: 'Seconds left: the earlier of 5 minutes from the start and the competition\'s end, by the server clock (0 once ended). Never stops (background, app closed, no network)',
+    description: 'Seconds left: the active time left of the 5 minutes, never past the competition\'s end, counted by the server (0 once ended). Paused time never counts',
     example: 241,
   }),
-  endsAt: z.string().nullable().meta({ description: 'When the session ends at the latest (UTC)', example: '2026-12-14T10:07:11.000Z' }),
+  endsAt: z.string().nullable().meta({ description: 'When the session ends at the latest if the student keeps going now (UTC): now + remainingSeconds, never past campaignEndsAt; paused, campaignEndsAt. null once ended', example: '2026-12-14T10:07:11.000Z' }),
   campaignEndsAt: z.string().meta({ description: 'End of the competition (UTC)', example: '2026-12-20T18:29:00.000Z' }),
 });
 export const viewSchema = z.object({
@@ -210,7 +210,7 @@ export const actionResultSchema = z.object({
   ...actionResultFields,
   result: z.enum(['correct', 'wrong', 'step_correct', 'hint', 'solution', 'skipped', 'time_up', 'campaign_ended']).meta({
     description:
-      '`correct`, `wrong`, `step_correct`, `hint`, `solution`, `skipped` as the other flows; `time_up`: the 5 minutes ran out before this action, which was not taken; ' +
+      '`correct`, `wrong`, `step_correct`, `hint`, `solution`, `skipped` as the other flows; `time_up`: the 5 minutes of active time ran out before this action, which was not taken; ' +
       '`campaign_ended`: the competition ended or was closed first, the action not taken. After those two the session is ended',
     example: 'correct',
   }),
@@ -222,7 +222,7 @@ const entrySchema = z.object({
   userName: z.string().nullable(),
   displayName: z.string().nullable(),
   xp: z.number().int().meta({ description: 'Score of the student\'s best attempt (joining XP not counted)', example: 180 }),
-  timeSeconds: z.number().int().meta({ description: 'From the start to the last finished question, pauses included: lower ranks higher on equal XP', example: 212 }),
+  timeSeconds: z.number().int().meta({ description: 'Active time used up to the last finished question (paused time not counted): lower ranks higher on equal XP', example: 212 }),
   time: z.string().meta({ example: '3m 32s' }),
   league: leagueName,
   me: z.boolean(),

@@ -5,7 +5,8 @@
 --   attempt_number  1, 2 or 3: which attempt of the campaign this session is. Existing campaign sessions (Rails ones
 --                   included) are numbered in the order they were made; every other session keeps the default 1.
 --   score_xp        the attempt's score: the XP of its answers, without boosts (the sum of arena_attempts.xp_earned).
---   score_seconds   the attempt's ranking time: from its start to its last finished question, pauses included (0 to 300).
+--   score_seconds   the attempt's ranking time: the active time used up to its last finished question, paused time not
+--                   counted (0 to 300); for old Rails sessions (no per-question time) from the start to the last answer.
 --                   Both are filled for the existing campaign sessions.
 --   index_arena_sessions_one_per_campaign (014: one 2.0 session per student and campaign) is REPLACED by
 --   index_arena_sessions_campaign_attempt (one 2.0 session per student, campaign and attempt number) and
@@ -46,10 +47,15 @@ UPDATE arena_sessions s
     SELECT x.id,
            LEAST(32767, ROW_NUMBER() OVER (PARTITION BY x.account_id, x.campaign_id ORDER BY x.id))::smallint AS attempt_number,
            COALESCE(a.xp, 0)::int AS score_xp,
-           COALESCE(LEAST(300, GREATEST(0, ROUND(EXTRACT(EPOCH FROM (a.last_at - x.started_at))))), 0)::int AS score_seconds
+           CASE WHEN x.flow_version = 2
+                THEN COALESCE(LEAST(300, i.active), 0)
+                ELSE COALESCE(LEAST(300, GREATEST(0, ROUND(EXTRACT(EPOCH FROM (a.last_at - x.started_at))))), 0) END::int AS score_seconds
       FROM arena_sessions x
       LEFT JOIN (SELECT arena_session_id, SUM(xp_earned) AS xp, MAX(created_at) AS last_at FROM arena_attempts GROUP BY arena_session_id) a
         ON a.arena_session_id = x.id
+      LEFT JOIN (SELECT arena_session_id, SUM(time_spent_seconds) FILTER (WHERE state IN ('correct', 'solution', 'skipped')) AS active
+                   FROM arena_session_items GROUP BY arena_session_id) i
+        ON i.arena_session_id = x.id
      WHERE x.campaign_id IS NOT NULL) n
  WHERE n.id = s.id;
 
@@ -78,6 +84,6 @@ ALTER TABLE campaigns ALTER COLUMN results_version SET DEFAULT 2;
 
 COMMENT ON COLUMN arena_sessions.attempt_number IS 'Tedix 2.0: the attempt of the campaign, 1 to 3 (db/changes/018)';
 COMMENT ON COLUMN arena_sessions.score_xp IS 'Tedix 2.0: XP of the answers, without boosts (db/changes/018)';
-COMMENT ON COLUMN arena_sessions.score_seconds IS 'Tedix 2.0: start to last finished question, pauses included (db/changes/018)';
+COMMENT ON COLUMN arena_sessions.score_seconds IS 'Tedix 2.0: active time up to the last finished question, paused time not counted (db/changes/018)';
 COMMENT ON COLUMN campaigns.results_version IS 'Tedix 2.0: 2 = results are built by the 2.0 API; NULL = ended before change 018 (db/changes/018)';
 COMMIT;

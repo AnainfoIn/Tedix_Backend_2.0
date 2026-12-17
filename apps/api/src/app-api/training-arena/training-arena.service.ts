@@ -196,7 +196,8 @@ export class TrainingArenaService {
    * exercises of all the micro lessons of all its lessons, shuffled; Templates make up the rest). One run in
    * progress per unit (runs of other units are left as they are, each resumable): starting the unit again
    * resumes it, whenever it was left, even if the unit's exercises changed since (its questions are frozen),
-   * with the active time it had left: the time away is never counted (paused or not). A run whose 5 minutes
+   * with the active time it had left: paused time never counts; a run left without a pause call gets 60 s of the time
+   * away at most (the same adjustment as every flow). A run whose 5 minutes
    * are used up is not resumed: it is ended as timeout and a new run starts. A new run ends an old Rails run of the unit still
    * started (no frozen questions, `replaced`) and, with `restart`, the 2.0 one (`restarted`), and gives the
    * joining XP (20, twice a day at most, as Rails; the account lock keeps the limit across units).
@@ -213,10 +214,15 @@ export class TrainingArenaService {
           SELECT ${SESSION_COLUMNS} FROM arena_sessions WHERE account_id = ${accountId} AND unit_id = ${unitId} AND ${TRAINING} AND status = ${ARENA_STATUS.started}
           ORDER BY id DESC FOR UPDATE`;
         let resumable = restart ? undefined : open.find((s) => s.flow_version === TRAINING_FLOW_VERSION);
-        if (resumable && creditOnResume(clockOf(resumable, await this.items(tx, resumable.id))).limitReached) {
-          // Its 5 minutes are used up (a run left right at the limit): it ends, and never resumes.
-          await this.timeOut(tx, resumable.id);
-          resumable = undefined;
+        if (resumable) {
+          // Left without a pause call: 60 s of the time away at most counts (never past the 5 minutes).
+          const credit = creditOnResume(clockOf(resumable, await this.items(tx, resumable.id)));
+          await this.creditCurrent(tx, resumable.id, credit.seconds);
+          if (credit.limitReached) {
+            // Its 5 minutes are used up: it ends, and never resumes.
+            await this.timeOut(tx, resumable.id);
+            resumable = undefined;
+          }
         }
         if (resumable) {
           await tx.$executeRaw`UPDATE arena_sessions SET paused_at = NULL, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${resumable.id}`;

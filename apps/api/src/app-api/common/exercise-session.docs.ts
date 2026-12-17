@@ -38,7 +38,7 @@ export const EXERCISE_DOCS = {
     summary: `Start or resume a ${flow}`,
     description:
       `Resumes the open session of this ${scope} (\`session.resumed: true\`, HTTP 200), paused or not, however long ago, with the same frozen exercises; ` +
-      `the time away is not counted. Otherwise starts a new session (HTTP 201) with its exercises frozen. Call it only when the student opens the ${flow}, ` +
+      `paused time is not counted (left without a pause call: 60 s of the time away at most). Otherwise starts a new session (HTTP 201) with its exercises frozen. Call it only when the student opens the ${flow}, ` +
       'never on app foreground. Continue at `session.nextExerciseId`. ',
   }),
   current: (flow: string) => ({

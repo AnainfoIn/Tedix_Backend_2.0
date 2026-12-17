@@ -1,4 +1,5 @@
-import { accessOf, ARENAS, endOf, remainingOf, stretchOf } from './campaign-arena.rules';
+import { accessOf, ARENAS } from './campaign-arena.rules';
+import { arenaCredit, arenaRemaining } from './campaign-arena.sessions';
 
 const account = (o: Partial<{ paymentPremium: boolean; totalXp: number; shadows: number; freeEntriesUsed: number }> = {}) => ({
   paymentPremium: false, totalXp: 0, shadows: 0, freeEntriesUsed: 0, ...o,
@@ -33,20 +34,18 @@ describe('Periodic / Special Arena entry', () => {
   });
 });
 
-describe('Periodic / Special Arena clocks', () => {
-  const d = (o: Partial<Parameters<typeof endOf>[0]> = {}) => ({ closed: false, timeLeft: 120, windowLeft: 5000, gapSeconds: 10, paused: false, ...o });
-  it('ends at the first clock, or when the campaign is closed', () => {
-    expect(endOf(d())).toBeNull();
-    expect(endOf(d({ timeLeft: 0 }))).toBe('time_limit');
-    expect(endOf(d({ timeLeft: 50, windowLeft: -1 }))).toBe('campaign_ended');
-    expect(endOf(d({ timeLeft: -5, windowLeft: -1 }))).toBe('time_limit');
-    expect(endOf(d({ closed: true }))).toBe('campaign_closed');
+describe('Periodic / Special Arena clocks (5 minutes of active time, the campaign\'s end in real time)', () => {
+  const r = (o: Partial<Parameters<typeof arenaCredit>[0]> = {}) => ({ clock_paused: false, gap_seconds: 10, used_seconds: 180, window_left: 5000, ...o });
+  it('ends at the first clock, or when the campaign is closed; names the arena reasons', () => {
+    expect(arenaCredit(r(), false, 'call')).toEqual({ seconds: 10, end: null });
+    expect(arenaCredit(r({ gap_seconds: 200 }), false, 'call')).toEqual({ seconds: 120, end: 'time_limit' });
+    expect(arenaCredit(r({ window_left: -1 }), false, 'call')).toEqual({ seconds: 9, end: 'campaign_ended' });
+    expect(arenaCredit(r(), true, 'away')).toEqual({ seconds: 10, end: 'campaign_closed' });
   });
-  it('never credits past the end, nothing while paused; remaining is the earlier clock', () => {
-    expect(stretchOf(d())).toBe(10);
-    expect(stretchOf(d({ gapSeconds: 40, timeLeft: -20 }))).toBe(20);
-    expect(stretchOf(d({ paused: true }))).toBe(0);
-    expect(remainingOf(d({ timeLeft: 120, windowLeft: 30 }))).toBe(30);
-    expect(remainingOf(d({ timeLeft: -3 }))).toBe(0);
+  it('paused time never counts; opened again without a pause call: 60 s at most; remaining never past the end', () => {
+    expect(arenaCredit(r({ clock_paused: true, gap_seconds: 9000 }), false, 'away')).toEqual({ seconds: 0, end: null });
+    expect(arenaCredit(r({ gap_seconds: 9000 }), false, 'away')).toEqual({ seconds: 60, end: null });
+    expect(arenaRemaining(r({ gap_seconds: 0, window_left: 30 }))).toBe(30);
+    expect(arenaRemaining(r({ used_seconds: 300 }))).toBe(0);
   });
 });

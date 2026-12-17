@@ -27,10 +27,14 @@ describe('session clock (5-minute flows)', () => {
     expect(creditForCall({ ...active, ...limit, usedSeconds: 280, gapSeconds: 50 })).toEqual({ seconds: 20, limitReached: true });
     expect(creditForCall({ ...active, ...limit, usedSeconds: 299, gapSeconds: 1 })).toEqual({ seconds: 1, limitReached: true });
   });
-  it('pausing keeps the remaining time; resuming after a lost pause keeps it too', () => {
+  it('pausing keeps the remaining time; resuming after a lost pause counts 60 s of the gap at most', () => {
     expect(remainingSeconds({ ...paused, ...limit, usedSeconds: 100, gapSeconds: 5000 })).toBe(200);
     expect(creditOnResume({ ...paused, ...limit, usedSeconds: 100, gapSeconds: 5000 })).toEqual({ seconds: 0, limitReached: false });
-    expect(creditOnResume({ ...active, ...limit, usedSeconds: 100, gapSeconds: 5000 })).toEqual({ seconds: 0, limitReached: false });
+    expect(creditOnResume({ ...active, ...limit, usedSeconds: 100, gapSeconds: 5000 })).toEqual({ seconds: LOST_PAUSE_CREDIT_SECONDS, limitReached: false });
+    expect(creditOnResume({ ...active, ...limit, usedSeconds: 100, gapSeconds: 25 })).toEqual({ seconds: 25, limitReached: false });
+  });
+  it('the 60 s adjustment never passes the remaining time: reaching it ends the session', () => {
+    expect(creditOnResume({ ...active, ...limit, usedSeconds: 270, gapSeconds: 5000 })).toEqual({ seconds: 30, limitReached: true });
   });
   it('remaining time counts the open stretch of an active session; used up means expired', () => {
     expect(remainingSeconds({ ...active, ...limit, usedSeconds: 100, gapSeconds: 30 })).toBe(170);

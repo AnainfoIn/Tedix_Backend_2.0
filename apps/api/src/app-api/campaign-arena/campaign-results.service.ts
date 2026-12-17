@@ -2,8 +2,8 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { Prisma } from '@prisma/client';
 import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
-import { CAMPAIGN_FLOW_VERSION, CAMPAIGN_STATUS, CAMPAIGN_TIME_LIMIT_SECONDS, endOf, LEAGUES, leagueOf, stretchOf } from './campaign-arena.rules';
-import { endArenaSession } from './campaign-arena.sessions';
+import { CAMPAIGN_FLOW_VERSION, CAMPAIGN_STATUS, CAMPAIGN_TIME_LIMIT_SECONDS, LEAGUES, leagueOf } from './campaign-arena.rules';
+import { ARENA_CLOCK_COLUMNS, ArenaClockRow, arenaCredit, endArenaSession } from './campaign-arena.sessions';
 import { CAMPAIGN_QUESTION_COUNT, readStoredPlan } from './campaign-plan';
 import { Candidate, chooseWinners, PRIZE_TYPE, Winner } from './campaign-results.rules';
 
@@ -136,18 +136,16 @@ export class CampaignResultsService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  /** Attempts still open (the app closed, the campaign ended first) end as a call of the student would have ended them. */
+  /** Attempts still open (the app closed, the campaign ended first) end now, by the challenge clock. */
   private async endOpenAttempts(tx: Tx, campaignId: bigint) {
-    const open = await tx.$queryRaw<Row[]>`
-      SELECT s.id, s.paused_at, c.to_date > ${NOW} AS closed_early,
-        GREATEST(0, EXTRACT(EPOCH FROM (${NOW} - COALESCE(s.last_activity_at, s.started_at, ${NOW}))))::int AS gap,
-        FLOOR(EXTRACT(EPOCH FROM ((COALESCE(s.started_at, s.created_at) + interval '${Prisma.raw(String(CAMPAIGN_TIME_LIMIT_SECONDS))} seconds') - ${NOW})))::int AS time_left,
-        FLOOR(EXTRACT(EPOCH FROM (c.to_date - ${NOW})))::int AS window_left
+    const open = await tx.$queryRaw<(ArenaClockRow & { id: bigint })[]>`
+      SELECT s.id, ${ARENA_CLOCK_COLUMNS}
       FROM arena_sessions s JOIN campaigns c ON c.id = s.campaign_id
       WHERE s.campaign_id = ${campaignId} AND s.status = 0 ORDER BY s.id FOR UPDATE OF s`;
     for (const s of open) {
-      const d = { closed: true, timeLeft: s.time_left, windowLeft: s.window_left, gapSeconds: s.gap, paused: !!s.paused_at };
-      await endArenaSession(tx, s.id, endOf(d) ?? 'campaign_closed', stretchOf(d));
+      // Nobody is calling: the time since the last call is time away (60 s at most), never past the 5 minutes or the end.
+      const credit = arenaCredit(s, true, 'away');
+      await endArenaSession(tx, s.id, credit.end ?? 'campaign_closed', credit.seconds);
     }
   }
 

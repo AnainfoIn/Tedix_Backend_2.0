@@ -52,12 +52,13 @@ describe('weekly challenge admin lock', () => {
       $queryRawUnsafe: async () => [{ ok: true }],
       $transaction: async (fn: (tx: any) => any) =>
         fn({
-          $queryRaw: async (s: TemplateStringsArray) => (calls.push(s.join('?')), [{ id: 9n, credit: 12 }]),
+          $queryRaw: async (s: TemplateStringsArray) => (calls.push(s.join('?')), [{ id: 9n, paused: false, gap_seconds: 12, used_seconds: 100, window_left: 3600 }]),
           $executeRaw: async (s: TemplateStringsArray) => (calls.push(s.join('?')), 1),
         }),
     };
     await afterWeeklySave({ prisma: prisma as never }, 4n, { status: 2 }, { status: 1 });
     expect(calls.filter((c) => c.includes('UPDATE weekly_challenge_sessions SET status'))).toHaveLength(1);
+    // The 12 s since the last call (time away, 60 s at most) are credited to the exercise on screen.
     expect(calls.some((c) => c.includes('UPDATE weekly_challenge_session_items SET time_spent_seconds'))).toBe(true);
     calls.length = 0;
     await afterWeeklySave({ prisma: prisma as never }, 4n, { status: 2 }, { status: 2 });

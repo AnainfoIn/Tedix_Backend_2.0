@@ -181,10 +181,10 @@ call that restarts the clock would bypass the 5 minutes).
 | Questions frozen at start (content versions, Template values per item) | yes | yes | yes | yes (the admin's exercises, in order) | yes (the campaign's frozen 20, same for all) | yes (same) |
 | Entry | free | free | free | free | 3 free for life, then Paid or Learning subscription | Paid or Learning subscription |
 | Sessions | one open per lesson | one open per lesson | one open per unit | **one per challenge, ever** | **one per campaign, ever** | **one per campaign, ever** |
-| Countdown | none | none | **5 min of active time** (pause stops it) | **5 min from start**, never paused | **5 min from start**, never paused | same as Periodic |
+| Countdown | none | none | **5 min of active time** (pause stops it) | **5 min of active time** (pause stops it) | **5 min of active time** per attempt (pause stops it) | same as Periodic |
 | Live window (admin) | none | none | **none** | start → end (7 days at most) | from_date → to_date (countdown to start shown) | same as Periodic |
 | Ends | last exercise | 5 correct, or out of questions | 15th question, or 5 min used (`time_limit`) | all exercises, 5 min (`time_limit`), window (`window_ended`), closed (`challenge_closed`) | all 20, 5 min (`time_limit`), end (`campaign_ended`), closed (`campaign_closed`) | same as Periodic |
-| Resume after the app was away | the open time up to 60 s is counted | same | nothing counted; time left kept | resumes while both clocks run; nothing counted, the clocks went on | same as Weekly | same as Weekly |
+| Resume after the app was away | paused: nothing counted; no pause call: 60 s of the time away at most | same | same, never past the 5 minutes | same, while the live window is open | same, while the campaign is live | same as Periodic |
 | Joining XP | — | — | 20 (`training_competition_joined`, 2 a day) | — | `main_stage_competition_joined`, once per campaign | `special_arena_competition_joined`, once per campaign |
 | Answer XP | lesson keys | 10 / 5 | 10 / 5 | 10 / 5 | 10 / 5 | 10 / 5 |
 | Reward | lesson grade | Shadow (lesson) | Shadow (unit, 10 correct) | monthly progress, Shadow per 2 | league, leaderboard, campaign prizes (best of 3 attempts) | same as Periodic |
@@ -399,7 +399,7 @@ Rules:
 ## Weekly Challenge
 
 The exercises an admin picked for a challenge (Admin > Weekly Challenges: Grade > Lesson, the lesson's Challenge
-exercises selected, reviewed and ordered), asked **in that order, once per student**, with **5 minutes from the start**
+exercises selected, reviewed and ordered), asked **in that order, once per student**, with **5 minutes of active time**
 and only **inside the challenge's live window**. Same building blocks as Puzzle Mix and Training Arena (frozen
 exercises, grading on the server, opaque option keys, `requestId` retries, Template values drawn per session, the
 shared exercise actions in `common/competition-run.ts`). Needs DB changes 007, 010 and 013.
@@ -407,10 +407,10 @@ shared exercise actions in `common/competition-run.ts`). Needs DB changes 007, 0
 | Call | What it does |
 |---|---|
 | `GET /weekly-challenges` | The published challenges live now (start ≤ now < end) of the user's country and grade (the profile's grade; several can be live at once), ending soonest first: `exerciseCount`, `windowRemainingSeconds`, `availability`, the user's `attempt` (`sessionId`, `status`, `endedReason`, `completed`), `canStart`, `canResume` |
-| `POST /weekly-challenges/{challengeId}/sessions` | The first call creates the user's one session (201); later calls resume it (200) while its time is left; once it ended `409 ALREADY_ATTEMPTED` (`errors.sessionId`, `errors.endedReason`). Not live: `409 CHALLENGE_NOT_AVAILABLE` (`errors.reason`: `not_started`, `ended`, `closed`). No exercise can be asked: 200 with `availability: NO_EXERCISES`, `session: null` |
+| `POST /weekly-challenges/{challengeId}/sessions` | The first call creates the user's one session (201); later calls resume it (200) while it has active time left and the window is open; once it ended `409 ALREADY_ATTEMPTED` (`errors.sessionId`, `errors.endedReason`). Not live: `409 CHALLENGE_NOT_AVAILABLE` (`errors.reason`: `not_started`, `ended`, `closed`). No exercise can be asked: 200 with `availability: NO_EXERCISES`, `session: null` |
 | `GET /weekly-challenge-sessions/current`, `GET /weekly-challenge-sessions/{sessionId}` | As the other flows |
-| `POST /weekly-challenge-sessions/{sessionId}/exercises/{exerciseId}/answer` `{requestId, answer}`, `.../hint`, `.../solution`, `.../skip` | As the other flows; `result: time_up` (the 5 minutes ran out first) or `challenge_ended` (the live window ended, or the challenge was closed, first): the action is not taken, the session is ended |
-| `POST /weekly-challenge-sessions/{sessionId}/pause` | Counts the stretch to the exercise on screen; **the clocks keep running** |
+| `POST /weekly-challenge-sessions/{sessionId}/exercises/{exerciseId}/answer` `{requestId, answer}`, `.../hint`, `.../solution`, `.../skip` | As the other flows; `result: time_up` (the 5 minutes of active time ran out first) or `challenge_ended` (the live window ended, or the challenge was closed, first): the action is not taken, the session is ended |
+| `POST /weekly-challenge-sessions/{sessionId}/pause` | Counts the stretch to the exercise on screen, then stops the active time (the live window keeps running) |
 | `POST /weekly-challenge-sessions/{sessionId}/exit` | Final: answers and XP stay, it does not count, it cannot be attempted again |
 | `GET /weekly-challenges/progress` | This month (India time): `completedChallenges`, `progressToNextShadow`, `shadowsEarned`, `shadowsClaimed`, `unclaimedShadows` (any month), `canClaim` |
 | `POST /weekly-challenges/shadow` | Claims one Shadow earned and not claimed (the oldest month first): the next Shadow, or 50 XP when all are unlocked. Nothing to claim: `409 SHADOW_NOT_EARNED` |
@@ -423,12 +423,14 @@ Rules:
   only be **closed**; closed is final. Closing ends the sessions in progress at once.
 - **One attempt**: opening a challenge creates the student's one session (two taps or two devices: still one); it can be
   resumed while its time is left, never started again.
-- **Two clocks**, both on the server (`started_at`, `week_end_date`) and **never paused**: background, app closed, network
-  lost or reconnected change nothing. The session ends at whichever comes first: **5 minutes from its start**
-  (`status: timeout`, `endedReason: time_limit`) or **the end of the live window** (`timeout`, `window_ended`); an admin
-  closing the challenge ends it too (`exited`, `challenge_closed`). Every call checks them first (list, start, get, pause,
-  exit, actions), so a session past a clock is ended even if the app never comes back. `session.remainingSeconds` is the
-  smaller of the two; `endsAt` the latest end. An ended session keeps its answers, XP and time.
+- **Two clocks**, both on the server (`common/challenge-clock.ts`): **5 minutes of active time**, counted as in every flow
+  (the stretch between calls goes to the exercise on screen; paused time never counts; a session opened again without a
+  pause call gets 60 s of the time away at most), and **the live window** (`week_end_date`, real time). The student can
+  resume the session while the window is open. It ends at whichever comes first: the 5 minutes (`status: timeout`,
+  `endedReason: time_limit`) or the end of the window (`timeout`, `window_ended`); an admin closing the challenge ends it at
+  once (`timeout`, `challenge_closed`). Every call checks them (list, start, get, pause, exit, actions); a read counts no time
+  unless it ends the session. `session.remainingSeconds` is the active time left, never past the window; `endsAt` the end if
+  the student keeps going now. An ended session keeps its answers, XP and time.
 - **End**: completed when every exercise is finished (correct, Solution or Skip), whatever the score (`completed`,
   `countsForProgress: true`). `exit` leaves for good (`exited`, `exited`).
 - **XP**: 10 for a correct first answer, 5 after a wrong answer (with or without Hint), 0 for Solution and Skip; no joining XP
@@ -464,7 +466,7 @@ two server clocks that never pause). Needs DB changes 007, 012, 014 and 018. `{a
 | `GET /{arena}/results?page=&perPage=` | Every ended campaign the student played, the latest first, in the same shape |
 | `POST /{arena}/campaigns/{campaignId}/sessions` `{attemptNumber?}` | An attempt in progress is resumed (200), with or without a body. Otherwise the first call starts attempt 1 (201): the joining XP, a free entry when one is used; `{ "attemptNumber": 2 }` or 3 starts the next one (201), nothing charged. Without it, or with a number that is not the next one, or with none left: `409 ALREADY_ATTEMPTED` (`errors.attemptsUsed`, `attemptsLeft`, `nextAttempt`, and `sessionId`, `endedReason` of the last one), so a repeated call never uses up an attempt. Then, nothing created or used before all pass: live (`409 CAMPAIGN_NOT_AVAILABLE`, `errors.reason` `not_started` with `errors.startsInSeconds` / `startsAt`, `ended`, `closed`), questions available (200 `availability: NO_QUESTIONS`, `session: null`), the entry for attempt 1 (`402 PAYMENT_REQUIRED`, `errors.reason` `FREE_ENTRIES_USED` / `SUBSCRIPTION_REQUIRED`) |
 | `POST /{arena}/campaigns/{campaignId}/prize/claim` | The delivery address of a gift won (the body of the TIP claim): the prize becomes `claimed`, an admin ships it. `409 REWARD_NOT_CLAIMABLE` for an XP prize or a second claim |
-| `GET /{arena}-sessions/current`, `GET /{arena}-sessions/{sessionId}`, `.../pause`, `.../exit`, `.../exercises/{exerciseId}/answer` `{requestId, answer}`, `.../hint`, `.../solution`, `.../skip` | As the other flows; `result: time_up` (the 5 minutes ran out first) or `campaign_ended` (the campaign ended or was closed first): the action is not taken, the session is ended. Pause does **not** stop the clocks |
+| `GET /{arena}-sessions/current`, `GET /{arena}-sessions/{sessionId}`, `.../pause`, `.../exit`, `.../exercises/{exerciseId}/answer` `{requestId, answer}`, `.../hint`, `.../solution`, `.../skip` | As the other flows; `result: time_up` (the 5 minutes of active time ran out first) or `campaign_ended` (the campaign ended or was closed first): the action is not taken, the session is ended. Pause stops the active time (not the campaign's end) |
 | `GET /{arena}/campaigns/{campaignId}/leaderboard` | Each student once, with their best attempt: score, then time, lowest first, and the `league`. Live while the campaign runs (an attempt in progress counts with what it has), `finalized` once its results are built. The top 50 and the student's own row (`me`) |
 | `GET /sponsors?placement=&type=` | ("App - Sponsors") Active sponsors: `placement` (`periodic_arena`, `special_arena`, `puzzle_mix`, `weekly_challenge`, `training_arena`, `global`, `selected_page`, `general_logo`, `dedicated_logo`, `notification`), `type` (`sponsor`, `partner`); the student's city first, then country, then newest |
 
@@ -506,13 +508,16 @@ Rules:
 - **3 attempts, the best one counts.** Up to 3 per student and campaign while it is live, one after the other, each its own
   session (two taps or two devices: still one). Starting uses the attempt, however it ends; its score stays. The best one: the
   highest score, then the lowest time, then the earlier one. It decides the league, the rank and the prizes.
-- **Two clocks.** Both on the server and never paused: **5 minutes** from the start (`timeout`, `time_limit`) and **the
-  campaign's end** (`timeout`, `campaign_ended`): an attempt started 2 minutes before the end has 2 minutes. An admin closing it
-  ends it too (`timeout`, `campaign_closed`). Every call checks them first; an attempt nobody comes back to is ended when the
-  results are built. `completedAt` is the time the clock ran out, not when it was noticed. `remainingSeconds` is the smaller of
-  the two; `endsAt` the latest end. Completed when all 20 are finished (correct, Solution or Skip). `exit` ends the attempt.
-- **Score and time.** 10 for a correct first answer, 5 after a wrong one, 0 for Solution and Skip, never boosted. The time runs
-  from the start to the last finished question, **pauses included** (`timeSeconds`).
+- **Two clocks**, as the Weekly Challenge (`common/challenge-clock.ts`): **5 minutes of active time** per attempt (paused time
+  never counts; opened again without a pause call, 60 s of the time away at most; `timeout`, `time_limit`) and **the
+  campaign's end** (real time; `timeout`, `campaign_ended`): an attempt started 2 minutes before the end has 2 minutes, and an
+  attempt can be resumed while the campaign is live. An admin closing it ends its attempts at once (`timeout`,
+  `campaign_closed`). Every call checks them first; an attempt nobody comes back to is ended when the results are built
+  (`completedAt` is the campaign's end, not when it was noticed). `remainingSeconds` is the active time left, never past the
+  end; `endsAt` the end if the student keeps going now. Completed when all 20 are finished (correct, Solution or Skip). `exit`
+  ends the attempt.
+- **Score and time.** 10 for a correct first answer, 5 after a wrong one, 0 for Solution and Skip, never boosted. The time is
+  the **active time** used up to the last finished question, paused time not counted (`timeSeconds`).
 - **League.** The best score as a share of the maximum (10 per question): 80 % or more `LEGEND`, 50 % `ELITE`, below
   `CHALLENGER`. Only the student's own score counts: other students never change it and it never falls. It is there as soon as
   an attempt ends (`session.league`), and becomes official at the end. Prizes go by rank and reward type, not by league.
@@ -616,32 +621,33 @@ correctly (a correct answer after retries counts; Solution and Skip do not), and
 earned before (Puzzle Mix: that day, see "Shadow: each lesson once a day"). The claim is refused with `SESSION_NOT_COMPLETED`, `SHADOW_NOT_EARNED` (Training Arena, under 10) or
 `SHADOW_ALREADY_UNLOCKED` (`errors.reason`: `session`, `lesson_today` / `unit`). Every Shadow already unlocked: 50 XP instead.
 
-## Time and pause (Lesson, Puzzle Mix, Training Arena)
+## Time and pause (Lesson, Puzzle Mix, Training Arena, Weekly Challenge, Periodic and Special Arena)
 
 **The server counts the time from its own clock, for exercises only; the app sends no seconds** (`timeSpentSeconds`
 in a body is accepted and ignored, for older app builds). Lesson theory, videos and summaries are not timed. Each
 session has a time mark. An exercise call (answer, hint, solution, skip) counts the seconds since the mark to
 that exercise, at most 300 for one stretch (a phone left open on a question does not add hours), and moves the mark.
-In Puzzle Mix and Training Arena the questions come one after another, so `pause` and `exit` count the stretch to
-the current question. In the Lesson, where theory sits between exercises, `shown` starts an exercise's clock
+In Puzzle Mix, Training Arena, Weekly Challenge and the arenas the questions come one after another, so `pause` and `exit`
+count the stretch to the current question. In the Lesson, where theory sits between exercises, `shown` starts an exercise's clock
 (also `opened` and `summary-viewed` move the mark without counting anything), and `pause` counts the stretch only
 when it names the exercise on screen (`{ exerciseId }`); `exit` counts nothing.
 
-**Pause and resume** (the same in the three flows):
+**Pause and resume** (the same in every flow: Lesson, Puzzle Mix, Training Arena, Weekly Challenge, Periodic and Special Arena):
 
 | When | App sends | Server |
 | --- | --- | --- |
 | App goes to the background, Home, back, Pause button | `POST .../pause` (Lesson: `{ exerciseId }` on an exercise, nothing on theory or a video) | counts the stretch, then stops the clock (`session.paused: true`). Never an error, also for a paused or ended session |
 | App comes back to the foreground | nothing | stays paused: the screen shows the session paused |
-| The student opens the flow again (lesson, Puzzle Mix lesson, Training Arena unit) | the start call (`POST /lessons/{id}/sessions` ...) | resumes the same session with the same questions (`resumed: true`, `paused: false`); the time away is not counted |
+| The student opens the flow again (lesson, Puzzle Mix lesson, Training Arena unit, the challenge or competition) | the start call (`POST /lessons/{id}/sessions` ...) | resumes the same session with the same questions (`resumed: true`, `paused: false`); paused time is not counted |
 | An action while paused | (any) | `409 SESSION_PAUSED`: call start, then retry with the same `requestId` |
 
-**Network failure or app closed without the pause call** (the session stayed active): on the next start,
-open flows (Lesson, Puzzle Mix) count at most 60 seconds of the gap as time still on screen (to the next open
-exercise), the rest as time away; Training Arena counts nothing and keeps the remaining time. A Training Arena run whose 5 minutes are used up
-(by a call's stretch) ends as `timeout` and is never resumed. There is no wall-clock limit in these three: a session can be resumed
-days later. **Weekly Challenge is the exception**: its 5 minutes and its live window are wall-clock deadlines that pause does
-not stop (see Weekly Challenge). Sessions do not expire (the Lesson's former 24-hour expiry is gone).
+**Network failure or app closed without the pause call** (the session stayed active): on the next start, every flow counts
+at most 60 seconds of the gap as time still on screen (to the next open exercise), the rest as time away; a 5-minute flow
+never past its remaining time. A session whose 5 minutes of active time are used up ends as `timeout` (`time_limit`) and is
+never resumed. Lesson, Puzzle Mix and Training Arena have no wall-clock limit: a session can be resumed days later. Weekly
+Challenge, Periodic and Special Arena also end with their live window (real time). The app should open the flow again with
+its start call when it comes back (after a background tab, too): an action sent right after a long gap counts that gap, up to
+5 minutes, as time on screen. Sessions do not expire (the Lesson's former 24-hour expiry is gone).
 
 Where it is kept: `*_session_items.time_spent_seconds` per exercise (all retries), and the Rails attempt row when the exercise is finished (`lesson_attempts` in
 full; `puzzle_mix_attempts` and `arena_attempts` at most 300, the Rails validation). Leaderboards are not changed

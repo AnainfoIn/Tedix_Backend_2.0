@@ -24,8 +24,8 @@ const ENDED_REASONS = ['completed', 'exited', 'time_limit', 'window_ended', 'cha
 const endedReason = z.enum(ENDED_REASONS).nullable().meta({
   description:
     '`completed`: every exercise finished (status completed, counts for the monthly progress); `exited`: the student left (exit); ' +
-    '`time_limit`: the 5 minutes from the start ran out (status timeout); `window_ended`: the challenge\'s live window ended first (status timeout); ' +
-    '`challenge_closed`: an admin closed the challenge (status exited). Only `completed` counts; answers, XP and time are kept in every case',
+    '`time_limit`: its 5 minutes of active time ran out (status timeout); `window_ended`: the challenge\'s live window ended first (status timeout); ' +
+    '`challenge_closed`: an admin closed the challenge (status timeout). Only `completed` counts; answers, XP and time are kept in every case',
   example: null,
 });
 
@@ -33,20 +33,20 @@ export const summarySchema = z.object({
   ...sessionFields,
   status: z.enum(['started', 'completed', 'timeout', 'exited']).meta({ description: 'Rails weekly_challenge_sessions.status (see endedReason)' }),
   endedReason,
-  paused: sessionFields.paused.meta({ description: 'The app was away (pause): call start to continue. The clocks do NOT stop while paused', example: false }),
+  paused: sessionFields.paused.meta({ description: 'The app was away (pause): call start to continue. Paused time never counts; the live window keeps running', example: false }),
   challengeId: z.number().int().meta({ example: 12 }),
   title: z.string().meta({ example: 'Fractions · week of 14 Dec' }),
   lessonId: z.number().int().meta({ description: 'The challenge\'s lesson (its exercises come from it)', example: 41 }),
   xpEarned: sessionFields.xpEarned.meta({ description: 'Base XP of this session: 10 per first-try correct answer, 5 after a wrong answer (no joining XP)', example: 25 }),
   progress: progressSchema,
-  timeLimitSeconds: z.number().int().meta({ description: 'Time a session has from its start: always 300', example: 300 }),
+  timeLimitSeconds: z.number().int().meta({ description: 'Active seconds a session has: always 300', example: 300 }),
   remainingSeconds: z.number().int().meta({
     description:
-      'Seconds left until the session ends: the earlier of 5 minutes from its start and the end of the challenge\'s live window, by the server clock (0 once ended). ' +
-      'Never stops: the app going to the background, closing or losing the network does not pause it. The app runs its countdown from it',
+      'Seconds left: the active time left of the 5 minutes, never past the end of the challenge\'s live window, counted by the server (0 once ended). ' +
+      'Paused time never counts. The app runs its countdown from it while the session is on screen',
     example: 214,
   }),
-  endsAt: z.string().nullable().meta({ description: 'When the session ends at the latest (UTC): the earlier of start + 5 minutes and windowEndsAt', example: '2026-12-14T10:07:11.000Z' }),
+  endsAt: z.string().nullable().meta({ description: 'When the session ends at the latest if the student keeps going now (UTC): now + remainingSeconds, never past windowEndsAt; paused, windowEndsAt. null once ended', example: '2026-12-14T10:07:11.000Z' }),
   windowEndsAt: z.string().meta({ description: 'End of the challenge\'s live window (UTC)', example: '2026-12-20T18:29:00.000Z' }),
   countsForProgress: z.boolean().meta({ description: 'true once completed: 1 for the monthly progress', example: false }),
 });
@@ -68,7 +68,7 @@ export const actionResultSchema = z.object({
   result: z.enum(['correct', 'wrong', 'step_correct', 'hint', 'solution', 'skipped', 'time_up', 'challenge_ended']).meta({
     description:
       '`correct` (finished, XP awarded), `wrong` (show Retry), `step_correct` (Tap and Pair, Find the Mistake: keep going), `hint`, `solution`, `skipped`; ' +
-      '`time_up`: the 5 minutes ran out before this action, which was not taken; `challenge_ended`: the live window ended or the challenge was closed first, the action not taken. ' +
+      '`time_up`: the 5 minutes of active time ran out before this action, which was not taken; `challenge_ended`: the live window ended or the challenge was closed first, the action not taken. ' +
       'After time_up and challenge_ended the session is ended (see session.endedReason)',
     example: 'correct',
   }),

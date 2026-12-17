@@ -48,15 +48,12 @@ import {
   bestOf,
   creditedOf,
   creditOf,
-  DeadlineState,
-  endOf,
   LeagueName,
   leagueOf,
   MAX_ATTEMPTS,
-  remainingOf,
-  stretchOf,
 } from './campaign-arena.rules';
-import { endArenaSession, tierAfterAttempt } from './campaign-arena.sessions';
+import { CreditMode } from '../common/challenge-clock';
+import { ARENA_CLOCK_COLUMNS, arenaCredit, arenaRemaining, endArenaSession, tierAfterAttempt } from './campaign-arena.sessions';
 import { PRIZE_STATUS, PRIZE_TYPE, REWARD_TYPE_NAME } from './campaign-results.rules';
 import { ALLOCATION_CLASS, CampaignResultsService, closingLock, rankedAttempts, SESSION_SCORE } from './campaign-results.service';
 
@@ -88,9 +85,10 @@ interface SessionRow {
   ended_reason: string | null;
   paused_at: Date | null;
   gap_seconds: number;
-  time_left: number;
+  /** Active seconds used of the 5 minutes, and seconds left of the campaign (common/challenge-clock.ts). */
+  used_seconds: number;
+  clock_paused: boolean;
   window_left: number;
-  ends_at: Date | null;
   campaign_status: number;
   campaign_name: string;
   to_date: Date;
@@ -129,15 +127,11 @@ const ENDED_REASON = Prisma.sql`CASE WHEN s.status = ${ARENA_STATUS.started} THE
     WHEN s.ended_reason IS NOT NULL THEN s.ended_reason
     WHEN s.status = ${ARENA_STATUS.completed} THEN 'completed'
     WHEN s.status = ${ARENA_STATUS.exited} THEN 'exited'
-    WHEN s.started_at + ${LIMIT} <= LEAST(c.to_date, COALESCE(s.completed_at, c.to_date)) THEN 'time_limit'
+    WHEN s.flow_version IS DISTINCT FROM ${CAMPAIGN_FLOW_VERSION} AND s.started_at + ${LIMIT} <= LEAST(c.to_date, COALESCE(s.completed_at, c.to_date)) THEN 'time_limit'
     WHEN c.to_date <= COALESCE(s.completed_at, c.to_date) THEN 'campaign_ended'
     ELSE 'campaign_closed' END`;
 const sessionColumns = (arena: ArenaInfo) => Prisma.sql`s.id, s.account_id, s.campaign_id, s.arena_type, s.status, s.started_at, s.completed_at, s.flow_version,
-  s.language_id, ${ENDED_REASON} AS ended_reason, s.paused_at,
-  GREATEST(0, EXTRACT(EPOCH FROM (${NOW} - COALESCE(s.last_activity_at, s.started_at, ${NOW}))))::int AS gap_seconds,
-  FLOOR(EXTRACT(EPOCH FROM ((s.started_at + ${LIMIT}) - ${NOW})))::int AS time_left,
-  FLOOR(EXTRACT(EPOCH FROM (c.to_date - ${NOW})))::int AS window_left,
-  LEAST(s.started_at + ${LIMIT}, c.to_date) AS ends_at,
+  s.language_id, ${ENDED_REASON} AS ended_reason, s.paused_at, ${ARENA_CLOCK_COLUMNS},
   c.status AS campaign_status, c.name AS campaign_name, c.to_date, ${entryXpOf(arena)} AS entry_xp, s.attempt_number, s.score_xp AS score,
   (SELECT COUNT(*)::int FROM arena_sessions n WHERE n.account_id = s.account_id AND n.campaign_id = s.campaign_id) AS attempts_used,
   ${bestOther(Prisma.sql`o.id <> m.id`)} AS other_best, ${bestOther(Prisma.sql`o.id < m.id`)} AS earlier_best,
@@ -170,13 +164,14 @@ const CAMPAIGN_COLUMNS = Prisma.sql`c.id, c.name, c.from_date, c.to_date, c.ques
   GREATEST(0, CEIL(EXTRACT(EPOCH FROM (c.from_date - ${NOW}))))::int AS starts_in,
   FLOOR(EXTRACT(EPOCH FROM (c.to_date - ${NOW})))::int AS window_left`;
 
-const deadlineOf = (s: SessionRow): DeadlineState => ({
-  closed: s.campaign_status === CAMPAIGN_STATUS.closed,
-  timeLeft: s.time_left,
-  windowLeft: s.window_left,
-  gapSeconds: s.gap_seconds,
-  paused: !!s.paused_at,
-});
+/** The session's clock: the seconds to credit and why it must end (common/challenge-clock.ts via campaign-arena.sessions.ts). */
+const creditNow = (s: SessionRow, mode: CreditMode) => arenaCredit(s, s.campaign_status === CAMPAIGN_STATUS.closed, mode);
+/** When the session ends at the latest if the student keeps going now (paused: the campaign's end). */
+const endsAtOf = (s: SessionRow) => {
+  const end = s.to_date.getTime();
+  const left = arenaRemaining(s);
+  return new Date(s.paused_at || left >= s.window_left ? end : Math.min(end, Date.now() + left * 1000)).toISOString();
+};
 
 /** The league the app shows: while the campaign runs, from the best score so far; once official, the one saved then. */
 const leagueView = (score: number, questions: number, official: boolean, saved?: string | null) => {
@@ -504,12 +499,18 @@ export class CampaignArenaService {
         const last = before[before.length - 1];
         let lastReason: string | null = null;
         if (last && last.flow_version === CAMPAIGN_FLOW_VERSION) {
-          const s = await this.settle(tx, await this.ownSession(tx, arena, accountId, last.id, true));
-          if (s.status === ARENA_STATUS.started) {
-            await tx.$executeRaw`UPDATE arena_sessions SET paused_at = NULL, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${s.id}`;
-            return { sessionId: s.id, resumed: true, available: true };
+          const open = await this.ownSession(tx, arena, accountId, last.id, true);
+          if (open.status === ARENA_STATUS.started) {
+            // The time away: none when paused, 60 s at most otherwise. It may use up the 5 minutes (or the campaign ended).
+            const credit = creditNow(open, 'away');
+            if (!credit.end) {
+              await this.creditCurrent(tx, open.id, credit.seconds);
+              await tx.$executeRaw`UPDATE arena_sessions SET paused_at = NULL, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${open.id}`;
+              return { sessionId: open.id, resumed: true, available: true };
+            }
+            await endArenaSession(tx, open.id, credit.end, credit.seconds);
           }
-          lastReason = s.ended_reason;
+          lastReason = (await this.ownSession(tx, arena, accountId, last.id)).ended_reason;
         }
         const over = campaign.status === CAMPAIGN_STATUS.closed || !campaign.before_end;
         const used = before.length;
@@ -653,15 +654,22 @@ export class CampaignArenaService {
     };
   }
 
-  /** Pause: the stretch on screen is credited and the session marked paused; the two clocks do NOT stop. */
+  /**
+   * Pause: the stretch on screen is credited and the session marked paused: its active time stops (the campaign's end does
+   * not). When that stretch uses up the 5 minutes, the session ends instead.
+   */
   async pause(kind: ArenaKind, accountId: bigint, sessionId: bigint) {
     const arena = ARENAS[kind];
     await this.ready(arena);
     return this.prisma.$transaction(async (tx) => {
       const session = await this.settle(tx, await this.ownSession(tx, arena, accountId, sessionId, true));
       if (session.status === ARENA_STATUS.started && !session.paused_at) {
-        await this.creditCurrent(tx, sessionId, stretchOf(deadlineOf(session)));
-        await tx.$executeRaw`UPDATE arena_sessions SET paused_at = ${NOW}, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
+        const credit = creditNow(session, 'call');
+        if (credit.end) await endArenaSession(tx, sessionId, credit.end, credit.seconds);
+        else {
+          await this.creditCurrent(tx, sessionId, credit.seconds);
+          await tx.$executeRaw`UPDATE arena_sessions SET paused_at = ${NOW}, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
+        }
       }
       const now = await this.ownSession(tx, arena, accountId, sessionId);
       return this.summary(now, await this.items(tx, sessionId));
@@ -675,8 +683,8 @@ export class CampaignArenaService {
     return this.prisma.$transaction(async (tx) => {
       const session = await this.ownSession(tx, arena, accountId, sessionId, true);
       if (session.status !== ARENA_STATUS.started) throw sessionClosed(arena, session);
-      const d = deadlineOf(session);
-      await endArenaSession(tx, sessionId, endOf(d) ?? 'exited', stretchOf(d));
+      const credit = creditNow(session, 'call');
+      await endArenaSession(tx, sessionId, credit.end ?? 'exited', credit.seconds);
       const done = await this.ownSession(tx, arena, accountId, sessionId);
       return this.summary(done, await this.items(tx, sessionId));
     });
@@ -685,7 +693,8 @@ export class CampaignArenaService {
   // ------------------------------------------------------------------ exercises
 
   /**
-   * One action on the current question. The clocks first: past the 5 minutes the action is not taken (`time_up`), past the
+   * One action on the current question. The clocks first: when the stretch since the last call uses up the 5 minutes of active
+   * time the action is not taken (`time_up`), past the
    * campaign's end or with the campaign closed neither (`campaign_ended`), and the session ends. Otherwise as the other
    * competitions (common/competition-run). The last finished question completes the session.
    */
@@ -702,10 +711,10 @@ export class CampaignArenaService {
       if (replay) return replay;
       if (session.status !== ARENA_STATUS.started) throw sessionClosed(arena, session);
 
-      const d = deadlineOf(session);
-      const end = endOf(d);
+      const credit = creditNow(session, 'call');
+      const end = credit.end;
       if (end) {
-        await endArenaSession(tx, sessionId, end, stretchOf(d));
+        await endArenaSession(tx, sessionId, end, credit.seconds);
         const ended = await this.ownSession(tx, arena, accountId, sessionId);
         const all = await this.items(tx, sessionId);
         const target = all.find((i) => !CLOSED.has(i.state) && rows.some((r) => r.id === i.id)) ?? all.find((i) => i.id === rows[rows.length - 1].id)!;
@@ -720,13 +729,13 @@ export class CampaignArenaService {
         await saveNotTaken(tx, TABLES, target, target.time_spent_seconds, body.requestId, fingerprint, response);
         return response;
       }
-      if (session.paused_at) throw new AppError(409, 'SESSION_PAUSED', `This ${arena.label} competition is paused: open it again (start) to continue. Its time keeps running.`);
+      if (session.paused_at) throw new AppError(409, 'SESSION_PAUSED', `This ${arena.label} competition is paused: open it again (start) to continue. Paused time does not count.`);
       const all = await this.items(tx, sessionId);
       const item = currentOf(all, rows);
 
       const content = item.generated ?? (await this.versions.get<ExerciseContent>(tx, [item.content_version_id])).get(String(item.content_version_id))!;
       const keys = this.keys(arena, item, content);
-      const next: ItemRow = { ...item, time_spent_seconds: item.time_spent_seconds + stretchOf(d) };
+      const next: ItemRow = { ...item, time_spent_seconds: item.time_spent_seconds + credit.seconds };
       const { result, extra } = await applyAction(item, next, action, body.answer, content, keys, (c) => this.imageLinks(c));
 
       let award = { baseXp: 0, creditedXp: 0, accountsEventPointId: null as bigint | null };
@@ -750,15 +759,13 @@ export class CampaignArenaService {
         next.xp_awarded = award.baseXp;
       }
 
+      const merged = all.map((i) => (i.id === item.id ? next : i));
       if (CLOSED.has(next.state)) {
-        // The attempt's score (never boosted) and its ranking time: from the start to this answer, pauses included.
-        await tx.$executeRaw`
-          UPDATE arena_sessions SET score_xp = score_xp + ${award.baseXp},
-            score_seconds = LEAST(${CAMPAIGN_TIME_LIMIT_SECONDS}, GREATEST(0, ROUND(EXTRACT(EPOCH FROM (${NOW} - started_at)))))::int
-          WHERE id = ${sessionId}`;
+        // The attempt's score (never boosted) and its ranking time: the active time used up to this answer (paused time not counted).
+        const activeSeconds = Math.min(CAMPAIGN_TIME_LIMIT_SECONDS, merged.reduce((sum, i) => sum + i.time_spent_seconds, 0));
+        await tx.$executeRaw`UPDATE arena_sessions SET score_xp = score_xp + ${award.baseXp}, score_seconds = ${activeSeconds} WHERE id = ${sessionId}`;
       }
 
-      const merged = all.map((i) => (i.id === item.id ? next : i));
       if (CLOSED.has(next.state) && merged.every((i) => CLOSED.has(i.state))) {
         await tx.$executeRaw`
           UPDATE arena_sessions SET status = ${ARENA_STATUS.completed}, completed_at = ${NOW}, ended_reason = 'completed', paused_at = NULL, updated_at = ${NOW}
@@ -846,22 +853,24 @@ export class CampaignArenaService {
 
   // ------------------------------------------------------------------ helpers
 
+  /**
+   * Ends the session when the campaign ended or was closed or its active time is used up (lazy, on reads). A read counts no
+   * time unless it ends the session (then the time away, 60 s at most).
+   */
   private async settle(tx: Tx, s: SessionRow): Promise<SessionRow> {
     if (s.status !== ARENA_STATUS.started) return s;
-    const d = deadlineOf(s);
-    const end = endOf(d);
-    if (!end) return s;
-    await endArenaSession(tx, s.id, end, stretchOf(d));
+    const credit = creditNow(s, 'away');
+    if (!credit.end) return s;
+    await endArenaSession(tx, s.id, credit.end, credit.seconds);
     return this.ownSession(tx, ARENAS[s.arena_type === ARENAS.special.arenaType ? 'special' : 'periodic'], s.account_id, s.id);
   }
 
-  /** The student's attempts in progress of this arena that are past a clock, or whose campaign was closed: ended. */
+  /** The student's attempts in progress of this arena: ended when past a clock, or when their campaign was closed. */
   private async settleOpen(arena: ArenaInfo, accountId: bigint) {
     await this.prisma.$transaction(async (tx) => {
       const open = await tx.$queryRaw<SessionRow[]>`
         SELECT ${sessionColumns(arena)} FROM arena_sessions s JOIN campaigns c ON c.id = s.campaign_id
         WHERE s.account_id = ${accountId} AND s.arena_type = ${arena.arenaType} AND s.status = ${ARENA_STATUS.started} AND s.flow_version = ${CAMPAIGN_FLOW_VERSION}
-          AND (c.status = ${CAMPAIGN_STATUS.closed} OR s.started_at + ${LIMIT} <= ${NOW} OR c.to_date <= ${NOW})
         FOR UPDATE OF s`;
       for (const s of open) await this.settle(tx, s);
     });
@@ -907,8 +916,8 @@ export class CampaignArenaService {
       xp: { entry: entryXp, answers: answersXp, credited, total: entryXp + credited },
       progress: progressOf(items),
       timeLimitSeconds: CAMPAIGN_TIME_LIMIT_SECONDS,
-      remainingSeconds: started ? remainingOf(deadlineOf(session)) : 0,
-      endsAt: session.ends_at?.toISOString() ?? null,
+      remainingSeconds: started ? arenaRemaining(session) : 0,
+      endsAt: started ? endsAtOf(session) : null,
       campaignEndsAt: session.to_date.toISOString(),
     };
   }

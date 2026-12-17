@@ -1,5 +1,3 @@
-import { STRETCH_CAP_SECONDS } from '../common/session-clock';
-
 /**
  * Periodic Arena and Special Arena: competitions an admin runs as campaigns (campaigns.arena_type periodic / special),
  * the same flow for both, only the entry differs:
@@ -14,13 +12,15 @@ import { STRETCH_CAP_SECONDS } from '../common/session-clock';
  *   out or ended with the campaign, it keeps the score it had. The BEST attempt counts (highest score, then lowest time,
  *   then the earlier one): for the league, the leaderboard and the prizes.
  * - the 2nd and 3rd attempt ask the same exercises; a Template draws values the student did not have yet, while it can.
- * - two clocks, both on the server and never paused: 5 minutes from the start of the session, and the campaign's end
- *   (to_date). The session ends at whichever comes first (time_limit / campaign_ended), or when an admin closes the
- *   campaign (campaign_closed). Ended sessions keep their answers, XP and time.
+ * - 5 minutes of ACTIVE time per attempt, counted by the server (common/challenge-clock.ts): paused time never counts, and
+ *   an attempt opened again without a pause call gets 60 s of the time away at most. The student can resume the attempt as
+ *   long as the campaign is live; its end (to_date) is real time and ends the attempt whatever time is left. The attempt
+ *   ends at whichever comes first (time_limit / campaign_ended), or at once when an admin closes the campaign
+ *   (campaign_closed). Ended sessions keep their answers, XP and time.
  * - completed when all its questions are finished (correct, Solution or Skip, whatever the score).
  * - the score of an attempt: 10 per first-try correct answer, 5 after a wrong answer (arena_sessions.score_xp, the sum of
- *   arena_attempts.xp_earned), never boosted. Its time (score_seconds): from the start to the last finished question,
- *   pauses included. The leaderboard ranks the best attempts: score, then time, lowest first.
+ *   arena_attempts.xp_earned), never boosted. Its time (score_seconds): the active time used up to the last finished
+ *   question (paused time not counted). The leaderboard ranks the best attempts: score, then time, lowest first.
  * - the league (Challenger, Elite, Legend): the student's best score as a share of the campaign's maximum. It never depends
  *   on other students and never falls.
  * - XP credited to the account: the joining XP (main_stage_competition_joined / special_arena_competition_joined) once per
@@ -35,6 +35,7 @@ import { STRETCH_CAP_SECONDS } from '../common/session-clock';
  * Rails tables are written in the Rails format (arena_sessions with arena_type periodic / special and campaign_id,
  * arena_attempts). Closing a campaign, its leaderboard, winners and prizes are the API's own (campaign-results.service.ts).
  */
+/** Active seconds per attempt (paused time never counts). */
 export const CAMPAIGN_TIME_LIMIT_SECONDS = 300;
 export const MAX_ATTEMPTS = 3;
 /** XP of a question answered right the first time: what the most a campaign can give is counted from. */
@@ -81,33 +82,6 @@ export const ENDED = {
   campaign_closed: ARENA_STATUS.timeout,
 } as const;
 export type EndedReason = keyof typeof ENDED;
-
-/** The clocks of a session as the database reports them (seconds, negative once past). */
-export interface DeadlineState {
-  closed: boolean;
-  /** Seconds left of the 5 minutes (started_at + 300 - now). */
-  timeLeft: number;
-  /** Seconds left of the campaign (to_date - now). */
-  windowLeft: number;
-  gapSeconds: number;
-  paused: boolean;
-}
-
-/** Whether the session has to end now, and why: the clock that ran out first, or the campaign closed. null: it goes on. */
-export function endOf(s: DeadlineState): EndedReason | null {
-  const first = Math.min(s.timeLeft, s.windowLeft);
-  if (first <= 0) return s.timeLeft <= s.windowLeft ? 'time_limit' : 'campaign_ended';
-  return s.closed ? 'campaign_closed' : null;
-}
-
-/** Seconds to credit to the question on screen for the stretch since the time mark (none while paused; never past the end). */
-export function stretchOf(s: DeadlineState): number {
-  if (s.paused) return 0;
-  const toEnd = s.gapSeconds + Math.min(s.timeLeft, s.windowLeft);
-  return Math.max(0, Math.min(Math.round(s.gapSeconds), Math.round(toEnd), STRETCH_CAP_SECONDS));
-}
-
-export const remainingOf = (s: DeadlineState) => Math.max(0, Math.min(s.timeLeft, s.windowLeft));
 
 // ---------------------------------------------------------------- score, league, XP
 
