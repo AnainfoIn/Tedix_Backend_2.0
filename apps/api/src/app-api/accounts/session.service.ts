@@ -6,6 +6,7 @@ import { ClientInfo } from '../common/client-info';
 import { AccessTokenService } from '../tokens/access-token.service';
 import { AuthTokensService } from '../tokens/auth-tokens.service';
 import { passwordVersion } from '../tokens/token-policy';
+import { GuestAccountsRepository } from '../guest/guest-accounts.repository';
 import { AccountRow, AccountsRepository } from './accounts.repository';
 
 type Db = Prisma.TransactionClient | PrismaService;
@@ -18,6 +19,7 @@ export class SessionService {
     private readonly accounts: AccountsRepository,
     private readonly tokens: AuthTokensService,
     private readonly access: AccessTokenService,
+    private readonly guests: GuestAccountsRepository,
   ) {}
 
   /** A new session (refresh token family) for the account. */
@@ -41,7 +43,10 @@ export class SessionService {
     };
   }
 
-  /** POST /auth/refresh: rotates the refresh token and issues a new access token. */
+  /**
+   * POST /auth/refresh: rotates the refresh token and issues a new access token. A guest's session works while the guest is
+   * live (app-api/guest); once it was registered, given up or deleted, its tokens no longer work.
+   */
   async refresh(refreshToken: unknown, client: ClientInfo) {
     this.access.secret();
     await this.tokens.ensureReady();
@@ -49,7 +54,9 @@ export class SessionService {
       refreshToken,
       async (accountId) => {
         const account = await this.accounts.findById(this.prisma, accountId);
-        return account && account.activated && !this.accounts.isDisabled(account) ? account.password_digest : null;
+        if (!account || this.accounts.isDisabled(account)) return null;
+        if (account.activated) return account.password_digest;
+        return (await this.guests.live(this.prisma, account.id)) ? account.password_digest : null;
       },
       client,
     );

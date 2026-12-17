@@ -35,6 +35,8 @@ const CHECKS: Record<string, string> = {
   campaignArenas: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'campaigns' AND column_name = 'question_plan')
     AND to_regclass('arena_session_items') IS NOT NULL AND to_regclass('content_versions') IS NOT NULL AS ok`,
   // 018: arena_sessions.attempt_number, score_xp, score_seconds (+ campaign_leaderboards.league..., campaigns.results_version): 3 attempts, leagues, results built by the API; needs 014
+  // 019: app_guest_accounts (+ event point guest_aha_completed): the Guest Flow (3 minutes without an account); needs 006
+  guestFlow: `SELECT to_regclass('app_guest_accounts') IS NOT NULL AS ok`,
   arenaAttempts: `SELECT (SELECT COUNT(*) = 3 FROM information_schema.columns WHERE table_schema = current_schema()
     AND (table_name, column_name) IN (('arena_sessions', 'attempt_number'), ('campaign_leaderboards', 'league'), ('campaigns', 'results_version'))) AS ok`,
 };

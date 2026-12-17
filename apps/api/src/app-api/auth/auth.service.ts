@@ -11,6 +11,7 @@ import { ClientInfo } from '../common/client-info';
 import { RATE_RULES, RateLimiterService } from '../common/rate-limiter.service';
 import { AccessTokenService } from '../tokens/access-token.service';
 import { AuthTokensService } from '../tokens/auth-tokens.service';
+import { GuestService } from '../guest/guest.service';
 import { loginSchema } from './auth.schemas';
 
 /** bcrypt hash of a random string: compared when the email is unknown, so both cases take the same time. */
@@ -27,6 +28,7 @@ export class AuthService {
     private readonly sessions: SessionService,
     private readonly loginEffects: LoginEffectsService,
     private readonly rate: RateLimiterService,
+    private readonly guest: GuestService,
   ) {}
 
   /**
@@ -58,12 +60,15 @@ export class AuthService {
     if (!account.activated) throw new AppError(403, 'EMAIL_NOT_VERIFIED', 'Verify your email first: open the link we emailed you, or ask for a new one.');
     if (this.accounts.isDisabled(account)) throw new AppError(403, 'ACCOUNT_DISABLED', 'This account is suspended. Contact support.');
 
-    return this.prisma.$transaction(async (tx) => {
+    const session = await this.prisma.$transaction(async (tx) => {
       const locked = (await this.accounts.findById(tx, account.id, true))!;
       await this.loginEffects.apply(tx, locked);
       const fresh = (await this.accounts.findById(tx, account.id))!;
       return this.sessions.start(tx, fresh, input.rememberMe, client);
     });
+    // Guest Flow: logging in to an existing account gives the guest up (after the login, never part of it; nothing moves).
+    await this.guest.discardAfterLogin(input.guestToken, account.id);
+    return session;
   }
 
   async refresh(refreshToken: string, client: ClientInfo) {

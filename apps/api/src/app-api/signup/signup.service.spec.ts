@@ -54,7 +54,7 @@ const setup = () => {
   const tokens = { revokeOpen: jest.fn(), revokeAllSessions: jest.fn() };
   const defaultUnit = { apply: jest.fn() };
   const none = {} as any;
-  const service = new SignupService(none, none, tokens as any, none, none, none, none, defaultUnit as any, none, none, none);
+  const service = new SignupService(none, none, tokens as any, none, none, none, none, defaultUnit as any, none, none, none, none);
   const input = { userName: 'test2', parentEmail: 'asdf@yopmail.com', teacherEmail: 'ewr@fdg.dfg', notificationsAllowed: true } as any;
   const refs = { roleId: 4n, country: { id: 138n, name: 'Romania' }, grade: { id: 1n, name: 'Grade 1' }, city: { id: 16n, name: 'Cluj' }, school: null, languageId: 4n };
   const client = { ip: '127.0.0.1', userAgent: 'jest', platform: null } as any;

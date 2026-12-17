@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { emailField, passwordInput, PASSWORD_RULES } from '../common/fields';
 import { sessionSchema } from '../common/schemas';
+import { guestTokenField } from '../guest/guest.schemas';
 
 export const loginSchema = z.object({
   email: emailField(),
@@ -8,6 +9,7 @@ export const loginSchema = z.object({
   rememberMe: z.boolean({ error: 'rememberMe must be true or false' }).default(false).meta({
     description: 'true: stay signed in for 30 days after the last use (refresh token kept in persistent storage). false: 24 hours.',
   }),
+  guestToken: guestTokenField,
 });
 
 export const refreshSchema = z.object({
@@ -47,6 +49,12 @@ export const googleSignInSchema = z.object({
   idToken: idTokenField,
   rememberMe: z.boolean({ error: 'rememberMe must be true or false' }).default(false).meta({
     description: 'true: stay signed in for 30 days after the last use. false: 24 hours. Also used when the profile screen follows.',
+  }),
+  guestToken: guestTokenField,
+  loginExisting: z.boolean().default(false).meta({
+    description:
+      'Guest Flow, with guestToken: false (default): an existing Tedix account answers 409 ACCOUNT_ALREADY_EXISTS and nothing changes. ' +
+      'true (the student tapped "Log in"): signs in to it and deletes the guest; nothing is added to the account.',
   }),
 });
 

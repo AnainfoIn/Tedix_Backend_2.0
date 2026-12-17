@@ -25,6 +25,7 @@ export const APP_TAGS = {
   tipCompetitions: 'App - TIP Competitions',
   sponsors: 'App - Sponsors',
   info: 'App - Info',
+  guest: 'App - Guest',
 } as const;
 
 /** An app API controller: /api/v1/<path>, its Swagger group and the app error format. */
@@ -45,3 +46,7 @@ export const AppAuth = () =>
       { validation: false },
     ),
   );
+
+/** Guest routes (app-api/guest): see guest-access.ts. */
+export { GUEST_ACCESS, GuestAccess } from './guest-access';
+export type { GuestAccessOptions } from './guest-access';

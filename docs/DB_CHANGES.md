@@ -1014,3 +1014,76 @@ scores checked, every existing column the same before and after), verify, a seco
 refused with a second attempt. The code before 018 runs its own arena tests (11) on the changed database.
 `test/campaign-arena.e2e-spec.ts` (25 tests) covers the attempts, the limits, the parallel starts, the closing and the prizes. A campaign of
 5000 students with 3 attempts each closes in about a second. Not yet run on a copy of prod data.
+
+## 019 Guest Flow (Explore without an account)
+
+Needed by the Guest Flow (see APP_API.md, "Guest Flow"). Needs 006. **Additive:** one new table and one new XP event row; no
+existing row or column changes.
+
+### What `up.sql` does
+
+| Object | Purpose |
+| --- | --- |
+| `app_guest_accounts` | One row per guest account (a normal `accounts` row, not verified, `guest-<uuid>@guest.invalid`): the device (hashed), the 3 minutes, the deadline (`delete_after`), the registration (`conversion_started_at`, `converted_at`, `conversion`) and the cleanup's block (`cleanup_blocked_at`, `cleanup_note`). Foreign key to `accounts`, deleted with it |
+| `index_app_guest_accounts_live_device` | Unique: one live guest per device |
+| `index_app_guest_accounts_due` | The cleanup's guests past their deadline |
+| `bx_block_educational_gamification_event_points` row `guest_aha_completed` | 50 XP (category 0) for the static AHA exercise, once per account. Added only when missing; Rails' `onboarding_challenge_completed` is not changed |
+
+**When it is applied, the API starts its guest cleanup** (every minute): guests not registered by their deadline are deleted with
+all their rows. Registered accounts are never touched. A guest with rows in a table the cleanup does not know is not deleted: it is
+marked (`cleanup_blocked_at`, `cleanup_note`) and logged. **Rule for new tables:** a column referring to accounts must end in
+`account_id` or have a foreign key, so the cleanup sees it.
+
+### Order of steps
+
+One terminal; the database, port and owner come from `apps/api/.env` and the server. Read the line step 0 prints before going on.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/019-guest-flow
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+
+# 0. Which database? Stop if it is not the one you mean
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); API=$(psql "$DATABASE_URL" -Atc 'SELECT current_user')
+echo "database=$DB port=$PORT api_user=$API"
+
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-019-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && ls -lh "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+
+# 2. Check (read-only): t | t | t | (t or f) | user, then every column t, then 0
+psql "$DATABASE_URL" -f $C/check-before.sql
+
+# 3. Only if an api_can_* column was f: what the guest flow writes and deletes
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 <<SQL
+GRANT SELECT, INSERT, UPDATE, DELETE ON accounts, bx_block_profile_profiles, bx_block_educational_gamification_accounts_event_points TO "$API";
+GRANT USAGE, SELECT ON SEQUENCE accounts_id_seq, bx_block_profile_profiles_id_seq TO "$API";
+SQL
+
+# 4. Apply (can_create_table f: as the superuser, then step 5)
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 < $C/up.sql
+
+# 5. Only when step 4 ran as the superuser: the API user writes the new table
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 -c "GRANT SELECT, INSERT, UPDATE, DELETE ON app_guest_accounts TO \"$API\""
+
+# 6. Verify (read-only): t | t | t | 50 | 0 | t
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+The cleanup deletes guest rows in every learning table (sessions, answers, XP rows, Shadows, tokens, profile...), so the API user
+needs DELETE on them as well; on Dev, where it owns the tables, it has it. On Dev step 4 is
+`psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql`. Apply it **before** deploying the code: `/guest/*` answers `503
+NEEDS_DB_CHANGE` until then; everything else works the same.
+
+### Undo
+
+Go back to the code before 019 first, then `down.sql` the same way as step 4. Refused, changing nothing, while a guest that is not
+registered exists (wait about 35 minutes after turning the flow off, and check the blocked ones by hand). Registered guests are
+normal accounts and stay.
+
+### How it was tested
+
+On a throwaway copy of the prod data (Postgres 16): check-before, up, verify, a second up refused, down refused with a guest, down,
+up again, verify. `test/guest.e2e-spec.ts` (25 tests, on `db/rails-full-schema.sql` with 001 to 019) covers the 3 minutes, the AHA
+XP, registration by email and Google, login with an existing account, Start over and the cleanup: links at and after the
+deadline, locks, unknown tables, foreign keys, polymorphic rows, a failure mid-delete, two cleanups and two starts at once.

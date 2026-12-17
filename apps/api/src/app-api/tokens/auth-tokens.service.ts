@@ -67,12 +67,14 @@ export class AuthTokensService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * A new link token; earlier unused ones of the same purpose stop working. `newEmail`: the target address of
-   * an email change link (needs db/changes/015).
+   * an email change link (needs db/changes/015). `expiresAt`: an earlier end than the purpose's lifetime (a guest's
+   * verification link ends with the guest's deadline); never a later one.
    */
-  async issueOneTime(db: Db, accountId: bigint, purpose: OneTimePurpose, passwordDigest: string, client: ClientInfo, newEmail?: string) {
+  async issueOneTime(db: Db, accountId: bigint, purpose: OneTimePurpose, passwordDigest: string, client: ClientInfo, newEmail?: string, expiresAt?: Date) {
     await this.revokeOpen(db, accountId, purpose, 'superseded');
     const token = randomToken(PREFIX[purpose]);
-    const expiresAt = secondsFromNow(LIFETIME[purpose]);
+    const lifetime = secondsFromNow(LIFETIME[purpose]);
+    expiresAt = expiresAt && expiresAt.getTime() < lifetime.getTime() ? expiresAt : lifetime;
     if (purpose === 'email_change') {
       await db.$executeRaw`
         INSERT INTO app_auth_tokens (account_id, purpose, token_hash, password_version, expires_at, created_ip, user_agent, new_email)

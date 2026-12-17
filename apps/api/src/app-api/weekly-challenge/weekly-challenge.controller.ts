@@ -2,7 +2,7 @@ import { Body, Get, HttpCode, Param, Post, Res } from '@nestjs/common';
 import { ApiOperation } from '@nestjs/swagger';
 import { Response } from 'express';
 import { z } from 'zod';
-import { AppApiController, AppAuth, APP_TAGS } from '../common/app-api.decorators';
+import { AppApiController, AppAuth, APP_TAGS, GuestAccess } from '../common/app-api.decorators';
 import { AppPrincipal, CurrentPrincipal } from '../common/app-auth.guard';
 import { ErrorCode } from '../common/app-error';
 import { EXERCISE_DOCS, EXERCISE_ERRORS, exerciseActionErrors } from '../common/exercise-session.docs';
@@ -48,6 +48,7 @@ const CLOCKS =
  */
 @AppApiController('', APP_TAGS.weeklyChallenge)
 @AppAuth()
+@GuestAccess()
 export class WeeklyChallengeController {
   constructor(private readonly weekly: WeeklyChallengeService) {}
 
@@ -95,6 +96,7 @@ export class WeeklyChallengeController {
   // ---------------------------------------------------------------- the session
 
   @Post('weekly-challenges/:challengeId/sessions')
+  @GuestAccess({ start: true })
   @ApiWeeklyIds('challengeId')
   @ApiOperation({
     summary: EXERCISE_DOCS.start('Weekly Challenge', 'challenge').summary,
@@ -138,6 +140,7 @@ export class WeeklyChallengeController {
   }
 
   @Post('weekly-challenge-sessions/:sessionId/pause')
+  @GuestAccess({ pause: true })
   @ApiWeeklyIds('sessionId')
   @HttpCode(200)
   @ApiOperation({

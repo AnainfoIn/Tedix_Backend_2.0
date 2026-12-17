@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { emailField, idField, optional, passwordInput, PASSWORD_RULES, personNameField, phoneField, userNameField, withNewPassword } from '../common/fields';
+import { guestTokenField } from '../guest/guest.schemas';
 
 export const startSignupSchema = withNewPassword(
   z.object({
@@ -44,6 +45,7 @@ export const completeSignupSchema = z
   .object({
     signupToken: z.string({ error: 'The sign-up session is missing: start again' }).min(1, 'The sign-up session is missing: start again'),
     ...profileFields,
+    guestToken: guestTokenField,
   })
   .superRefine(schoolNeedsCity);
 
@@ -56,6 +58,7 @@ export const completeGoogleSignupSchema = z
       .meta({ description: 'The `signupToken` of POST /api/v1/auth/google (status profile_required). Valid 30 minutes.' }),
     ...profileFields,
     rememberMe: z.boolean({ error: 'rememberMe must be true or false' }).default(false).meta({ description: 'Keep the user signed in for 30 days' }),
+    guestToken: guestTokenField,
   })
   .superRefine(schoolNeedsCity);
 
@@ -63,6 +66,7 @@ export const completeSignupResponse = z.object({
   email: z.string(),
   verificationEmailSent: z.boolean().meta({ description: 'false when the email could not be sent right now: offer "send it again"' }),
   resendAvailableInSeconds: z.number().int(),
+  guestProgressKept: z.boolean().optional().meta({ description: 'Sent with guestToken: true when the guest account became this account (its progress is kept)' }),
   verificationToken: z
     .string()
     .optional()

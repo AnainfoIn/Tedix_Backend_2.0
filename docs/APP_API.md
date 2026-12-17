@@ -791,11 +791,56 @@ Rules:
 - **Limits**: 30 profile saves per 15 minutes; 5 wrong passwords per 15 minutes per account (email change, password,
   delete); email change links: one per minute and 3 per hour per account, 5 per hour per address.
 
+## Guest Flow (Explore without an account)
+
+Welcome > **Explore** > the static AHA exercise > the landing screen, 3 minutes without an account. Needs DB change 019 (`503
+NEEDS_DB_CHANGE` until then). A guest is a real account (Rails type `EmailAccount`, not verified, email
+`guest-<uuid>@guest.invalid`, user name `guestXXXXXXXX`, no main-leaderboard row) with an `app_guest_accounts` row beside it.
+
+| Call | What it does |
+|---|---|
+| `POST /guest/start` `{deviceId}` | After the AHA exercise, only when the app has no stored guest session. Returns this device's live guest (new tokens: its older ones stop working) or a new one: `{ created, session, guest, content }`. Store the session with `isGuest: true`. `deviceId`: a random id the app makes once and keeps (16-100 of `A-Z a-z 0-9 - _`). 120 per hour per IP |
+| `POST /guest/aha-completed` | The app checked the AHA answer itself: 50 XP (event `guest_aha_completed`), once per guest; a repeat answers `alreadyCredited: true` |
+| `POST /guest/timer/start` | When the landing screen has loaded the curriculum: starts the 3 minutes. Set once by the server; repeats change nothing |
+| `GET /guest/me` | When the app opens or comes back: `state` (`not_started`, `active`, `ended`), `remainingSeconds`, `windowEndsAt`, `deleteAt`, `graceSecondsLeft`, `totalXp`, `shadows`, `openActivities` |
+| `POST /guest/discard` `{guestToken}` | "Start over": deletes the guest and its data now. Not needed after a login |
+
+Rules:
+
+- **Content**: Romania, grade 9, the course Algebra, the first unit in curriculum order (chapter number, unit number). When that is
+  missing: Mathematics of grade 9, any subject of grade 9, the nearest grade of Romania (10, 8, 11, 7...), then any country,
+  Mathematics first. `content.match` says which (`preferred`, `grade_math`, `grade_any`, `nearest_grade`, `any_country`).
+  `503 GUEST_NOT_AVAILABLE` only when no unit has a playable lesson at all.
+- **What a guest can use**: Lessons, Puzzle Mix, Training Arena and Weekly Challenge, with the normal calls and the guest's
+  tokens. Every other route answers `403 ACCOUNT_REQUIRED` (show Create account / Log in). Each guest answer has the header
+  `X-Guest-Remaining-Seconds`.
+- **The 3 minutes** run on the server clock (refresh, other tabs and the device clock never change them). They start with
+  `timer/start`, or with the first learning action if that call never came. Afterwards: reads and `pause` still work, everything
+  else answers `403 GUEST_WINDOW_ENDED` (an answer already on its way gets 5 seconds; a start never does). Activity time is the
+  normal one of each flow (nothing special for guests).
+- **Deadline** (`deleteAt`): 30 minutes after the guest was made while the 3 minutes have not started, then the end of the 3
+  minutes + 20 minutes. Register before it (for email: open the verification link before it; the link expires at the deadline).
+  Afterwards the guest and all its data are deleted (about 2 minutes later, by the API's cleanup).
+- **Register** (Create account): send `guestToken` (the guest session's refresh token) with `POST /signup/complete` or `POST
+  /signup/google/complete` (and with `POST /auth/google`). The guest account BECOMES the new account: XP (the AHA 50 included),
+  Shadows and activities stay. Email: the guest's tokens stop working at once (`guestProgressKept: true` in the answer); the
+  link signs in. Open activities continue with their start call (60 seconds of the time away count at most). Another pending
+  sign-up of the same email is replaced. A guest is never merged into an existing account.
+- **Log in to an existing account**: send `guestToken` with `POST /auth/login`: the guest is deleted after the login; nothing
+  is moved. Google: `POST /auth/google` with `guestToken` answers `409 ACCOUNT_ALREADY_EXISTS` when the Google account already
+  has a Tedix account (show "This account exists. Log in?"); send it again with `loginExisting: true` to sign in (the guest is
+  deleted).
+- **After a logout**, Explore makes a new guest (a registered guest never comes back as a guest). An invalid, expired or
+  foreign `guestToken` is ignored. A refresh that fails (`401`) means the guest is gone: clear it, back to Welcome.
+- **Admin**: guests are not listed among app users. The cleanup never deletes a verified account, and it does not touch a guest
+  with rows in a table it does not know: it marks it (`cleanup_blocked_at`, `cleanup_note`) and logs it. New tables that refer to
+  accounts must use a column ending in `account_id` or a foreign key, so the cleanup sees them.
+
 ## Limits
 
 Sign-in: 10 per 15 minutes for an email from one IP, 50 per IP. Sign-up: 20 per hour per IP (each screen).
 Verification / reset emails: 1 per minute and 5 per hour per address (each kind), 20 per hour per IP.
-Link checks: 30 per 15 minutes per IP. Google sign-in: 30 per 15 minutes per IP. Account editing: see "Edit account".
+Link checks: 30 per 15 minutes per IP. Google sign-in: 30 per 15 minutes per IP. Account editing: see "Edit account". Guest start and discard: 120 per hour per IP.
 Counters are in memory (one server).
 
 ## Changes for the app (frontend)
@@ -816,6 +861,7 @@ Counters are in memory (one server).
 - TIP Competitions (new, see "TIP Competitions"): list, detail, one entry as multipart (`file`, `description`), others' entries after sending one (`TIP_ENTRIES_HIDDEN`), results only once `final`, the gift claim. Handle `TIP_COMPETITION_NOT_OPEN` (`errors.reason`) and `ALREADY_SUBMITTED`. Rails `tip_competitions`, `tip_competitions/leaderboards`, `tip_competitions/{id}/leaderboard`, `tip_submissions` and `reward_allocations/{type}/{id}/claim` (for TIP rewards) are replaced (the leaderboard is now `results`, empty until finalized).
 - About Us, Terms & Conditions and Contact Us (new, see that section): `GET /pages/about-us` and `GET /pages/terms` with `?languageId=` (the student's language; show a note when `fallback` is true, and render `content` as rich text), `POST /contact` with `name` and `message` (the form's Email shows the account email read-only and is not sent: the answer goes there; handle `DUPLICATE_MESSAGE` and `RATE_LIMITED`). Rails `bx_block_about_us/about_uses` (all languages at once), `terms_and_conditions` and `bx_block_contact_us/contacts` are replaced.
 - Edit account (new, see "Edit account"): the form saves with `PATCH /me` (send the fields; `null` clears), the login email with `POST /me/email-change` and the new page `/ConfirmEmailChange?token=` (verify, then confirm; then sign in again), the password with `POST /me/password` (store the new tokens it returns), Delete account with `POST /me/delete` (password, or Google for Google accounts; handle `SUBSCRIPTION_ACTIVE` and `PRIZE_IN_DELIVERY`). Show `pendingEmailChange` from `GET /me` with a Cancel button. Rails `account_block/accounts` update, `change_email_address`, `change_password`, `destroy` and `bx_block_profile/profiles/update_user_profile` are replaced; the change-password screen must ask for the current password.
+- Guest Flow (new, see "Guest Flow"): Explore > the static AHA exercise (checked in the app, then `POST /guest/aha-completed`) > `POST /guest/start` with a stored `deviceId` > `POST /guest/timer/start` when the landing screen has loaded. Show the countdown from `X-Guest-Remaining-Seconds` / `GET /guest/me`; on `GUEST_WINDOW_ENDED` or `ACCOUNT_REQUIRED` show Create account / Log in. Send `guestToken` with sign-up, login and Google; handle `ACCOUNT_ALREADY_EXISTS` (then `loginExisting: true`). On logout or a failed guest refresh, forget the guest session.
 - Puzzle Mix, several lessons: pick lessons with `selectable` (at most `maxLessons`), start with `POST /puzzle-mix/sessions { lessonIds }`, show `session.lessons[]` on the result screen, and take the Shadow state from `session.shadow` (`canClaim`, `blockedReason`, `availableAt`): a lesson gives one once a day now, not once ever. `errors.reason` `lesson` is now `lesson_today`. The one-lesson start route still works.
 - Puzzle Mix: several lessons can each have a run in progress (`activeSessionId` per lesson); starting another lesson no longer ends the first.
 - `GET /lesson-sessions/current` is new (as Puzzle Mix and Training Arena): the latest Lesson or `null`.

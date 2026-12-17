@@ -2,7 +2,7 @@ import { Body, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
 import { ApiOperation, ApiQuery } from '@nestjs/swagger';
 import { Response } from 'express';
 import { z } from 'zod';
-import { AppApiController, AppAuth, APP_TAGS } from '../common/app-api.decorators';
+import { AppApiController, AppAuth, APP_TAGS, GuestAccess } from '../common/app-api.decorators';
 import { AppPrincipal, CurrentPrincipal } from '../common/app-auth.guard';
 import { ErrorCode } from '../common/app-error';
 import { EXERCISE_DOCS, EXERCISE_ERRORS, exerciseActionErrors } from '../common/exercise-session.docs';
@@ -45,6 +45,7 @@ const ACTION = exerciseActionErrors(NOT_READY, EXERCISE_ERRORS.notCurrent);
  */
 @AppApiController('', APP_TAGS.trainingArena)
 @AppAuth()
+@GuestAccess()
 export class TrainingArenaController {
   constructor(private readonly training: TrainingArenaService) {}
 
@@ -66,6 +67,7 @@ export class TrainingArenaController {
   // ---------------------------------------------------------------- the session
 
   @Post('training-arena/:unitId/sessions')
+  @GuestAccess({ start: true })
   @ApiTrainingIds('unitId')
   @ApiOperation({
     summary: EXERCISE_DOCS.start('Training Arena', 'unit').summary,
@@ -110,6 +112,7 @@ export class TrainingArenaController {
   }
 
   @Post('training-arena-sessions/:sessionId/pause')
+  @GuestAccess({ pause: true })
   @ApiTrainingIds('sessionId')
   @HttpCode(200)
   @ApiOperation({ summary: EXERCISE_DOCS.pause('Training Arena').summary, description: EXERCISE_DOCS.pause('Training Arena').description + 'Training Arena: the stretch is counted to the current exercise and `remainingSeconds` is kept; when it uses up the 5 minutes, the run ends as timeout instead.' })
