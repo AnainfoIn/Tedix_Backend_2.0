@@ -48,7 +48,7 @@ export const summarySchema = z.object({
   }),
   endsAt: z.string().nullable().meta({ description: 'When the session ends at the latest if the student keeps going now (UTC): now + remainingSeconds, never past windowEndsAt; paused, windowEndsAt. null once ended', example: '2026-12-14T10:07:11.000Z' }),
   windowEndsAt: z.string().meta({ description: 'End of the challenge\'s live window (UTC)', example: '2026-12-20T18:29:00.000Z' }),
-  countsForProgress: z.boolean().meta({ description: 'true once completed: 1 for the monthly progress', example: false }),
+  countsForProgress: z.boolean().meta({ description: 'true once completed with every exercise right (after a retry too): it counts toward the Weekly Shadow (two consecutive ones)', example: false }),
 });
 export const viewSchema = z.object({
   session: summarySchema,
@@ -101,16 +101,26 @@ export const listSchema = z.object({
     }),
   ),
 });
+const weekResult = z.enum(['CORRECT', 'INCORRECT', 'MISSED', 'PENDING']).meta({
+  description:
+    '`CORRECT`: completed with every exercise\'s final answer right (a right answer after a retry counts); `INCORRECT`: done otherwise ' +
+    '(Solution, Skip, time out, exit, window end or close); `MISSED`: its week ended (or it was closed) and it was not played; `PENDING`: live now, not done yet',
+  example: 'CORRECT',
+});
 export const progressResultSchema = z.object({
-  month: z.string().meta({ description: 'The current month, India time (YYYY-MM)', example: '2026-12' }),
+  rule: z.literal('TWO_CONSECUTIVE_CORRECT').meta({ description: 'Two consecutive Weekly Challenges completed correctly = 1 Shadow' }),
   timeZone: z.string().meta({ example: 'Asia/Kolkata' }),
-  completedChallenges: z.number().int().meta({ description: 'Weekly Challenges completed this month (each once, whatever the score or the number of exercises)', example: 3 }),
-  challengesPerShadow: z.number().int().meta({ description: 'Completed challenges per Shadow: 2', example: 2 }),
-  progressToNextShadow: z.number().int().meta({ description: 'Completed challenges toward the next Shadow this month: 0 or 1', example: 1 }),
-  shadowsEarned: z.number().int().meta({ description: 'Shadows earned this month: completedChallenges / 2', example: 1 }),
+  challengesPerShadow: z.number().int().meta({ description: 'Consecutive correct challenges per Shadow: 2', example: 2 }),
+  progressToNextShadow: z.number().int().meta({ description: 'Consecutive correct challenges so far toward the next Shadow: 0 or 1 (a missed or incorrect one resets it to 0)', example: 1 }),
+  recent: z
+    .array(z.object({ challengeId: z.number().int(), title: z.string(), weekStartDate: z.string(), weekEndDate: z.string(), result: weekResult }))
+    .meta({ description: 'The latest challenges of the rule (6 at most), oldest first: of the student\'s country and grade, in week order. A week with no challenge for the grade is no gap' }),
+  shadowsEarned: z.number().int().meta({ description: 'Shadows earned in all (old monthly rule included)', example: 2 }),
   shadowsClaimed: z.number().int().meta({ description: 'Of those, already claimed', example: 1 }),
-  unclaimedShadows: z.number().int().meta({ description: 'Shadows earned and not claimed yet, this month or before (kept when a month ends)', example: 0 }),
-  canClaim: z.boolean().meta({ description: 'unclaimedShadows > 0: POST /weekly-challenges/shadow', example: false }),
+  unclaimedShadows: z.number().int().meta({ description: 'Shadows earned and not claimed yet (never lost)', example: 1 }),
+  canClaim: z.boolean().meta({ description: 'unclaimedShadows > 0: POST /weekly-challenges/shadow', example: true }),
+  month: z.string().meta({ description: 'The current month, India time (YYYY-MM)', example: '2026-12', deprecated: true }),
+  completedChallenges: z.number().int().meta({ description: 'Weekly Challenges completed this month, whatever the result (no longer what earns a Shadow)', example: 3, deprecated: true }),
 });
 export const claimSchema = shadowSchema.extend({ progress: progressResultSchema.meta({ description: 'The progress after the claim' }) });
 

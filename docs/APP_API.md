@@ -9,7 +9,7 @@ every field, rule, answer and error code; this page is the overview.
 The whole application uses **one time zone, India (`Asia/Kolkata`, IST, UTC+05:30, no summer time)**, as Rails
 (`config.time_zone`): the API (`APP_TIME_ZONE`, `apps/api/src/common/time-zone.ts`), the admin (`apps/admin/src/time.ts`: it
 shows and takes India time whatever the admin's computer is set to) and every day, week and month the API counts: Weekly
-Challenge weeks (Monday 00:00 to Sunday 23:59:59) and monthly progress, Puzzle Mix days, Training Arena daily XP, campaign
+Challenge weeks (Monday 00:00 to Sunday 23:59:59) and the old monthly Shadow rule, Puzzle Mix days, Training Arena daily XP, campaign
 start days, sign-in streaks, admin date filters, analytics. Times in the API are instants: ISO strings in UTC
 (`2026-12-20T18:30:00.000Z` is Monday 21 Dec 00:00 IST); the app shows them in India time.
 
@@ -196,7 +196,7 @@ call that restarts the clock would bypass the 5 minutes).
 | Resume after the app was away | paused: nothing counted; no pause call: 60 s of the time away at most | same | same, never past the 5 minutes | same, while the live window is open | same, while the campaign is live | same as Periodic |
 | Joining XP | — | — | 20 (`training_competition_joined`, 2 a day) | — | `main_stage_competition_joined`, once per campaign | `special_arena_competition_joined`, once per campaign |
 | Answer XP | lesson keys | 10 / 5 | 10 / 5 | 10 / 5 | 10 / 5 | 10 / 5 |
-| Reward | lesson grade | Shadow (lesson) | Shadow (unit, 10 correct) | monthly progress, Shadow per 2 | league, leaderboard, campaign prizes (best of 3 attempts) | same as Periodic |
+| Reward | lesson grade | Shadow (lesson) | Shadow (unit, 10 correct) | Shadow per 2 consecutive correct challenges | league, leaderboard, campaign prizes (best of 3 attempts) | same as Periodic |
 | Subject tier updated when it ends | — | yes | yes | — | yes | yes |
 
 Shared by all: server-side grading, opaque option keys, retries with Hint / Solution / Skip after a wrong answer, a repeated
@@ -407,8 +407,8 @@ Rules:
 
 ## Weekly Challenge
 
-The exercises an admin picked for a challenge (Admin > Weekly Challenges: Grade > Lesson, the lesson's Challenge
-exercises selected, reviewed and ordered), asked **in that order, once per student**, with **5 minutes of active time**
+One AHA exercise an admin picked for a grade and week (Admin > Weekly Challenges: Grade > Unit > AHA exercise; challenges
+saved before that rule keep their several exercises, asked in order), asked **once per student**, with **5 minutes of active time**
 and only **inside the challenge's live window**. Same building blocks as Puzzle Mix and Training Arena (frozen
 exercises, grading on the server, opaque option keys, `requestId` retries, Template values drawn per session, the
 shared exercise actions in `common/competition-run.ts`). Needs DB changes 007, 010 and 013.
@@ -421,15 +421,16 @@ shared exercise actions in `common/competition-run.ts`). Needs DB changes 007, 0
 | `POST /weekly-challenge-sessions/{sessionId}/exercises/{exerciseId}/answer` `{requestId, answer}`, `.../hint`, `.../solution`, `.../skip` | As the other flows; `result: time_up` (the 5 minutes of active time ran out first) or `challenge_ended` (the live window ended, or the challenge was closed, first): the action is not taken, the session is ended |
 | `POST /weekly-challenge-sessions/{sessionId}/pause` | Counts the stretch to the exercise on screen, then stops the active time (the live window keeps running) |
 | `POST /weekly-challenge-sessions/{sessionId}/exit` | Final: answers and XP stay, it does not count, it cannot be attempted again |
-| `GET /weekly-challenges/progress` | This month (India time): `completedChallenges`, `progressToNextShadow`, `shadowsEarned`, `shadowsClaimed`, `unclaimedShadows` (any month), `canClaim` |
-| `POST /weekly-challenges/shadow` | Claims one Shadow earned and not claimed (the oldest month first): the next Shadow, or 50 XP when all are unlocked. Nothing to claim: `409 SHADOW_NOT_EARNED` |
+| `GET /weekly-challenges/progress` | The Weekly Shadow: `rule` (`TWO_CONSECUTIVE_CORRECT`), `progressToNextShadow` (0 or 1), `recent` (the latest challenges with `result`: `CORRECT`, `INCORRECT`, `MISSED`, `PENDING`), `shadowsEarned` (all), `shadowsClaimed`, `unclaimedShadows`, `canClaim`; deprecated: `month`, `completedChallenges` |
+| `POST /weekly-challenges/shadow` | Claims one Shadow earned and not claimed: the next Shadow, or 50 XP when all are unlocked. Nothing to claim: `409 SHADOW_NOT_EARNED` |
 
 Rules:
 
-- **Challenges**: one or several a week, published by an admin, each for one grade (its lesson's): a student sees the
-  live challenges of their country and grade only; a challenge of another country or grade answers `404 NOT_FOUND`. The live window starts at any time and lasts **7 days at
-  most**. Once published a challenge **cannot be edited** (no new name, week, lesson or exercises, no extension): it can
-  only be **closed**; closed is final. Closing ends the sessions in progress at once.
+- **Challenges**: **one per grade and week**, Monday 00:00 to Sunday 23:59:59 India time, published by an admin for a week
+  that has not started: it goes **live by itself** on Monday and ends by itself after Sunday. A student sees the live
+  challenges of their country and grade only; a challenge of another country or grade answers `404 NOT_FOUND`. The admin can
+  edit a scheduled one until it goes live; once live it can only be **closed** (force-close; closed is final and keeps the
+  grade's week). Closing ends the sessions in progress at once.
 - **One attempt**: opening a challenge creates the student's one session (two taps or two devices: still one); it can be
   resumed while its time is left, never started again.
 - **Two clocks**, both on the server (`common/challenge-clock.ts`): **5 minutes of active time**, counted as in every flow
@@ -440,8 +441,67 @@ Rules:
   once (`timeout`, `challenge_closed`). Every call checks them (list, start, get, pause, exit, actions); a read counts no time
   unless it ends the session. `session.remainingSeconds` is the active time left, never past the window; `endsAt` the end if
   the student keeps going now. An ended session keeps its answers, XP and time.
-- **End**: completed when every exercise is finished (correct, Solution or Skip), whatever the score (`completed`,
-  `countsForProgress: true`). `exit` leaves for good (`exited`, `exited`).
+- **End**: completed when every exercise is finished (correct, Solution or Skip), whatever the score (`completed`).
+  `countsForProgress: true` only when completed **correctly**: every exercise's final answer right (a right answer after a
+  retry counts; Solution or Skip do not). `exit` leaves for good (`exited`, `exited`).
+- **XP**: 10 for a correct first answer, 5 after a wrong answer (with or without Hint), 0 for Solution and Skip; no joining XP
+  (`competition_question_correct_*`, `competition_type: weekly_challenge`, `source_type: WeeklyChallengeSession`).
+  A repeated `requestId` answers the first response: never twice the XP.
+- **Weekly Shadow**: **two consecutive challenges completed correctly = 1 Shadow** to claim. The challenges are those of the
+  student's country and grade, in week order; a week with no challenge for the grade is no gap. A challenge **missed** (its
+  week ended, or it was closed, unplayed) or done **incorrectly** (Solution, Skip, time out, exit, window end, close)
+  **resets** the progress to 0; the one live now and not done yet keeps it. After a Shadow the count starts again. The rule
+  counts the challenges from the week of Monday 21 Dec 2026 (`WEEKLY_SHADOW_RULE_FROM`, India time; an optional
+  `WEEKLY_SHADOW_RULE_FROM` setting can move it, used by the tests). Challenges of earlier weeks keep the **old monthly rule**
+  (2 completed in a calendar month = 1 Shadow), so no Shadow earned under it is lost. Every Shadow earned and not claimed stays
+  claimable; claims are serialised per student. A claim marks one completed session `shadow_unlocked` (where Rails looks), and
+  a Shadow the old app already gave (a session marked `shadow_unlocked`) counts as claimed, so it is never given twice. Old
+  Rails sessions count when completed with their attempt row. The old app's own progress (Rails `progress_for`) is a
+  different rule: 2.0 is the one the new app uses.
+- **Data for Monthly Rewards**: Rails rows as Rails writes them: `arena_sessions` (`arena_type` 0, `unit_id`,
+  `status`, `completed_at`, `shadow_unlocked`, `total_questions`), one `arena_attempts` row per finished question
+  (`status`, `is_retry`, `retry_count`, `xp_earned`, `time_taken_in_seconds`, snapshot with `sub_category_id`) and
+  the XP events above. Training Champion and Best Shadow Finder read them unchanged.
+
+## Weekly Challenge
+
+One AHA exercise an admin picked for a grade and week (Admin > Weekly Challenges: Grade > Unit > AHA exercise; challenges
+saved before that rule keep their several exercises, asked in order), asked **once per student**, with **5 minutes of active time**
+and only **inside the challenge's live window**. Same building blocks as Puzzle Mix and Training Arena (frozen
+exercises, grading on the server, opaque option keys, `requestId` retries, Template values drawn per session, the
+shared exercise actions in `common/competition-run.ts`). Needs DB changes 007, 010 and 013.
+
+| Call | What it does |
+|---|---|
+| `GET /weekly-challenges` | The published challenges live now (start ≤ now < end) of the user's country and grade (the profile's grade; several can be live at once), ending soonest first: `exerciseCount`, `windowRemainingSeconds`, `availability`, the user's `attempt` (`sessionId`, `status`, `endedReason`, `completed`), `canStart`, `canResume` |
+| `POST /weekly-challenges/{challengeId}/sessions` | The first call creates the user's one session (201); later calls resume it (200) while it has active time left and the window is open; once it ended `409 ALREADY_ATTEMPTED` (`errors.sessionId`, `errors.endedReason`). Not live: `409 CHALLENGE_NOT_AVAILABLE` (`errors.reason`: `not_started`, `ended`, `closed`). No exercise can be asked: 200 with `availability: NO_EXERCISES`, `session: null` |
+| `GET /weekly-challenge-sessions/current`, `GET /weekly-challenge-sessions/{sessionId}` | As the other flows |
+| `POST /weekly-challenge-sessions/{sessionId}/exercises/{exerciseId}/answer` `{requestId, answer}`, `.../hint`, `.../solution`, `.../skip` | As the other flows; `result: time_up` (the 5 minutes of active time ran out first) or `challenge_ended` (the live window ended, or the challenge was closed, first): the action is not taken, the session is ended |
+| `POST /weekly-challenge-sessions/{sessionId}/pause` | Counts the stretch to the exercise on screen, then stops the active time (the live window keeps running) |
+| `POST /weekly-challenge-sessions/{sessionId}/exit` | Final: answers and XP stay, it does not count, it cannot be attempted again |
+| `GET /weekly-challenges/progress` | The Weekly Shadow: `rule` (`TWO_CONSECUTIVE_CORRECT`), `progressToNextShadow` (0 or 1), `recent` (the latest challenges with `result`: `CORRECT`, `INCORRECT`, `MISSED`, `PENDING`), `shadowsEarned` (all), `shadowsClaimed`, `unclaimedShadows`, `canClaim`; deprecated: `month`, `completedChallenges` |
+| `POST /weekly-challenges/shadow` | Claims one Shadow earned and not claimed: the next Shadow, or 50 XP when all are unlocked. Nothing to claim: `409 SHADOW_NOT_EARNED` |
+
+Rules:
+
+- **Challenges**: **one per grade and week**, Monday 00:00 to Sunday 23:59:59 India time, published by an admin for a week
+  that has not started: it goes **live by itself** on Monday and ends by itself after Sunday. A student sees the live
+  challenges of their country and grade only; a challenge of another country or grade answers `404 NOT_FOUND`. The admin can
+  edit a scheduled one until it goes live; once live it can only be **closed** (force-close; closed is final and keeps the
+  grade's week). Closing ends the sessions in progress at once.
+- **One attempt**: opening a challenge creates the student's one session (two taps or two devices: still one); it can be
+  resumed while its time is left, never started again.
+- **Two clocks**, both on the server (`common/challenge-clock.ts`): **5 minutes of active time**, counted as in every flow
+  (the stretch between calls goes to the exercise on screen; paused time never counts; a session opened again without a
+  pause call gets 60 s of the time away at most), and **the live window** (`week_end_date`, real time). The student can
+  resume the session while the window is open. It ends at whichever comes first: the 5 minutes (`status: timeout`,
+  `endedReason: time_limit`) or the end of the window (`timeout`, `window_ended`); an admin closing the challenge ends it at
+  once (`timeout`, `challenge_closed`). Every call checks them (list, start, get, pause, exit, actions); a read counts no time
+  unless it ends the session. `session.remainingSeconds` is the active time left, never past the window; `endsAt` the end if
+  the student keeps going now. An ended session keeps its answers, XP and time.
+- **End**: completed when every exercise is finished (correct, Solution or Skip), whatever the score (`completed`).
+  `countsForProgress: true` only when completed **correctly**: every exercise's final answer right (a right answer after a
+  retry counts; Solution or Skip do not). `exit` leaves for good (`exited`, `exited`).
 - **XP**: 10 for a correct first answer, 5 after a wrong answer (with or without Hint), 0 for Solution and Skip; no joining XP
   (`competition_question_correct_*`, `competition_type: weekly_challenge`, `source_type: WeeklyChallengeSession`).
   A repeated `requestId` answers the first response: never twice the XP.
@@ -868,7 +928,7 @@ Counters are in memory (one server).
 - Send `notificationsAllowed` (Allow / Block) and `appLanguageId` (the language selector).
 - `cityId` is optional; `countryId` and `gradeId` come from the lists (no fixed 138).
 - Time: send no seconds; Lesson: call `shown` when an exercise appears (theory and videos are not timed); call `pause` on background / leaving the screen, and the start call only when the student opens the flow again (never on foreground). Handle `409 SESSION_PAUSED` (call start, then retry the same `requestId`) and, in Training Arena, `result: time_up` and `session.remainingSeconds` for the countdown.
-- Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the monthly progress and its Shadow claim. Rails `weekly_challenges/*` routes are replaced.
+- Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the Weekly Shadow progress (two consecutive correct challenges) and its claim. Rails `weekly_challenges/*` routes are replaced.
 - Periodic Arena and Special Arena, 3 attempts (see "Periodic Arena and Special Arena"): the screen from `GET /{arena}/campaigns` `sections` ("Up next" = `liveNotAttempted` + `upcoming`, "My arenas" = `liveAttempted`, "My results" = `closed` and `GET /{arena}/results`); the next attempt is started with `{ "attemptNumber": attempts.next }`; the league from `league`, or `session.league` right after an attempt; `nextSeconds` to warn near the end; the gift claim. `canStart` is now true again after attempt 1. "New questions" is true for Templates only.
 - Periodic Arena and Special Arena (new, see "Periodic Arena and Special Arena"): the paywall from `/{arena}/access` (or `402 PAYMENT_REQUIRED`), the campaign list with the countdown to upcoming ones and their sponsors, start (`ALREADY_ATTEMPTED`, `CAMPAIGN_NOT_AVAILABLE`, `NO_QUESTIONS`), the 20 questions from the API (no more external `exeURL` question service, `campaign_type` MAINSTAGE / SPECIALARENA), `result: time_up` / `campaign_ended`, a countdown from `remainingSeconds` that does not stop on pause (the 300-second client timer goes), and the leaderboard. The paywall: Premium is Paid, or Learning (1000 XP); Special Arena also needs 5 Shadows (`SHADOWS_REQUIRED`); both arenas need a complete profile (`PROFILE_REQUIRED`); the leaderboard opens after the end (`LEADERBOARD_NOT_READY`). Sponsors from `GET /sponsors`. Rails `campaigns/*` arena routes are replaced.
 - TIP Competitions (new, see "TIP Competitions"): list, detail, one entry as multipart (`file`, `description`), others' entries after sending one (`TIP_ENTRIES_HIDDEN`), results only once `final`, the gift claim. Handle `TIP_COMPETITION_NOT_OPEN` (`errors.reason`) and `ALREADY_SUBMITTED`. Rails `tip_competitions`, `tip_competitions/leaderboards`, `tip_competitions/{id}/leaderboard`, `tip_submissions` and `reward_allocations/{type}/{id}/claim` (for TIP rewards) are replaced (the leaderboard is now `results`, empty until finalized).

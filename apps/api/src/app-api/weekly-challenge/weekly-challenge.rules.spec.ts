@@ -1,6 +1,6 @@
 import { planFixed, rngOf } from '../common/question-plan';
 import { ExerciseContent } from '../lesson/exercise-content';
-import { ENDED } from './weekly-challenge.rules';
+import { allCorrect, ENDED, shadowRuleFrom, streakOf, WeekEntry, weekResultOf } from './weekly-challenge.rules';
 
 // The clocks (5 minutes of active time, the live window): common/challenge-clock.spec.ts.
 describe('Weekly Challenge endings', () => {
@@ -27,5 +27,48 @@ describe('planFixed (the admin\'s exercises, in order)', () => {
     expect(plan.map((p) => p.content.exerciseId)).toEqual([3, 1, 2]);
     expect(plan[1].generated?.question).toMatch(/^\d \+ \d$/);
     expect(plan[0].generated).toBeNull();
+  });
+});
+
+describe('Weekly Shadow: two consecutive challenges completed correctly', () => {
+  const entry = (o: Partial<WeekEntry>): WeekEntry => ({ sessionStatus: null, flowVersion: 2, itemStates: [], counted: false, over: true, ...o });
+
+  it('a challenge is correct only when completed with every final answer right (a retry counts; Solution or Skip do not)', () => {
+    expect(weekResultOf(entry({ sessionStatus: 1, itemStates: ['correct'] }))).toBe('correct');
+    expect(weekResultOf(entry({ sessionStatus: 1, itemStates: ['correct', 'correct'] }))).toBe('correct');
+    expect(weekResultOf(entry({ sessionStatus: 1, itemStates: ['solution'] }))).toBe('incorrect');
+    expect(weekResultOf(entry({ sessionStatus: 1, itemStates: ['correct', 'skipped'] }))).toBe('incorrect');
+    for (const status of [2, 3]) expect(weekResultOf(entry({ sessionStatus: status, itemStates: ['correct'] }))).toBe('incorrect'); // time out, exit, closed
+    expect(weekResultOf(entry({}))).toBe('missed');
+    expect(weekResultOf(entry({ over: false }))).toBe('pending');
+    expect(weekResultOf(entry({ sessionStatus: 0, over: false }))).toBe('pending');
+    expect(weekResultOf(entry({ sessionStatus: 0, over: true }))).toBe('incorrect');
+    // An old Rails session: as the old progress counted it.
+    expect(weekResultOf(entry({ sessionStatus: 1, flowVersion: null, counted: true }))).toBe('correct');
+    expect(weekResultOf(entry({ sessionStatus: 1, flowVersion: null, counted: false }))).toBe('incorrect');
+    expect(allCorrect([])).toBe(false);
+  });
+
+  it('two in a row earn a Shadow and start again; a gap or an incorrect one resets; a pending one changes nothing', () => {
+    expect(streakOf([])).toEqual({ earned: 0, current: 0 });
+    expect(streakOf(['correct'])).toEqual({ earned: 0, current: 1 });
+    expect(streakOf(['correct', 'correct'])).toEqual({ earned: 1, current: 0 });
+    expect(streakOf(['correct', 'correct', 'correct'])).toEqual({ earned: 1, current: 1 });
+    expect(streakOf(['correct', 'correct', 'correct', 'correct'])).toEqual({ earned: 2, current: 0 });
+    expect(streakOf(['correct', 'missed', 'correct'])).toEqual({ earned: 0, current: 1 });
+    expect(streakOf(['correct', 'incorrect', 'correct', 'correct'])).toEqual({ earned: 1, current: 0 });
+    expect(streakOf(['correct', 'pending'])).toEqual({ earned: 0, current: 1 });
+  });
+
+  it('starts on Monday 21 Dec 2026 India time; a setting can move it', () => {
+    const before = process.env.WEEKLY_SHADOW_RULE_FROM;
+    delete process.env.WEEKLY_SHADOW_RULE_FROM;
+    expect(shadowRuleFrom()).toBe('2026-12-20T18:30:00.000Z');
+    process.env.WEEKLY_SHADOW_RULE_FROM = '2026-01-04T18:30:00Z';
+    expect(shadowRuleFrom()).toBe('2026-01-04T18:30:00.000Z');
+    process.env.WEEKLY_SHADOW_RULE_FROM = 'nonsense';
+    expect(shadowRuleFrom()).toBe('2026-12-20T18:30:00.000Z');
+    if (before === undefined) delete process.env.WEEKLY_SHADOW_RULE_FROM;
+    else process.env.WEEKLY_SHADOW_RULE_FROM = before;
   });
 });

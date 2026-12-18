@@ -36,10 +36,10 @@ const CLOCKS =
 
 /**
  * Weekly Challenge: the exercises an admin picked for a challenge, asked in order, once per student, with 5 minutes of
- * active time (paused time never counts) and within the challenge's live window (real time). A completed challenge counts
- * 1 for the monthly progress; every 2 in a month give a Shadow to claim. Its session, pause, exit and exercise routes have
+ * active time (paused time never counts) and within the challenge's live window (real time). Two consecutive challenges
+ * completed correctly give a Shadow to claim (a missed or incorrect one resets the progress). Its session, pause, exit and exercise routes have
  * the same names, payloads and answers as the Lesson flow, Puzzle Mix and Training Arena (common/exercise-session.*);
- * its own: the list, the two clocks (`remainingSeconds`, `time_up`, `challenge_ended`), the monthly progress and claim.
+ * its own: the list, the two clocks (`remainingSeconds`, `time_up`, `challenge_ended`), the Shadow progress and claim.
  *
  * Flow: GET /weekly-challenges → POST /weekly-challenges/{challengeId}/sessions → act on `session.nextExerciseId` at
  * /weekly-challenge-sessions/{sessionId}/exercises/{exerciseId}/answer → completes with the last exercise →
@@ -68,10 +68,11 @@ export class WeeklyChallengeController {
 
   @Get('weekly-challenges/progress')
   @ApiOperation({
-    summary: 'Monthly Weekly Challenge progress',
+    summary: 'Weekly Shadow progress',
     description:
-      'This month (India time): completed challenges (all exercises finished, whatever the score; each challenge once; timed-out, left or closed ones do not count), ' +
-      'the progress to the next Shadow (2 completed = 1 Shadow, 4 = 2...), and the Shadows earned and not claimed yet, of this month or earlier ones (kept when a month ends).',
+      'Two consecutive Weekly Challenges completed correctly (every exercise\'s final answer right; a right answer after a retry counts; Solution, Skip, time out, exit, window end or close do not) = 1 Shadow. ' +
+      'The challenges are those of the student\'s country and grade, in week order (a week with no challenge for the grade is no gap); a missed or incorrect one resets the progress, the one live now and not done yet keeps it; after a Shadow the count starts again. ' +
+      '`recent` lists the latest results. Shadows earned before (old monthly rule) and every Shadow earned and not claimed are kept.',
   })
   @ApiData(200, 'The progress', progressResultSchema, EX.progress)
   @ApiErrors([NOT_READY])
@@ -84,11 +85,11 @@ export class WeeklyChallengeController {
   @ApiOperation({
     summary: 'Claim a Weekly Challenge Shadow',
     description:
-      'Claims one Shadow earned by 2 completed challenges in a month and not claimed yet (the oldest first): the next Shadow, or 50 XP when every Shadow is already unlocked (as Rails). ' +
+      'Claims one Shadow earned (two consecutive challenges completed correctly) and not claimed yet: the next Shadow, or 50 XP when every Shadow is already unlocked (as Rails). ' +
       'Safe to repeat: two taps or two devices never claim the same Shadow twice; when nothing is left to claim, SHADOW_NOT_EARNED. Answers the progress after the claim.',
   })
   @ApiData(200, 'Claimed', claimSchema, EX.claim)
-  @ApiErrors([[409, 'SHADOW_NOT_EARNED', 'No Shadow earned and not claimed (2 completed challenges in a month make one)'], NOT_READY])
+  @ApiErrors([[409, 'SHADOW_NOT_EARNED', 'No Shadow earned and not claimed (two consecutive challenges completed correctly make one)'], NOT_READY])
   async shadow(@CurrentPrincipal() me: AppPrincipal) {
     return { data: await this.weekly.claimShadow(me.accountId) };
   }

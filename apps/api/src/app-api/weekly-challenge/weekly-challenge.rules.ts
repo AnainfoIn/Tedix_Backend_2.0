@@ -14,17 +14,34 @@ import { APP_TIME_ZONE, wallClock, zonedInstant } from '../../common/time-zone';
  *   long as its live window is open; the window is real time and ends the session whatever time is left. The session ends
  *   at whichever comes first (time_limit / window_ended); an admin closing the challenge ends it at once (challenge_closed).
  *   An ended session keeps its answers, XP and time, and can't be resumed.
- * - the session completes when all its exercises are finished (correct, Solution or Skip, whatever the score). Only a
- *   completed session counts for the monthly progress: 1 completed challenge = 1, every 2 in a calendar month (India
- *   time) = 1 Shadow to claim; Shadows earned and not claimed are kept after the month ends.
+ * - the session completes when all its exercises are finished (correct, Solution or Skip, whatever the score).
+ * - the Weekly Shadow: TWO CONSECUTIVE weekly challenges completed correctly = 1 Shadow to claim. Correctly: completed with
+ *   every exercise's final answer right (a right answer after a retry counts; Solution, Skip, time out, exit, window end or
+ *   close do not). The challenges are those of the student's country and grade, in week order (a week with no challenge for
+ *   the grade is no gap). A challenge missed (its week over, not played) or not done correctly resets the progress; the one
+ *   live now and not played yet keeps it. After a Shadow is earned the count starts again. The rule applies from the week of
+ *   WEEKLY_SHADOW_RULE_FROM; Shadows earned before under the old monthly rule (2 completed in a calendar month, India time)
+ *   stay claimable, and every Shadow earned and not claimed is kept.
  * - XP as the other competitions: 10 per first-try correct answer, 5 after a wrong answer; no joining XP.
  * Rails tables (weekly_challenge_sessions, weekly_challenge_attempts) are written in the Rails format, so monthly winners
  * (finest_weekly_challenger), the profile report and Shadows read them as before.
  */
 /** Active seconds per session (paused time never counts). */
 export const WEEKLY_TIME_LIMIT_SECONDS = 300;
-/** Completed challenges per Shadow, in one calendar month. */
+/** Consecutive challenges completed correctly per Shadow (before WEEKLY_SHADOW_RULE_FROM: completed ones in one calendar month). */
 export const WEEKLY_CHALLENGES_PER_SHADOW = 2;
+/**
+ * The consecutive-correct rule counts the challenges of the weeks from this one (Monday 21 Dec 2026, 00:00 India time); the
+ * challenges of earlier weeks keep the old monthly rule, so no Shadow earned under it is lost.
+ */
+export const WEEKLY_SHADOW_RULE_FROM = '2026-12-20T18:30:00.000Z';
+/** The start of the consecutive rule: WEEKLY_SHADOW_RULE_FROM, or the optional WEEKLY_SHADOW_RULE_FROM setting (an ISO time; tests). */
+export const shadowRuleFrom = (): string => {
+  const v = process.env.WEEKLY_SHADOW_RULE_FROM;
+  return v && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : WEEKLY_SHADOW_RULE_FROM;
+};
+/** How many of the latest challenges the progress lists. */
+export const WEEKLY_RECENT_RESULTS = 6;
 /** The month of the progress: India time, the application's one time zone (common/time-zone.ts), as Rails. */
 export const WEEKLY_TIME_ZONE = APP_TIME_ZONE;
 
@@ -74,3 +91,53 @@ function weekFrom(at: Date, weeksAhead: number, timeZone: string) {
 export const upcomingWeek = (now = new Date(), timeZone = WEEKLY_ADMIN_TIME_ZONE) => weekFrom(now, 1, timeZone);
 /** The week an instant falls in (to find the grade's challenge of the same week). */
 export const weekOf = (at: Date, timeZone = WEEKLY_ADMIN_TIME_ZONE) => weekFrom(at, 0, timeZone);
+
+// ---------------------------------------------------------------- Weekly Shadow (two consecutive correct)
+
+/** A challenge, for the student: done correctly, done but not correctly, missed (over, not played), or pending (live, not done). */
+export type WeekResult = 'correct' | 'incorrect' | 'missed' | 'pending';
+
+export interface WeekEntry {
+  /** The student's session of it, if any: its status (WEEKLY_STATUS) and flow_version. */
+  sessionStatus: number | null;
+  flowVersion: number | null;
+  /** 2.0 sessions: the final state of each exercise (pending, retrying, correct, solution, skipped). */
+  itemStates: string[];
+  /** Old Rails sessions: completed with its answer (as the old monthly progress counted them). */
+  counted: boolean;
+  /** The challenge is over: its week ended or it was closed. */
+  over: boolean;
+}
+
+/** Completed with every exercise's final answer right (after a retry too); never with Solution or Skip. */
+export const allCorrect = (states: string[]) => states.length > 0 && states.every((s) => s === 'correct');
+
+export function weekResultOf(e: WeekEntry): WeekResult {
+  if (e.sessionStatus === null) return e.over ? 'missed' : 'pending';
+  if (e.flowVersion !== WEEKLY_FLOW_VERSION) return e.counted ? 'correct' : 'incorrect';
+  if (e.sessionStatus === WEEKLY_STATUS.completed) return allCorrect(e.itemStates) ? 'correct' : 'incorrect';
+  if (e.sessionStatus === WEEKLY_STATUS.started) return e.over ? 'incorrect' : 'pending';
+  return 'incorrect';
+}
+
+/**
+ * The Shadows two consecutive correct challenges earn, oldest first: each correct one adds 1, the 2nd gives a Shadow and
+ * starts again; a missed or incorrect one resets; a pending one (live, not done yet) changes nothing.
+ */
+export function streakOf(results: WeekResult[]): { earned: number; current: number } {
+  let current = 0;
+  let earned = 0;
+  for (const r of results) {
+    if (r === 'pending') continue;
+    if (r !== 'correct') {
+      current = 0;
+      continue;
+    }
+    current += 1;
+    if (current === WEEKLY_CHALLENGES_PER_SHADOW) {
+      earned += 1;
+      current = 0;
+    }
+  }
+  return { earned, current };
+}

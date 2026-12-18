@@ -39,6 +39,9 @@ function statements(sql: string): string[] {
 }
 
 describeDb('Weekly Challenge (e2e)', () => {
+  // The old monthly Shadow rule for every challenge of these tests, except where a test sets the consecutive rule's start.
+  const RULE_FROM_FAR_FUTURE = '2999-01-04T18:30:00Z';
+  process.env.WEEKLY_SHADOW_RULE_FROM = RULE_FROM_FAR_FUTURE;
   let app: INestApplication;
   let prisma: PrismaClient;
   let adminToken = '';
@@ -104,7 +107,7 @@ describeDb('Weekly Challenge (e2e)', () => {
     const now = "(now() AT TIME ZONE 'UTC')";
     await x(`INSERT INTO account_block_countries (id, name, alpha2, alpha3, country_code, created_at, updated_at) VALUES (1, 'Romania', 'RO', 'ROU', '40', ${now}, ${now}), (2, 'Hungary', 'HU', 'HUN', '36', ${now}, ${now})`);
     await x(`INSERT INTO bx_block_language_options_languages (id, name, language_code, emoji_flag, created_at, updated_at) VALUES (1, 'English', 'GBR', 'x', ${now}, ${now})`);
-    await x(`INSERT INTO categories (id, name, country_id, created_at, updated_at) VALUES (1, 'Grade 6', 1, ${now}, ${now}), (2, 'Grade 7', 1, ${now}, ${now})`);
+    await x(`INSERT INTO categories (id, name, country_id, created_at, updated_at) VALUES (1, 'Grade 6', 1, ${now}, ${now}), (2, 'Grade 7', 1, ${now}, ${now}), (3, 'Grade 8', 1, ${now}, ${now})`);
     await x(`INSERT INTO sub_categories (id, name, country_id, created_at, updated_at) VALUES (1, 'Math', 1, ${now}, ${now})`);
     await x(`INSERT INTO bx_block_profile_courses (id, course_name, category_id, sub_category_id, country_id, created_at, updated_at) VALUES (1, 'Math 6', 1, 1, 1, ${now}, ${now})`);
     await x(`INSERT INTO bx_block_profile_mains (id, name, course_id, category_id, sub_category_id, country_id, created_at, updated_at) VALUES (1, 'Number', 1, 1, 1, 1, ${now}, ${now})`);
@@ -140,7 +143,7 @@ describeDb('Weekly Challenge (e2e)', () => {
     // Admin and students (country 1, grade 6; "g7" in grade 7; "hu" in country 2).
     await x(`INSERT INTO roles (id, name, created_at, updated_at) VALUES (1, 'Admin', ${now}, ${now}), (2, 'Student', ${now}, ${now})`);
     await x(`INSERT INTO admin_users (email, encrypted_password, role_id, created_at, updated_at) VALUES ('admin@tedix.test', '${HASH}', 1, ${now}, ${now})`);
-    for (const [who, country, grade] of [['ana', 1, 1], ['ben', 1, 1], ['cid', 1, 1], ['dan', 1, 1], ['g7', 1, 2], ['hu', 2, 1]] as const) {
+    for (const [who, country, grade] of [['ana', 1, 1], ['ben', 1, 1], ['cid', 1, 1], ['dan', 1, 1], ['g7', 1, 2], ['hu', 2, 1], ['eve', 1, 3]] as const) {
       const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, created_at, updated_at)
         VALUES ('${who}@tedix.test', '${HASH}', true, 'EmailAccount', 2, 1, 0, 0, ${now}, ${now}) RETURNING id`);
       accountIds[who] = Number(a.id);
@@ -300,7 +303,8 @@ describeDb('Weekly Challenge (e2e)', () => {
     expect((await answer('ana', s.sessionId, ex.e2)).body.data.xpAwarded).toBe(5);
     await answer('ana', s.sessionId, ex.e3, false);
     const last = (await act('ana', s.sessionId, ex.e3, 'skip')).body.data;
-    expect(last.session).toMatchObject({ status: 'completed', endedReason: 'completed', countsForProgress: true, xpEarned: 15, remainingSeconds: 0 });
+    // Completed, but with a Skip: not "completed correctly", so it does not count toward the Weekly Shadow (consecutive rule).
+    expect(last.session).toMatchObject({ status: 'completed', endedReason: 'completed', countsForProgress: false, xpEarned: 15, remainingSeconds: 0 });
 
     // Rails rows: the session completed, one attempt per exercise with its XP, the XP events once.
     const [row] = await q(`SELECT status, completed_at IS NOT NULL AS done FROM weekly_challenge_sessions WHERE id = ${s.sessionId}`);
@@ -391,9 +395,9 @@ describeDb('Weekly Challenge (e2e)', () => {
 
   // ------------------------------------------------------------------ monthly progress and Shadow
 
-  it('monthly progress: completed challenges only, each once; 2 = a Shadow; claims are safe; unclaimed ones carry over', async () => {
+  it('old monthly rule (weeks before the consecutive rule): completed challenges only, each once; 2 = a Shadow; claims are safe; unclaimed ones carry over', async () => {
     // ana completed Week A; incomplete sessions (ben, cid, dan) count nothing.
-    expect((await appApi('ana').get('/weekly-challenges/progress')).body.data).toMatchObject({ completedChallenges: 1, progressToNextShadow: 1, shadowsEarned: 0, canClaim: false });
+    expect((await appApi('ana').get('/weekly-challenges/progress')).body.data).toMatchObject({ completedChallenges: 1, progressToNextShadow: 0, shadowsEarned: 0, canClaim: false });
     expect((await appApi('ben').get('/weekly-challenges/progress')).body.data.completedChallenges).toBe(0);
     expect((await appApi('ana').post('/weekly-challenges/shadow')).body.code).toBe('SHADOW_NOT_EARNED');
 
@@ -417,10 +421,59 @@ describeDb('Weekly Challenge (e2e)', () => {
     await complete('ben', old2);
     await x(`UPDATE weekly_challenge_sessions SET completed_at = completed_at - interval '40 days' WHERE account_id = ${accountIds.ben} AND status = 1`);
     const carried = (await appApi('ben').get('/weekly-challenges/progress')).body.data;
-    expect(carried).toMatchObject({ completedChallenges: 0, shadowsEarned: 0, unclaimedShadows: 1, canClaim: true });
+    expect(carried).toMatchObject({ completedChallenges: 0, shadowsEarned: 1, unclaimedShadows: 1, canClaim: true });
     // Every Shadow already unlocked by ben? No: ben gets Bolt too (each student has their own); then 50 XP for a later one.
     expect((await appApi('ben').post('/weekly-challenges/shadow')).body.data).toMatchObject({ reward: 'shadow', progress: { unclaimedShadows: 0 } });
     expect((await appApi('ben').post('/weekly-challenges/shadow')).body.code).toBe('SHADOW_NOT_EARNED');
+  });
+
+  it('Weekly Shadow: two consecutive challenges completed correctly (a retry counts); a missed or incorrect one resets; claimed once', async () => {
+    process.env.WEEKLY_SHADOW_RULE_FROM = '2000-01-03T18:30:00Z';
+    const now = "(now() AT TIME ZONE 'UTC')";
+    const grade8 = async (title: string) =>
+      Number((await q<{ id: bigint }>(`INSERT INTO weekly_challenges (title, country_id, category_id, sub_category_id, course_id, main_id, unit_id, lesson_id, week_start_date, week_end_date, status, exercise_ids, created_at, updated_at)
+        VALUES ('${title}', 1, 3, 1, 1, 1, 1, 1, ${now} - interval '1 minute', ${now} + interval '6 days', 1, ARRAY[${ex.e1}]::bigint[], ${now}, ${now}) RETURNING id`))[0].id);
+    /** Its week is over: moved back `days` days. */
+    const back = (id: number, days: number) => x(`UPDATE weekly_challenges SET week_start_date = week_start_date - interval '${days} days', week_end_date = week_end_date - interval '${days} days' WHERE id = ${id}`);
+    const progress = async () => (await appApi('eve').get('/weekly-challenges/progress')).body.data;
+    const results = async () => (await progress()).recent.map((r: any) => r.result);
+
+    // 1. Right at once: 1 of 2.
+    const c1 = await grade8('W1');
+    await complete('eve', c1);
+    expect(await progress()).toMatchObject({ rule: 'TWO_CONSECUTIVE_CORRECT', progressToNextShadow: 1, shadowsEarned: 0, canClaim: false });
+    await back(c1, 28);
+    // 2. Right after a retry: it counts, 2 in a row = a Shadow.
+    const c2 = await grade8('W2');
+    const s2 = (await appApi('eve').post(`/weekly-challenges/${c2}/sessions`)).body.data.session;
+    await answer('eve', s2.sessionId, ex.e1, false);
+    const done2 = (await answer('eve', s2.sessionId, ex.e1)).body.data.session;
+    expect(done2).toMatchObject({ status: 'completed', countsForProgress: true });
+    expect(await progress()).toMatchObject({ progressToNextShadow: 0, shadowsEarned: 1, unclaimedShadows: 1, canClaim: true });
+    await back(c2, 21);
+    // 3. Live and not played yet: pending, nothing changes; its week ends unplayed: missed.
+    const c3 = await grade8('W3');
+    expect(await results()).toEqual(['CORRECT', 'CORRECT', 'PENDING']);
+    await back(c3, 14);
+    // 4. Right, then 5. the Solution: incorrect, the progress resets (the missed week reset it too).
+    const c4 = await grade8('W4');
+    await complete('eve', c4);
+    expect(await progress()).toMatchObject({ progressToNextShadow: 1 });
+    await back(c4, 7);
+    const c5 = await grade8('W5');
+    const s5 = (await appApi('eve').post(`/weekly-challenges/${c5}/sessions`)).body.data.session;
+    await answer('eve', s5.sessionId, ex.e1, false);
+    const done5 = (await act('eve', s5.sessionId, ex.e1, 'solution')).body.data.session;
+    expect(done5).toMatchObject({ status: 'completed', countsForProgress: false });
+    const p5 = await progress();
+    expect(p5.recent.map((r: any) => [r.challengeId, r.result])).toEqual([[c1, 'CORRECT'], [c2, 'CORRECT'], [c3, 'MISSED'], [c4, 'CORRECT'], [c5, 'INCORRECT']]);
+    expect(p5).toMatchObject({ progressToNextShadow: 0, shadowsEarned: 1, unclaimedShadows: 1 });
+    // The claim: once, the next Shadow; then nothing left.
+    expect((await appApi('eve').post('/weekly-challenges/shadow')).body.data).toMatchObject({ reward: 'shadow', progress: { shadowsClaimed: 1, unclaimedShadows: 0, canClaim: false } });
+    expect((await appApi('eve').post('/weekly-challenges/shadow')).body.code).toBe('SHADOW_NOT_EARNED');
+    // Another grade's challenges never count (grade 7's are not in eve's list).
+    expect(p5.recent.every((r: any) => [c1, c2, c3, c4, c5].includes(r.challengeId))).toBe(true);
+    process.env.WEEKLY_SHADOW_RULE_FROM = RULE_FROM_FAR_FUTURE;
   });
 
   it('pausing and resuming never lose time: each pause keeps the active time left, and the start time never moves', async () => {

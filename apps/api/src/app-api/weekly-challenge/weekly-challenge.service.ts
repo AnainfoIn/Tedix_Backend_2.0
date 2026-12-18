@@ -37,10 +37,15 @@ import {
   EndedReason,
   WEEKLY_CHALLENGES_PER_SHADOW,
   WEEKLY_FLOW_VERSION,
+  WEEKLY_RECENT_RESULTS,
   WEEKLY_STATUS,
   WEEKLY_STATUS_NAME,
   WEEKLY_TIME_LIMIT_SECONDS,
   WEEKLY_TIME_ZONE,
+  allCorrect,
+  shadowRuleFrom,
+  streakOf,
+  weekResultOf,
 } from './weekly-challenge.rules';
 import { endSession } from './weekly-challenge.sessions';
 
@@ -469,51 +474,59 @@ export class WeeklyChallengeService {
     });
   }
 
-  // ------------------------------------------------------------------ monthly progress and Shadow
+  // ------------------------------------------------------------------ Weekly Shadow progress
 
   /**
-   * The student's progress this month (India time): completed challenges (each challenge once), every
-   * WEEKLY_CHALLENGES_PER_SHADOW of them earning a Shadow; and the Shadows earned and not claimed yet, this month or
-   * any month before (they are never lost when a month ends).
+   * The student's Weekly Shadow progress: two consecutive challenges completed correctly earn a Shadow (rules:
+   * streakOf / weekResultOf). The Shadows earned under the old monthly rule (challenges of the weeks before
+   * WEEKLY_SHADOW_RULE_FROM) are added, and every Shadow earned and not claimed yet is kept.
    */
   async progress(accountId: bigint, db: Db = this.prisma) {
     await this.ready();
-    const months = await this.months(db, accountId);
-    const [{ month }] = await db.$queryRaw<{ month: string }[]>`SELECT ${monthOf(NOW)} AS month`;
-    const m = months.find((x) => x.month === month) ?? { month, completed: 0, claimed: 0 };
-    const earned = Math.floor(m.completed / WEEKLY_CHALLENGES_PER_SHADOW);
-    const unclaimed = months.reduce((n, x) => n + Math.max(0, Math.floor(x.completed / WEEKLY_CHALLENGES_PER_SHADOW) - x.claimed), 0);
+    const weeks = await this.weeks(db, accountId);
+    const results = weeks.map((w) => ({ ...w, result: weekResultOf(w.entry) }));
+    const streak = streakOf(results.map((r) => r.result));
+    const legacy = (await this.months(db, accountId)).reduce((n, m) => n + Math.floor(m.completed / WEEKLY_CHALLENGES_PER_SHADOW), 0);
+    const [{ claimed, month, completed }] = await db.$queryRaw<{ claimed: number; month: string; completed: number }[]>`
+      SELECT (SELECT COUNT(*)::int FROM weekly_challenge_sessions WHERE account_id = ${accountId} AND shadow_unlocked = true AND completed_at IS NOT NULL) AS claimed,
+        ${monthOf(NOW)} AS month,
+        (SELECT COUNT(DISTINCT weekly_challenge_id)::int FROM weekly_challenge_sessions
+          WHERE account_id = ${accountId} AND ${COUNTED} AND ${monthOf(Prisma.sql`completed_at`)} = ${monthOf(NOW)}) AS completed`;
+    const earned = legacy + streak.earned;
+    const unclaimed = Math.max(0, earned - Number(claimed));
     return {
-      month,
+      rule: 'TWO_CONSECUTIVE_CORRECT' as const,
       timeZone: WEEKLY_TIME_ZONE,
-      completedChallenges: m.completed,
       challengesPerShadow: WEEKLY_CHALLENGES_PER_SHADOW,
-      progressToNextShadow: m.completed % WEEKLY_CHALLENGES_PER_SHADOW,
+      progressToNextShadow: streak.current,
+      recent: results.slice(-WEEKLY_RECENT_RESULTS).map((r) => ({
+        challengeId: r.id, title: r.title, weekStartDate: r.weekStart, weekEndDate: r.weekEnd, result: r.result.toUpperCase(),
+      })),
       shadowsEarned: earned,
-      shadowsClaimed: Math.min(m.claimed, earned),
+      shadowsClaimed: Math.min(Number(claimed), earned),
       unclaimedShadows: unclaimed,
       canClaim: unclaimed > 0,
+      month,
+      completedChallenges: Number(completed),
     };
   }
 
   /**
-   * Claims one Shadow earned and not claimed yet (the oldest month first): the next Shadow, or 50 XP when every Shadow is
-   * already unlocked (as Rails ShadowsController#unlock). The claim marks one completed session of that month
-   * shadow_unlocked (where Rails looks). Serialised per student: two taps or two devices never claim twice.
+   * Claims one Shadow earned and not claimed yet: the next Shadow, or 50 XP when every Shadow is already unlocked (as Rails
+   * ShadowsController#unlock). The claim marks one completed session shadow_unlocked (where Rails looks; one per Shadow
+   * given, so the old app's claims are never given again). Serialised per student: two taps or two devices never claim twice.
    */
   async claimShadow(accountId: bigint) {
     await this.ready();
     const out = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`weekly-challenge-shadow:${accountId}`}))`;
-      const months = await this.months(tx, accountId);
-      const open = months.find((x) => Math.floor(x.completed / WEEKLY_CHALLENGES_PER_SHADOW) > x.claimed);
-      if (!open) {
-        throw new AppError(409, 'SHADOW_NOT_EARNED', `A Shadow needs ${WEEKLY_CHALLENGES_PER_SHADOW} completed Weekly Challenges in a month; every Shadow earned is already claimed.`);
+      const p = await this.progress(accountId, tx);
+      if (!p.canClaim) {
+        throw new AppError(409, 'SHADOW_NOT_EARNED', `A Shadow needs ${WEEKLY_CHALLENGES_PER_SHADOW} consecutive Weekly Challenges completed correctly; every Shadow earned is already claimed.`);
       }
-      // A counted session of that month not marked yet: the claim marks it shadow_unlocked (where Rails looks).
       const [session] = await tx.$queryRaw<{ id: bigint }[]>`
         SELECT id FROM weekly_challenge_sessions
-        WHERE account_id = ${accountId} AND ${COUNTED} AND COALESCE(shadow_unlocked, false) = false AND ${monthOf(Prisma.sql`completed_at`)} = ${open.month}
+        WHERE account_id = ${accountId} AND ${COUNTED} AND COALESCE(shadow_unlocked, false) = false
         ORDER BY completed_at DESC, id DESC LIMIT 1`;
       if (!session) throw new AppError(409, 'SHADOW_NOT_EARNED', 'Every Shadow earned is already claimed.');
       const unlock = await this.shadows.unlockNext(tx, accountId);
@@ -524,20 +537,57 @@ export class WeeklyChallengeService {
   }
 
   /**
-   * Per month: completed challenges (COUNTED; each challenge once, at its first counted session, even when Rails left two
-   * sessions of it) and Shadows claimed (each session marked shadow_unlocked, by a 2.0 claim or the old app's
-   * ShadowsController#unlock, is one Shadow given, so the old app's claims are never given again).
+   * The challenges of the consecutive rule, oldest week first: published or closed, of the weeks from WEEKLY_SHADOW_RULE_FROM
+   * that have started, of the student's country and grade (or played by the student), each with the student's session.
+   * A closed one nobody played (closed before it went live) is left out.
+   */
+  private async weeks(db: Db, accountId: bigint) {
+    const { country, grade } = await this.accountOf(db, accountId);
+    const rows = await db.$queryRaw<Row[]>`
+      SELECT w.id, w.title, w.week_start_date, w.week_end_date,
+        (w.status = ${CHALLENGE_STATUS.closed} OR w.week_end_date <= ${NOW}) AS over,
+        s.id AS session_id, s.status AS session_status, s.flow_version,
+        COALESCE((SELECT array_agg(i.state::text ORDER BY i.position) FROM weekly_challenge_session_items i WHERE i.weekly_challenge_session_id = s.id), '{}') AS states,
+        (s.id IS NOT NULL AND s.status = ${WEEKLY_STATUS.completed} AND s.completed_at IS NOT NULL
+          AND (s.flow_version = ${WEEKLY_FLOW_VERSION} OR EXISTS (SELECT 1 FROM weekly_challenge_attempts a WHERE a.weekly_challenge_session_id = s.id))) AS counted
+      FROM weekly_challenges w
+      LEFT JOIN LATERAL (SELECT x.id, x.status, x.flow_version, x.completed_at FROM weekly_challenge_sessions x
+                         WHERE x.weekly_challenge_id = w.id AND x.account_id = ${accountId} ORDER BY x.id LIMIT 1) s ON true
+      WHERE w.status IN (${CHALLENGE_STATUS.published}, ${CHALLENGE_STATUS.closed})
+        AND w.week_start_date >= ${shadowRuleFrom()}::timestamp AND w.week_start_date <= ${NOW}
+        AND (s.id IS NOT NULL OR ((${country}::bigint IS NULL OR w.country_id = ${country}) AND (${grade}::bigint IS NULL OR w.category_id = ${grade})))
+        AND (w.status = ${CHALLENGE_STATUS.published} OR s.id IS NOT NULL OR EXISTS (SELECT 1 FROM weekly_challenge_sessions y WHERE y.weekly_challenge_id = w.id))
+      ORDER BY w.week_start_date, w.id`;
+    return rows.map((r) => ({
+      id: Number(r.id),
+      title: r.title as string,
+      weekStart: (r.week_start_date as Date).toISOString(),
+      weekEnd: (r.week_end_date as Date).toISOString(),
+      entry: {
+        sessionStatus: r.session_id == null ? null : Number(r.session_status),
+        flowVersion: r.flow_version == null ? null : Number(r.flow_version),
+        itemStates: (r.states as string[]) ?? [],
+        counted: !!r.counted,
+        over: !!r.over,
+      },
+    }));
+  }
+
+  /**
+   * The old monthly rule, for the challenges of the weeks before WEEKLY_SHADOW_RULE_FROM: per month (India time), the
+   * challenges completed (COUNTED; each challenge once, at its first counted session). Every 2 in a month earned a Shadow.
    */
   private async months(db: Db, accountId: bigint) {
-    const rows = await db.$queryRaw<{ month: string; completed: number; claimed: number }[]>`
-      SELECT month, sum(completed)::int AS completed, sum(claimed)::int AS claimed FROM (
-        SELECT ${monthOf(Prisma.sql`min(completed_at)`)} AS month, 1 AS completed, 0 AS claimed
-          FROM weekly_challenge_sessions WHERE account_id = ${accountId} AND ${COUNTED} GROUP BY weekly_challenge_id
-        UNION ALL
-        SELECT ${monthOf(Prisma.sql`completed_at`)}, 0, 1
-          FROM weekly_challenge_sessions WHERE account_id = ${accountId} AND shadow_unlocked = true AND completed_at IS NOT NULL
-      ) t GROUP BY month ORDER BY month`;
-    return rows.map((r) => ({ month: r.month, completed: Number(r.completed), claimed: Number(r.claimed) }));
+    const rows = await db.$queryRaw<{ month: string; completed: number }[]>`
+      SELECT ${monthOf(Prisma.sql`min(s.completed_at)`)} AS month, 1 AS completed
+        FROM weekly_challenge_sessions s JOIN weekly_challenges w ON w.id = s.weekly_challenge_id
+       WHERE s.account_id = ${accountId} AND w.week_start_date < ${shadowRuleFrom()}::timestamp
+         AND s.status = ${WEEKLY_STATUS.completed} AND s.completed_at IS NOT NULL
+         AND (s.flow_version = ${WEEKLY_FLOW_VERSION} OR EXISTS (SELECT 1 FROM weekly_challenge_attempts a WHERE a.weekly_challenge_session_id = s.id))
+       GROUP BY s.weekly_challenge_id`;
+    const out = new Map<string, number>();
+    for (const r of rows) out.set(r.month, (out.get(r.month) ?? 0) + Number(r.completed));
+    return [...out].map(([month, completed]) => ({ month, completed }));
   }
 
   // ------------------------------------------------------------------ helpers
@@ -601,7 +651,7 @@ export class WeeklyChallengeService {
       remainingSeconds: started ? clockRemaining(clockOf(session)) : 0,
       endsAt: started ? endsAtOf(session) : null,
       windowEndsAt: session.week_end_date.toISOString(),
-      countsForProgress: session.status === WEEKLY_STATUS.completed,
+      countsForProgress: session.status === WEEKLY_STATUS.completed && allCorrect(items.map((i) => String(i.state))),
     };
   }
 
