@@ -34,6 +34,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 015 | Account editing: login email change links (needs 006) | not applied yet | not applied yet |
 | 017 | Puzzle Mix with several lessons, one Shadow per lesson per day (needs 008, 011) | not applied yet | not applied yet |
 | 018 | Periodic / Special Arena: 3 attempts, leagues, results built by the API (needs 014) | not applied yet | not applied yet |
+| 020 | Weekly Challenge: one challenge per grade and week (unique index) | not applied yet | not applied yet |
 
 016 (Shield activations) is separate work, not in this branch yet; 017 and 018 do not need it.
 
@@ -1087,3 +1088,42 @@ On a throwaway copy of the prod data (Postgres 16): check-before, up, verify, a 
 up again, verify. `test/guest.e2e-spec.ts` (25 tests, on `db/rails-full-schema.sql` with 001 to 019) covers the 3 minutes, the AHA
 XP, registration by email and Google, login with an existing account, Start over and the cleanup: links at and after the
 deadline, locks, unknown tables, foreign keys, polymorphic rows, a failure mid-delete, two cleanups and two starts at once.
+
+## 020 Weekly Challenge: one per grade and week
+
+The 2.0 admin API saves a weekly challenge's week as Monday 00:00 to Sunday 23:59:59 and refuses a second challenge for a grade
+whose week is taken: a draft, scheduled, live or closed one keeps its week (a closed one is never replaced). **Additive:** one
+unique index, `index_weekly_challenges_one_per_grade_week` on `weekly_challenges (category_id, week_start_date)`, so two admins
+saving the same grade and week at the same moment cannot both succeed. No row or column changes; the API works the same before
+and after it.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/020-weekly-challenge-grade-week
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+
+# 0. Which database? Stop if it is not the one you mean
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port')
+echo "database=$DB port=$PORT"
+
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-020-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && ls -lh "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+
+# 2. Check (read-only): t | user | owner | (t or f) | 0, then no rows
+psql "$DATABASE_URL" -f $C/check-before.sql
+
+# 3. Apply (can_create_index f: as the owner or the superuser)
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 < $C/up.sql
+
+# 4. Verify (read-only): t | {category_id,week_start_date}
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+If step 2 shows duplicates (two challenges of one grade with the same week start), `up.sql` refuses to run and changes nothing:
+fix them by hand first (only an old Draft is safe to delete). Undo: `down.sql` the same way as step 3.
+
+### How it was tested
+
+On a throwaway copy of the prod data (Postgres 16, 4 weekly challenges, no duplicates): check-before, up, verify, a second up
+refused, a duplicate insert refused, down, a duplicate inserted, up refused with check-before listing it.
