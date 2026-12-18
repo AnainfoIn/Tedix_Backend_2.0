@@ -324,6 +324,26 @@ describeDb('Weekly Challenge (e2e)', () => {
     expect(list).toMatchObject({ canStart: false, canResume: false, attempt: { status: 'completed', completed: true } });
   });
 
+  it('an active Shield multiplies the XP credited; the attempt keeps the base XP', async () => {
+    const now = "(now() AT TIME ZONE 'UTC')";
+    const boosted = await liveChallenge('Week boosted', [ex.e1]);
+    await x(`INSERT INTO shields (id, name, content, xp_multiplier, duration_value, duration_unit, active, created_at, updated_at) VALUES (90, 'Boost', 'c', 3, 1, 'days', false, ${now}, ${now})`);
+    await x(`INSERT INTO account_shields (account_id, shield_id, unlocked_at, active, activated_at, active_until, xp_multiplier, created_at, updated_at)
+      VALUES (${accountIds.dan}, 90, ${now}, true, ${now}, ${now} + interval '1 hour', 3, ${now}, ${now})`);
+    const totalOf = async () => (await q(`SELECT total_xp FROM accounts WHERE id = ${accountIds.dan}`))[0].total_xp;
+    const before = await totalOf();
+    const { sessionId } = (await appApi('dan').post(`/weekly-challenges/${boosted}/sessions`)).body.data.session;
+    const r = (await answer('dan', sessionId, ex.e1)).body.data;
+    expect(r).toMatchObject({ result: 'correct', xpAwarded: 10, xpCredited: 30, session: { status: 'completed', xpEarned: 10 } });
+    expect(await totalOf()).toBe(before + 30);
+    expect(await q(`SELECT xp_earned FROM weekly_challenge_attempts WHERE weekly_challenge_session_id = ${sessionId}`)).toEqual([{ xp_earned: 10 }]);
+    await x(`DELETE FROM account_shields WHERE account_id = ${accountIds.dan}`);
+    await x(`UPDATE weekly_challenges SET week_end_date = ${now} - interval '1 minute' WHERE id = ${boosted}`);
+    await x(`DELETE FROM weekly_challenge_attempts WHERE weekly_challenge_session_id = ${sessionId}`);
+    await x(`DELETE FROM weekly_challenge_session_items WHERE weekly_challenge_session_id = ${sessionId}`);
+    await x(`DELETE FROM weekly_challenge_sessions WHERE id = ${sessionId}`);
+  });
+
   it('two starts at once make one session; leaving (exit) is final and does not count', async () => {
     const [r1, r2] = await Promise.all([appApi('ben').post(`/weekly-challenges/${a1}/sessions`), appApi('ben').post(`/weekly-challenges/${a1}/sessions`)]);
     expect([r1.status, r2.status].sort()).toEqual([200, 201]);

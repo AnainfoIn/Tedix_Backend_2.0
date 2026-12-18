@@ -74,7 +74,7 @@ export const sessionFields = {
     example: 812,
   }),
   nextPosition: z.number().int().nullable().meta({ description: 'Position of that exercise', example: 5 }),
-  xpEarned: z.number().int().meta({ description: 'Base XP of this session (before booster and shield)', example: 25 }),
+  xpEarned: z.number().int().meta({ description: 'Base XP of this session (before a Shield multiplies it)', example: 25 }),
   timeSpentSeconds: z.number().int().meta({ description: 'Active time on the exercises, counted by the server (paused time and Lesson theory/video not counted)', example: 192 }),
   timeSpent: z.string().meta({ description: 'The same, formatted as Rails total_time_spent', example: '3m 12s' }),
 };
@@ -129,7 +129,7 @@ export const actionResultFields = {
   }),
   exercise: exerciseStateSchema,
   xpAwarded: z.number().int().meta({ description: '10 correct first time, 5 correct after a wrong answer (with or without Hint), else 0', example: 10 }),
-  xpCredited: z.number().int().meta({ description: 'XP added to the account after booster and shield', example: 10 }),
+  xpCredited: z.number().int().meta({ description: 'XP added to the account (multiplied while a Shield is active)', example: 10 }),
   hint: z.string().optional().meta({ description: 'Hint only' }),
   solution: z.string().optional().meta({ description: 'Solution only' }),
   correctAnswer: z.unknown().optional().meta({ description: 'Solution only: the correct answer in the answer form, with the keys of `content`' }),

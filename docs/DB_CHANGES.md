@@ -32,11 +32,12 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 013 | Weekly Challenge flow: frozen exercises per session, one session per student and challenge (needs 007, 010) | not applied yet | not applied yet |
 | 014 | Periodic / Special Arena: each campaign's 20 frozen questions, one 2.0 session per student and campaign (needs 012) | not applied yet | not applied yet |
 | 015 | Account editing: login email change links (needs 006) | not applied yet | not applied yet |
+| 016 | Shield activations: the multiplier of each activation | not applied yet | not applied yet |
 | 017 | Puzzle Mix with several lessons, one Shadow per lesson per day (needs 008, 011) | not applied yet | not applied yet |
 | 018 | Periodic / Special Arena: 3 attempts, leagues, results built by the API (needs 014) | not applied yet | not applied yet |
 | 020 | Weekly Challenge: one challenge per grade and week (unique index) | not applied yet | not applied yet |
 
-016 (Shield activations) is separate work, not in this branch yet; 017 and 018 do not need it.
+016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
@@ -1127,3 +1128,46 @@ fix them by hand first (only an old Draft is safe to delete). Undo: `down.sql` t
 
 On a throwaway copy of the prod data (Postgres 16, 4 weekly challenges, no duplicates): check-before, up, verify, a second up
 refused, a duplicate insert refused, down, a duplicate inserted, up refused with check-before listing it.
+
+## 016 Shield activations (the multiplier of an activation)
+
+Needed by `POST /api/v1/shields/{id}/activate` (see APP_API.md, "Activate a Shield"). `-- @kind additive`: one nullable column on the
+Rails table `account_shields`, without a default; no existing row is changed. Needs no other change.
+
+### What `up.sql` does
+
+| Object | Purpose |
+| --- | --- |
+| `account_shields.xp_multiplier` (integer, nullable) | The Shield's multiplier when the student activated it. NULL: not activated by 2.0; the Shield's own multiplier is then used |
+
+A Shield is claimed once and activated once per student, so its one `account_shields` row (unique per account and Shield) is the record
+of the activation: `shield_id`, `xp_multiplier`, `activated_at`, `active_until`, `active`. Rails ignores the new column.
+
+### Who runs it
+
+`ALTER TABLE` needs the **owner** of `account_shields` (on the local copy of prod data probably `rails`); `check-before.sql` shows it,
+and the privileges the API needs (all must be `t`).
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+# 1. Backup first (pg_dump of the server's major version)
+# 2. Check, as the API user (read-only)
+psql "$DATABASE_URL" -f db/changes/016-shield-activations/check-before.sql
+# 3. Apply, as the owner of account_shields
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/changes/016-shield-activations/up.sql
+# 4. Verify, as the API user (read-only): t | t | 0
+psql "$DATABASE_URL" -f db/changes/016-shield-activations/verify.sql
+```
+
+Until it is applied, activating answers `503 NEEDS_DB_CHANGE`; the Collection, claiming, and the boost of Shields activated by Rails
+work without it. No restart is needed.
+
+### Undo
+
+`down.sql` drops the column. Claims and activations stay; a running boost goes on with the Shield's own multiplier.
+
+### How it was tested
+
+On a throwaway Postgres 16 with `db/rails-full-schema.sql` and every change: check-before, up, verify, a second up refused, down, up
+again; the existing columns of every row identical (md5). `test/collection.e2e-spec.ts` covers activation, boost and expiry. Not run yet
+on a copy of prod data.

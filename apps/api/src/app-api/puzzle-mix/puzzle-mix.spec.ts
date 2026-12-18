@@ -96,6 +96,8 @@ const endOf = (day: string) => {
 
 /** A fake database answering the SQL of the service, XP service included. */
 class FakeDb {
+  /** The student's running Shield, if any (what XpService reads). */
+  shield: { id: bigint; shield_id: bigint; multiplier: number } | null = null;
   sessions: any[] = [];
   /** puzzle_mix_session_lessons. */
   lessons: any[] = [];
@@ -222,7 +224,8 @@ class FakeDb {
     }
     if (t.startsWith('SELECT total_xp FROM accounts')) return [{ total_xp: this.totalXp }];
     if (t.startsWith('SELECT id FROM accounts')) return [{ id: 7n }];
-    if (t.includes('accounts_boosters') || t.includes('account_shields')) return [];
+    if (t.includes('accounts_boosters')) return [];
+    if (t.includes('account_shields')) return this.shield ? [this.shield] : [];
     if (t.startsWith('INSERT INTO bx_block_educational_gamification_accounts_event_points')) {
       this.events.push({ key: v[1], xp: v[3], metadata: JSON.parse(v[5]) });
       return [{ id: BigInt(this.events.length + 900) }];
@@ -274,6 +277,18 @@ const setup = (exercises: ExerciseContent[]) => {
 };
 
 describe('Puzzle Mix flow (service, fake database)', () => {
+  it('an active Shield multiplies the XP credited of each answer; the attempts keep the base XP', async () => {
+    const { service, db, win } = setup(regulars());
+    db.shield = { id: 31n, shield_id: 2n, multiplier: 2 };
+    const before = db.totalXp;
+    const { session } = await startRun(service, 7n, 42n, false);
+    const last = await win(session.sessionId);
+    expect(last).toMatchObject({ xpAwarded: 10, xpCredited: 20, session: { status: 'completed', xpEarned: 50 } });
+    expect(db.attempts.map((a: any) => a.xp_earned)).toEqual([10, 10, 10, 10, 10]);
+    expect(db.events.map((e: any) => [e.xp, e.metadata.base_xp])).toEqual(Array(5).fill([20, 10]));
+    expect(db.totalXp - before).toBe(100);
+  });
+
   it('starts with Challenge exercises, 10 questions, target 5; resumes the same run', async () => {
     const { service, db } = setup(Array.from({ length: 12 }, (_, i) => regular(i + 1)));
     const a = await startRun(service, 7n, 42n, false);

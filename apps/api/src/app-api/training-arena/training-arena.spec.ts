@@ -62,6 +62,8 @@ const twoLessons = (second = 8) => {
 
 /** A fake database answering the SQL of the service, XP and Shadow services included. */
 class FakeDb {
+  /** The student's running Shield, if any (what XpService reads). */
+  shield: { id: bigint; shield_id: bigint; multiplier: number } | null = null;
   sessions: any[] = [];
   items: any[] = [];
   attempts: any[] = [];
@@ -76,7 +78,7 @@ class FakeDb {
   read = (s: any) => ({
     ...s,
     gap_seconds: this.gap,
-    entry_xp: this.events.filter((e) => e.key === 'training_competition_joined' && e.metadata.source_id === Number(s.id)).reduce((n, e) => n + e.xp, 0),
+    entry_xp: this.events.filter((e) => e.key === 'training_competition_joined' && e.metadata.source_id === Number(s.id)).reduce((n, e) => n + (e.metadata.base_xp ?? e.xp), 0),
   });
   /** training_competition_joined events already given today (before the ones of this test). */
   entryToday = 0;
@@ -180,7 +182,8 @@ class FakeDb {
     }
     if (t.startsWith('SELECT total_xp FROM accounts')) return [{ total_xp: this.totalXp }];
     if (t.startsWith('SELECT id FROM accounts')) return [{ id: 7n }];
-    if (t.includes('accounts_boosters') || t.includes('account_shields')) return [];
+    if (t.includes('accounts_boosters')) return [];
+    if (t.includes('account_shields')) return this.shield ? [this.shield] : [];
     if (t.startsWith('INSERT INTO bx_block_educational_gamification_accounts_event_points')) {
       const key = Object.entries(this.eventKeys).find(([, e]) => e.id === v[1])![0];
       this.events.push({ key, xp: v[3], metadata: JSON.parse(v[5]) });
@@ -252,6 +255,17 @@ describe('the questions of a training run', () => {
 });
 
 describe('Training Arena flow (service, fake database)', () => {
+  it('an active Shield multiplies the joining and the answer XP credited; the session shows the base XP', async () => {
+    const { service, db, answer } = setup();
+    db.shield = { id: 31n, shield_id: 2n, multiplier: 2 };
+    const before = db.totalXp;
+    const { session } = await startRun(service, 7n, 7n, false);
+    const r = await answer(session.sessionId, 1, true);
+    expect(r).toMatchObject({ xpAwarded: 10, xpCredited: 20, session: { xp: { entry: 20, answers: 10, total: 30 } } });
+    expect(db.events.map((e: any) => e.xp)).toEqual([40, 20]);
+    expect(db.totalXp - before).toBe(60);
+  });
+
   it('starts with 15 Challenge questions from all the unit\'s lessons, target 10, joining XP 20; resumes the same run', async () => {
     const { service, db } = setup();
     const a = await startRun(service, 7n, 7n, false);

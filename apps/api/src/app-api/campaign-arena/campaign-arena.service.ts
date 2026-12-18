@@ -30,7 +30,7 @@ import { correctAnswerOf } from '../lesson/grading';
 import { OptionKeys } from '../lesson/option-keys';
 import { ImageLinks, toPublic, withImages } from '../lesson/public-view';
 import { SponsorsService } from '../sponsors/sponsors.service';
-import { XpService } from '../xp/xp.service';
+import { BASE_XP, XpService } from '../xp/xp.service';
 import type { claimSchema, resultsQuery } from './campaign-arena.schemas';
 import { CAMPAIGN_QUESTION_COUNT, campaignPlanOf, readStoredPlan, StoredPlan, storedPlanOf } from './campaign-plan';
 import {
@@ -118,7 +118,7 @@ interface Audience {
   language: bigint | null;
 }
 
-const entryXpOf = (arena: ArenaInfo) => Prisma.sql`(SELECT COALESCE(SUM(ap.xp), 0)::int FROM bx_block_educational_gamification_accounts_event_points ap
+const entryXpOf = (arena: ArenaInfo) => Prisma.sql`(SELECT COALESCE(SUM(${BASE_XP}), 0)::int FROM bx_block_educational_gamification_accounts_event_points ap
      JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id
     WHERE ap.account_id = s.account_id AND e.key = ${arena.entryKey}
       AND ap.metadata->>'source_type' = 'ArenaSession' AND ap.metadata->>'source_id' = s.id::text)`;

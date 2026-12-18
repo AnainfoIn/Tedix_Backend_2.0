@@ -239,7 +239,7 @@ answers in advance and never reports whether an answer is right. Needs DB change
    Lesson screen is left (see "Time and pause" below).
 
 **XP**: 10 when the first answer is right, 5 when right after a wrong answer (with or without Hint), 0 for
-Solution and Skip; boosters and shields apply as in Rails. A repeated `requestId` (a UUID per tap, reused
+Solution and Skip; an active Shield multiplies it (see "Activate a Shield"). A repeated `requestId` (a UUID per tap, reused
 when retrying a failed request) returns the first result: nothing is counted twice.
 
 **Option keys** are opaque strings such as `kR4tVb8QmZ2`. Use them exactly as `content` gives them: they
@@ -325,7 +325,7 @@ Rules:
   `planned: 0`: the lesson had nothing to ask and the others took its share.
 - **XP**: 10 for a correct first answer, 5 after a wrong answer (with or without Hint), 0 for Solution and Skip.
   Awarded as Rails competitions (`competition_question_correct_*`, `competition_type: puzzle_mix`, the question's own
-  lesson), booster and shield included (`xpCredited`).
+  lesson), multiplied while a Shield is active (`xpCredited`).
 - **Time**: no time limit and no timeout; the server counts the active time (see "Time and pause").
   `session.timeSpentSeconds` lets the app resume its count-up clock.
 - **Resume**: a run in progress is kept until it ends, is exited or restarted, whatever the time. One open run per
@@ -394,7 +394,7 @@ Rules:
 - **XP**: joining 20 (`training_competition_joined`, at most 2 a day, Rails day in Asia/Kolkata, as Rails); 10 for a
   correct first answer, 5 after a wrong answer (with or without Hint), 0 for Solution and Skip
   (`competition_question_correct_*`, `competition_type: training`, `source_type: ArenaSession`). `session.xp`:
-  `entry`, `answers`, `total` (base XP); `xpCredited` per answer after booster and shield.
+  `entry`, `answers`, `total` (base XP); `xpCredited` per answer: multiplied while a Shield is active.
 - **Time**: **5 minutes of active time** per run (`session.timeLimitSeconds` 300), counted by the server (see "Time
   and pause"). `session.remainingSeconds` is the time left: the app runs its countdown from it while the run is on
   screen and takes the server's value after every call. Kept per exercise (`exercises[].timeSpentSeconds`) and per
@@ -404,6 +404,53 @@ Rules:
   `status`, `completed_at`, `shadow_unlocked`, `total_questions`), one `arena_attempts` row per finished question
   (`status`, `is_retry`, `retry_count`, `xp_earned`, `time_taken_in_seconds`, snapshot with `sub_category_id`) and
   the XP events above. Training Champion and Best Shadow Finder read them unchanged.
+
+
+## Collection (Shadows and Shields)
+
+Profile > Collection: the Shadows album (one page per Shield) and the Shields ("App - Collection" in Swagger). Activating a Shield needs DB change 016; the rest needs none.
+
+| Call | What it does |
+| --- | --- |
+| `GET /collection` | `summary` (Shadows and Shields: `unlocked` / `total`), `activeBoost` (the Shield boosting XP now, or `null`) and every Shield with its `status`, `progress`, `boost` and Shadows in album order |
+| `POST /shields/{shieldId}/claim` | "Claim": unlocks a Shield whose Shadows are all unlocked. Answers the Shield, now with its content and image, and the new `summary`. `409 SHIELD_NOT_COMPLETE` (`errors.shadows`: `4 of 6`) otherwise |
+| `POST /shields/{shieldId}/activate` | "Activate": starts the XP boost of a claimed Shield. No body. Answers `newlyActivated`, `activeBoost` and the Shield. `409 SHIELD_NOT_CLAIMED`, `SHIELD_ALREADY_USED`, `SHIELD_BOOST_RUNNING` |
+
+- **Status of a Shield**: `coming_soon` (no Shadows yet), `locked`, `claimable` (every Shadow unlocked, not claimed) and `unlocked`
+  (claimed: kept for good, whatever changes later).
+- **Locked items stay secret**: a locked Shadow has only `id`, `slot` (its number in the album) and `unlocked: false`; a Shield not
+  claimed has no `content` and no `imageUrl`. The app draws its placeholder.
+- **Nothing is earned here**: Shadows come from Puzzle Mix, Training Arena and Weekly Challenge (their `.../shadow` calls, the next
+  Shadow in album order). Call `GET /collection` again after one of those claims.
+- **Claim is safe to repeat**: two taps or two devices unlock the Shield once; a repeat answers 200 with `newlyUnlocked: false`.
+- **Inactive Shields** are hidden, except from students who already have the Shield or one of its Shadows; they cannot be claimed.
+- **Rails rows**: one `account_shields` row as Rails' `shields/:id/unlock` (`unlocked_at`, `active = false`, not activated). Claiming
+  does not start the XP boost. The API's database user needs `INSERT` and `UPDATE` on `account_shields` (and `USAGE` on its id
+  sequence).
+- `content` is cleaned HTML (formatting and safe links only), here and in the `.../shadow` answers.
+
+### Activate a Shield (XP boost)
+
+- **Rules** (Rails `shields/:id/activate`): the Shield is claimed; each Shield is activated **once, ever**; **one Shield at a time**.
+  The boost starts at once and lasts the Shield's duration (days, weeks or calendar months). It cannot be paused or stopped.
+- **`boost.status`**: `locked` (not claimed), `available`, `active`, `expired` (used). Show "Activate" when `boost.canActivate`.
+  Run the countdown from `remainingSeconds` and call `GET /collection` again at 0.
+- **Safe to repeat**: while the Shield is active, another tap answers 200 with `newlyActivated: false` and the same times. Activations
+  of one student run one after the other (the account row is locked): two taps or two devices start one boost.
+- **What is multiplied**: the XP of Lessons (answers and summary videos), Puzzle Mix, Training Arena, Weekly Challenge, Periodic and
+  Special Arena (answers and joining XP). **Not** multiplied: the 50 XP given when no Shadow is left, monthly, campaign and TIP
+  prizes, penalties. An XP event of another kind is never boosted unless it is added to `BOOSTED_XP_KEYS` (`xp/xp.service.ts`).
+- **One boost per award**: if an old Rails booster (x2) also runs, the higher multiplier counts, never both (Rails multiplied them).
+- **Base and credited XP**: `xpAwarded`, `xpEarned` and `session.xp` are the base XP (10 / 5); `xpCredited` is what was added to the
+  account. The XP history (`accounts_event_points`) keeps the credited XP in `xp` and, when boosted, `base_xp`, `xp_multiplier`, `boost`,
+  `shield_id` and `account_shield_id` in its metadata.
+- **Leaderboards**: the main leaderboard ranks `accounts.total_xp` (boosted; Rails' job rebuilds the ranks). The ranking and prizes of
+  a campaign, and the monthly rewards, use the base XP of the attempts as in Rails: a Shield does not buy a place in a competition.
+- **The end is automatic**: the server compares `active_until` with its clock at every award and read, so XP stops being multiplied at
+  that moment even if nobody opens the app. A job clears the `active` flag every 5 minutes (Rails `ExpireAccountShieldsWorker`). XP
+  earned during the boost stays.
+- **Record**: the student's `account_shields` row: `shield_id`, `xp_multiplier` (saved at the activation, so editing the Shield never
+  changes a running boost), `activated_at`, `active_until`, `active`.
 
 ## Weekly Challenge
 
@@ -929,6 +976,7 @@ Counters are in memory (one server).
 - `cityId` is optional; `countryId` and `gradeId` come from the lists (no fixed 138).
 - Time: send no seconds; Lesson: call `shown` when an exercise appears (theory and videos are not timed); call `pause` on background / leaving the screen, and the start call only when the student opens the flow again (never on foreground). Handle `409 SESSION_PAUSED` (call start, then retry the same `requestId`) and, in Training Arena, `result: time_up` and `session.remainingSeconds` for the countdown.
 - Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the Weekly Shadow progress (two consecutive correct challenges) and its claim. Rails `weekly_challenges/*` routes are replaced.
+- Collection (new, see "Collection"): `GET /collection` replaces Rails `shields` and `shadows` (locked items no longer carry their name, text or image), `POST /shields/{id}/claim` replaces `shields/:id/unlock`, `POST /shields/{id}/activate` replaces `shields/:id/activate`.
 - Periodic Arena and Special Arena, 3 attempts (see "Periodic Arena and Special Arena"): the screen from `GET /{arena}/campaigns` `sections` ("Up next" = `liveNotAttempted` + `upcoming`, "My arenas" = `liveAttempted`, "My results" = `closed` and `GET /{arena}/results`); the next attempt is started with `{ "attemptNumber": attempts.next }`; the league from `league`, or `session.league` right after an attempt; `nextSeconds` to warn near the end; the gift claim. `canStart` is now true again after attempt 1. "New questions" is true for Templates only.
 - Periodic Arena and Special Arena (new, see "Periodic Arena and Special Arena"): the paywall from `/{arena}/access` (or `402 PAYMENT_REQUIRED`), the campaign list with the countdown to upcoming ones and their sponsors, start (`ALREADY_ATTEMPTED`, `CAMPAIGN_NOT_AVAILABLE`, `NO_QUESTIONS`), the 20 questions from the API (no more external `exeURL` question service, `campaign_type` MAINSTAGE / SPECIALARENA), `result: time_up` / `campaign_ended`, a countdown from `remainingSeconds` that does not stop on pause (the 300-second client timer goes), and the leaderboard. The paywall: Premium is Paid, or Learning (1000 XP); Special Arena also needs 5 Shadows (`SHADOWS_REQUIRED`); both arenas need a complete profile (`PROFILE_REQUIRED`); the leaderboard opens after the end (`LEADERBOARD_NOT_READY`). Sponsors from `GET /sponsors`. Rails `campaigns/*` arena routes are replaced.
 - TIP Competitions (new, see "TIP Competitions"): list, detail, one entry as multipart (`file`, `description`), others' entries after sending one (`TIP_ENTRIES_HIDDEN`), results only once `final`, the gift claim. Handle `TIP_COMPETITION_NOT_OPEN` (`errors.reason`) and `ALREADY_SUBMITTED`. Rails `tip_competitions`, `tip_competitions/leaderboards`, `tip_competitions/{id}/leaderboard`, `tip_submissions` and `reward_allocations/{type}/{id}/claim` (for TIP rewards) are replaced (the leaderboard is now `results`, empty until finalized).
