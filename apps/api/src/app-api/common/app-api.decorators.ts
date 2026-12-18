@@ -15,6 +15,7 @@ export const APP_TAGS = {
   profile: 'App - Profile',
   account: 'App - Account',
   collection: 'App - Collection',
+  sharing: 'App - Sharing',
   curriculum: 'App - Curriculum',
   lesson: 'App - Lesson',
   practice: 'App - Challenge and AHA',

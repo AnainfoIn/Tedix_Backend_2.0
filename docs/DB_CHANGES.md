@@ -36,6 +36,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 017 | Puzzle Mix with several lessons, one Shadow per lesson per day (needs 008, 011) | not applied yet | not applied yet |
 | 018 | Periodic / Special Arena: 3 attempts, leagues, results built by the API (needs 014) | not applied yet | not applied yet |
 | 020 | Weekly Challenge: one challenge per grade and week (unique index) | not applied yet | not applied yet |
+| 021 | Sharing XP: share_records request id, flow, session, exercise, reward key (+ 2 unique indexes) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1171,3 +1172,42 @@ work without it. No restart is needed.
 On a throwaway Postgres 16 with `db/rails-full-schema.sql` and every change: check-before, up, verify, a second up refused, down, up
 again; the existing columns of every row identical (md5). `test/collection.e2e-spec.ts` covers activation, boost and expiry. Not run yet
 on a copy of prod data.
+
+## 021 Sharing XP (share_records)
+
+Needed by `POST /api/v1/shares` (see APP_API.md, "Sharing"). **Additive**: five nullable columns and two unique indexes on the Rails
+table `share_records`, and the four Rails share XP events only when missing (10 XP, socializer); no existing row changes.
+
+| Object | Purpose |
+| --- | --- |
+| `share_records.request_id` (uuid) | The app's id of a share request: a repeated request is answered once |
+| `share_records.flow`, `session_id`, `exercise_id` | Which flow, session and exercise the share is about |
+| `share_records.reward_key` | `image:<flow>:<session>:<exercise>` or `result:<flow>:<session>`, on the share that got the XP |
+| `index_share_records_one_request` | Unique `(account_id, request_id)` |
+| `index_share_records_one_reward` | Unique `(account_id, reward_key)` where rewarded: XP once per item |
+| event points `lesson_question_shared`, `lesson_scorecard_shared`, `competition_question_shared`, `competition_scorecard_shared` | Added only when missing (they exist on prod) |
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/021-share-records
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup
+BACKUP=~/before-021-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | user | owner | (t or f) | t | t | count, then the share events
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply as the owner of share_records
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 < $C/up.sql
+# 4. Verify (read-only): 5 | t | t | 4
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+Until it is applied, `POST /shares` answers `503 NEEDS_DB_CHANGE`; nothing else changes. The API user needs INSERT and UPDATE on
+`share_records` and USAGE on its id sequence (check-before shows them). Undo: `down.sql` (the share rows and the XP given stay).
+
+### How it was tested
+
+On a throwaway copy of the prod data (Postgres 16, 53 shares, the four events present): check-before, up (no event added), verify, a
+second up refused, down, up again. `test/weekly-challenge.e2e-spec.ts` (sharing) and `test/guest.e2e-spec.ts` (a guest's shares deleted
+with the guest) cover the API.

@@ -496,6 +496,44 @@ describeDb('Weekly Challenge (e2e)', () => {
     process.env.WEEKLY_SHADOW_RULE_FROM = RULE_FROM_FAR_FUTURE;
   });
 
+  it('sharing: an exercise image and the result, 10 XP once each (no cap); a retry is answered once; wrong flow, session or exercise refused', async () => {
+    const c = await liveChallenge('Share week', [ex.e1, ex.e2]);
+    const s = (await appApi('ben').post(`/weekly-challenges/${c}/sessions`)).body.data.session;
+    const share = (body: object) => appApi('ben').post('/shares', { requestId: randomUUID(), flow: 'weekly_challenge', sessionId: s.sessionId, ...body });
+    const xp = async () => (await q(`SELECT total_xp FROM accounts WHERE id = ${accountIds.ben}`))[0].total_xp;
+    // The result only once the session is finished.
+    expect((await share({ type: 'RESULT' })).body.code).toBe('SESSION_NOT_COMPLETED');
+    const before = await xp();
+    // An exercise image: 10 XP once; the same image again is saved without XP; another exercise: 10 more.
+    const requestId = randomUUID();
+    const first = await appApi('ben').post('/shares', { requestId, type: 'EXERCISE_IMAGE', flow: 'weekly_challenge', sessionId: s.sessionId, exerciseId: ex.e1 });
+    expect([first.status, first.body.data]).toEqual([200, expect.objectContaining({ rewarded: true, alreadyRewarded: false, xpAwarded: 10, xpCredited: 10, replayed: false, exerciseId: ex.e1 })]);
+    const retry = await appApi('ben').post('/shares', { requestId, type: 'EXERCISE_IMAGE', flow: 'weekly_challenge', sessionId: s.sessionId, exerciseId: ex.e1 });
+    expect(retry.body.data).toMatchObject({ shareId: first.body.data.shareId, rewarded: true, replayed: true });
+    expect((await appApi('ben').post('/shares', { requestId, type: 'RESULT', flow: 'weekly_challenge', sessionId: s.sessionId })).body.code).toBe('REQUEST_ID_REUSED');
+    expect((await share({ type: 'EXERCISE_IMAGE', exerciseId: ex.e1 })).body.data).toMatchObject({ rewarded: false, alreadyRewarded: true, xpAwarded: 0 });
+    // Two at once for the second exercise: one reward.
+    const both = await Promise.all([share({ type: 'EXERCISE_IMAGE', exerciseId: ex.e2 }), share({ type: 'EXERCISE_IMAGE', exerciseId: ex.e2 })]);
+    expect(both.map((r) => r.body.data.rewarded).sort()).toEqual([false, true]);
+    // Not in the session, another flow's session, someone else's session.
+    expect((await share({ type: 'EXERCISE_IMAGE', exerciseId: ex.e3 })).status).toBe(404);
+    expect((await appApi('ben').post('/shares', { requestId: randomUUID(), type: 'RESULT', flow: 'training_arena', sessionId: s.sessionId })).status).toBe(404);
+    expect((await appApi('cid').post('/shares', { requestId: randomUUID(), type: 'EXERCISE_IMAGE', flow: 'weekly_challenge', sessionId: s.sessionId, exerciseId: ex.e1 })).status).toBe(404);
+    // The result once finished: 10 XP once, as often as shared.
+    await answer('ben', s.sessionId, ex.e1);
+    await answer('ben', s.sessionId, ex.e2);
+    const results = [await share({ type: 'RESULT' }), await share({ type: 'RESULT' }), await share({ type: 'RESULT' })];
+    expect(results.map((r) => r.body.data.rewarded)).toEqual([true, false, false]);
+    expect(await xp()).toBe(before + 30 + 20); // 3 shares rewarded + 2 right answers
+    // Rails rows: every share saved (6 here), the rewarded ones with their XP event (competition_*_shared, socializer).
+    const rows = await q(`SELECT r.share_record_type AS t, r.flow_type, r.challenge_type, r.weekly_challenge_id::int AS w, e.key FROM share_records r
+      LEFT JOIN bx_block_educational_gamification_accounts_event_points ap ON ap.id = r.account_event_point_id
+      LEFT JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id WHERE r.account_id = ${accountIds.ben} ORDER BY r.id`);
+    expect(rows).toHaveLength(7);
+    expect(rows.every((r: any) => r.flow_type === 1 && r.challenge_type === 1 && r.w === c)).toBe(true);
+    expect(rows.filter((r: any) => r.key).map((r: any) => [r.t, r.key])).toEqual([[0, 'competition_question_shared'], [0, 'competition_question_shared'], [1, 'competition_scorecard_shared']]);
+  });
+
   it('pausing and resuming never lose time: each pause keeps the active time left, and the start time never moves', async () => {
     const p = await liveChallenge('Pause twice', [ex.e1, ex.e2]);
     const first = (await appApi('hu').post(`/weekly-challenges/${p}/sessions`)).status; // another country: not found

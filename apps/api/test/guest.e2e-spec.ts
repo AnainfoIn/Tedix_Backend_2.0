@@ -571,6 +571,9 @@ describeDb('Guest Flow (e2e)', () => {
     const key = item.content.options.find((o: any) => o.text === 'Yes').key;
     const wcAnswer = await as(g.access).post(`/weekly-challenge-sessions/${wcView.session.sessionId}/exercises/${item.exerciseId}/answer`, { requestId: randomUUID(), answer: { optionKeys: [key] } });
     expect(wcAnswer.status).toBe(200);
+    // A guest can share too (while its 3 minutes run): the share rows go with the guest.
+    const shared = await as(g.access).post('/shares', { requestId: randomUUID(), type: 'EXERCISE_IMAGE', flow: 'weekly_challenge', sessionId: wcView.session.sessionId, exerciseId: item.exerciseId });
+    expect([shared.status, shared.body.data?.rewarded]).toEqual([200, true]);
     await x(`INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, created_at, updated_at) VALUES ($1, 1, now(), now(), now())`, g.id);
     await x(`INSERT INTO push_notifications (push_notificable_type, push_notificable_id, remarks, created_at, updated_at) VALUES ('AccountBlock::Account', $1, 'hi', now(), now())`, g.id);
     // As on prod: email_notifications has a foreign key to notifications.
@@ -581,7 +584,7 @@ describeDb('Guest Flow (e2e)', () => {
     const before = await rowsOf(g.id);
     for (const t of [
       'lesson_sessions', 'puzzle_mix_sessions', 'puzzle_mix_attempts', 'arena_sessions', 'arena_attempts', 'weekly_challenge_sessions',
-      'bx_block_educational_gamification_accounts_event_points', 'account_shadows', 'push_notifications', 'notifications', 'email_notifications',
+      'bx_block_educational_gamification_accounts_event_points', 'account_shadows', 'push_notifications', 'notifications', 'email_notifications', 'share_records',
       'app_auth_tokens', 'bx_block_profile_profiles', 'app_guest_accounts',
     ]) {
       expect([t, (before[t] ?? 0) > 0]).toEqual([t, true]);

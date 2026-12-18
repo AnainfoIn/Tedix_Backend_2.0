@@ -41,6 +41,7 @@ export const GUEST_OWNED_TABLES: OwnedTable[] = [
   child('weekly_challenge_session_items', 'weekly_challenge_sessions', 'weekly_challenge_session_id'),
   child('weekly_challenge_attempts', 'weekly_challenge_sessions', 'weekly_challenge_session_id'),
   own('weekly_challenge_sessions'),
+  own('share_records'),
   own('bx_block_educational_gamification_accounts_event_points'),
   own('account_shadows'),
   own('account_shields'),

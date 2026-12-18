@@ -452,6 +452,33 @@ Profile > Collection: the Shadows album (one page per Shield) and the Shields ("
 - **Record**: the student's `account_shields` row: `shield_id`, `xp_multiplier` (saved at the activation, so editing the Shield never
   changes a running boost), `activated_at`, `active_until`, `active`.
 
+## Sharing (XP for shares)
+
+`POST /shares` ("App - Sharing" in Swagger; guests too, while their 3 minutes run). Needs DB change 021. The app opens the share
+sheet itself and calls this once the student has shared; nothing is uploaded.
+
+| Body | |
+| --- | --- |
+| `requestId` | A new UUID per share tap; the same one when retrying |
+| `type` | `EXERCISE_IMAGE` (an exercise of the session) or `RESULT` (the result screen of the finished session) |
+| `flow` | `lesson`, `puzzle_mix`, `training_arena`, `weekly_challenge`, `periodic_arena`, `special_arena` |
+| `sessionId` | The session of that flow (`session.sessionId`) |
+| `exerciseId` | `EXERCISE_IMAGE` only (required there) |
+
+Answer: `shareId`, `rewarded`, `alreadyRewarded`, `xpAwarded`, `xpCredited`, `replayed`. Errors: `404 NOT_FOUND` (not the student's
+session of that flow, or the exercise is not in it), `409 SESSION_NOT_COMPLETED` (a result before the session ends),
+`409 REQUEST_ID_REUSED`, `503 NEEDS_DB_CHANGE`.
+
+- **XP**: the Rails share events and their XP (10, socializer): `lesson_question_shared` / `lesson_scorecard_shared` for the Lesson,
+  `competition_question_shared` / `competition_scorecard_shared` for the other flows. Not multiplied by a Shield.
+- **Once per item**: an exercise image earns once per student, flow, session and exercise; a result once per student, flow and
+  session. Sharing it again is saved without XP (`alreadyRewarded: true`). **No daily cap** and no other limit for now.
+- **Retries**: the same `requestId` answers the first answer (`replayed: true`): never two rows, never twice the XP. Shares of one
+  student are serialised: two taps or two devices give the XP once.
+- **Rails rows**: one `share_records` row per share (`share_record_type`, `flow_type`, `challenge_type`, the session, lesson, micro
+  lesson, weekly challenge or campaign, and `account_event_point_id` when rewarded), plus 021's `request_id`, `flow`, `session_id`,
+  `exercise_id` and `reward_key` (on the rewarded one).
+
 ## Weekly Challenge
 
 One AHA exercise an admin picked for a grade and week (Admin > Weekly Challenges: Grade > Unit > AHA exercise; challenges
@@ -977,6 +1004,7 @@ Counters are in memory (one server).
 - Time: send no seconds; Lesson: call `shown` when an exercise appears (theory and videos are not timed); call `pause` on background / leaving the screen, and the start call only when the student opens the flow again (never on foreground). Handle `409 SESSION_PAUSED` (call start, then retry the same `requestId`) and, in Training Arena, `result: time_up` and `session.remainingSeconds` for the countdown.
 - Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the Weekly Shadow progress (two consecutive correct challenges) and its claim. Rails `weekly_challenges/*` routes are replaced.
 - Collection (new, see "Collection"): `GET /collection` replaces Rails `shields` and `shadows` (locked items no longer carry their name, text or image), `POST /shields/{id}/claim` replaces `shields/:id/unlock`, `POST /shields/{id}/activate` replaces `shields/:id/activate`.
+- Sharing (new, see "Sharing"): `POST /shares` for an exercise image or a result, from every flow, replaces Rails `share_records` (XP once per item, retries answered once).
 - Periodic Arena and Special Arena, 3 attempts (see "Periodic Arena and Special Arena"): the screen from `GET /{arena}/campaigns` `sections` ("Up next" = `liveNotAttempted` + `upcoming`, "My arenas" = `liveAttempted`, "My results" = `closed` and `GET /{arena}/results`); the next attempt is started with `{ "attemptNumber": attempts.next }`; the league from `league`, or `session.league` right after an attempt; `nextSeconds` to warn near the end; the gift claim. `canStart` is now true again after attempt 1. "New questions" is true for Templates only.
 - Periodic Arena and Special Arena (new, see "Periodic Arena and Special Arena"): the paywall from `/{arena}/access` (or `402 PAYMENT_REQUIRED`), the campaign list with the countdown to upcoming ones and their sponsors, start (`ALREADY_ATTEMPTED`, `CAMPAIGN_NOT_AVAILABLE`, `NO_QUESTIONS`), the 20 questions from the API (no more external `exeURL` question service, `campaign_type` MAINSTAGE / SPECIALARENA), `result: time_up` / `campaign_ended`, a countdown from `remainingSeconds` that does not stop on pause (the 300-second client timer goes), and the leaderboard. The paywall: Premium is Paid, or Learning (1000 XP); Special Arena also needs 5 Shadows (`SHADOWS_REQUIRED`); both arenas need a complete profile (`PROFILE_REQUIRED`); the leaderboard opens after the end (`LEADERBOARD_NOT_READY`). Sponsors from `GET /sponsors`. Rails `campaigns/*` arena routes are replaced.
 - TIP Competitions (new, see "TIP Competitions"): list, detail, one entry as multipart (`file`, `description`), others' entries after sending one (`TIP_ENTRIES_HIDDEN`), results only once `final`, the gift claim. Handle `TIP_COMPETITION_NOT_OPEN` (`errors.reason`) and `ALREADY_SUBMITTED`. Rails `tip_competitions`, `tip_competitions/leaderboards`, `tip_competitions/{id}/leaderboard`, `tip_submissions` and `reward_allocations/{type}/{id}/claim` (for TIP rewards) are replaced (the leaderboard is now `results`, empty until finalized).
