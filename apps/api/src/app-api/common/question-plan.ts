@@ -328,8 +328,10 @@ export function templateCapacity(c: ExerciseContent, max: number): number {
  * questions: a Regular exercise as saved; a Template with values drawn for this session, and when the same Template has
  * several slots, a DIFFERENT question for each (repeated only when it cannot make enough, which the admin plan prevents).
  * Slots whose exercise cannot be asked any more (null content, memory card, no right answer) are left out.
+ * `seen` (2nd and 3rd attempt of a campaign): the Template questions this student already had, by exercise id. A Template
+ * makes questions not seen yet; only when its ranges allow no more are seen ones asked again (still different in the session).
  */
-export function planSlots(slots: Array<ExerciseContent | null>, random: () => number): PlannedQuestion[] {
+export function planSlots(slots: Array<ExerciseContent | null>, random: () => number, seen: Map<number, ExerciseContent[]> = new Map()): PlannedQuestion[] {
   const seedOf = () => 1 + Math.floor(random() * (2 ** 31 - 2));
   const usable = new Set(usableExercises(slots.filter((c): c is ExerciseContent => !!c)).map((c) => c.exerciseId));
   const wanted = new Map<number, number>();
@@ -342,7 +344,11 @@ export function planSlots(slots: Array<ExerciseContent | null>, random: () => nu
       out.push({ content: c, seed: seedOf(), generated: null });
       continue;
     }
-    if (!drawn.has(c.exerciseId)) drawn.set(c.exerciseId, generateVariants(c, seedOf(), wanted.get(c.exerciseId)!).filter(hasCorrectAnswer));
+    if (!drawn.has(c.exerciseId)) {
+      const before = new Set((seen.get(c.exerciseId) ?? []).map(questionKey));
+      const variants = generateVariants(c, seedOf(), wanted.get(c.exerciseId)! + before.size).filter(hasCorrectAnswer);
+      drawn.set(c.exerciseId, before.size ? [...variants.filter((v) => !before.has(questionKey(v))), ...variants.filter((v) => before.has(questionKey(v)))] : variants);
+    }
     const list = drawn.get(c.exerciseId)!;
     const next = list.shift();
     if (next) {
@@ -354,6 +360,10 @@ export function planSlots(slots: Array<ExerciseContent | null>, random: () => nu
   }
   return out;
 }
+
+/** What tells two questions of one Template apart for the student: the text and the options, in any order. */
+const questionKey = (c: ExerciseContent) =>
+  JSON.stringify([c.question ?? '', c.questionBody ?? '', ...c.groups.map((g) => g.options.map((o) => o.text ?? '').sort())]);
 
 /** Rails *Session#formatted_time: "4m 5s". */
 export const formatTime = (seconds: number) => `${Math.floor(seconds / 60)}m ${seconds % 60}s`;

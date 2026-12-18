@@ -1,7 +1,8 @@
 /**
  * End-to-end tests of Periodic Arena and Special Arena against a real Postgres: the admin builds campaigns (lesson
  * eligibility, the 20 questions with Templates, publishing, closing early), the app lists, enters, resumes and plays them
- * (entry rules, two clocks, one attempt, XP, Rails rows, leaderboard), and the sponsors shown. Needs TEST_DATABASE_URL
+ * (entry rules, two clocks, 3 attempts, league, XP, Rails rows, leaderboard), the sponsors shown, and the API closes them
+ * (official leaderboard, winners, prizes, the gift claim). Needs TEST_DATABASE_URL
  * pointing at a throwaway database: the Rails tables are recreated from db/rails-full-schema.sql and every
  * db/changes/<nnn>/up.sql is applied.
  */
@@ -12,6 +13,7 @@ import { randomUUID } from 'crypto';
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
+import { CampaignResultsService } from '../src/app-api/campaign-arena/campaign-results.service';
 import { AppModule } from '../src/app.module';
 import { setupApp } from '../src/setup-app';
 
@@ -153,7 +155,8 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     for (let i = 1; i <= 5; i++) await x(`INSERT INTO shadows (id, shadow_category_id, name, tagline, content, created_at, updated_at) VALUES (${i}, 1, 'S${i}', 't', 'c', ${NOW}, ${NOW})`);
     await x(`INSERT INTO roles (id, name, created_at, updated_at) VALUES (1, 'Admin', ${NOW}, ${NOW}), (2, 'Student', ${NOW}, ${NOW})`);
     await x(`INSERT INTO admin_users (email, encrypted_password, role_id, created_at, updated_at) VALUES ('admin@tedix.test', '${HASH}', 1, ${NOW}, ${NOW})`);
-    for (const [who, country, grade] of [['ana', 1, 1], ['ben', 1, 1], ['cid', 1, 1], ['pay', 1, 1], ['learn', 1, 1], ['g7', 1, 2], ['hu', 2, 1]] as const) {
+    for (const [who, country, grade] of [['ana', 1, 1], ['ben', 1, 1], ['cid', 1, 1], ['pay', 1, 1], ['learn', 1, 1], ['g7', 1, 2], ['hu', 2, 1],
+      ['dan', 1, 1], ['eva', 1, 1], ['fay', 1, 1], ['gus', 1, 1], ['hal', 1, 1], ['ivy', 1, 1]] as const) {
       const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, created_at, updated_at)
         VALUES ('${who}@tedix.test', '${HASH}', true, 'EmailAccount', 2, 1, 0, 0, ${NOW}, ${NOW}) RETURNING id`);
       accountIds[who] = Number(a.id);
@@ -334,11 +337,13 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect((await periodic.view('pay', paid.body.data.session.sessionId)).status).toBe(404);
   });
 
-  it('clocks: past the 5 minutes the action is not taken (time_up); exit is final', async () => {
+  it('clocks: 5 minutes of active time, used up the session ends (time_limit); exit is final', async () => {
     const p3 = await liveCampaign('Arena 3', 'periodic', [1, 2]);
     const s = (await periodic.start('pay', p3)).body.data.session.sessionId;
     await answer('periodic', 'pay', s);
-    await x(`UPDATE arena_sessions SET started_at = started_at - interval '6 minutes' WHERE id = ${s}`);
+    // 6 minutes on the second question, then the app pauses: the 5 minutes are used up.
+    await x(`UPDATE arena_sessions SET last_activity_at = last_activity_at - interval '6 minutes' WHERE id = ${s}`);
+    expect((await appApi('pay').post(`/periodic-arena-sessions/${s}/pause`)).body.data).toMatchObject({ status: 'timeout', endedReason: 'time_limit' });
     const view = (await periodic.view('pay', s)).body.data;
     expect(view.session).toMatchObject({ status: 'timeout', endedReason: 'time_limit', remainingSeconds: 0 });
     expect(view.session.progress.correct).toBe(1);
@@ -408,5 +413,329 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     const live = (await appApi('ana').get('/periodic-arena/campaigns')).body.data.campaigns;
     expect(live.flatMap((c: any) => c.sponsors)).toEqual([]);
     expect((await appApi('ana').get('/sponsors?placement=nowhere')).status).toBe(422);
+  });
+
+  // ------------------------------------------------------------------ 3 attempts, leagues, results (change 018)
+
+  const results = () => app.get(CampaignResultsService);
+  const startNo = (kind: string, who: string, id: number, attemptNumber?: number) => appApi(who).post(`/${kind}-arena/campaigns/${id}/sessions`, attemptNumber ? { attemptNumber } : {});
+  const item = async (kind: string, who: string, id: number) => (await appApi(who).get(`/${kind}-arena/campaigns/${id}`)).body.data;
+  const account = async (who: string) => (await q(`SELECT total_xp, freemium_arena_attempts_count AS free FROM accounts WHERE id = ${accountIds[who]}`))[0];
+  const endNow = (id: number) => x(`UPDATE campaigns SET to_date = ${NOW} WHERE id = ${id}`);
+  /** Starts an attempt, answers `right` questions right the first time, then leaves it (or finishes it: the rest answered right after a wrong answer). */
+  async function play(kind: 'periodic' | 'special', who: string, id: number, attemptNumber: number, right: number, finish = false, seconds?: number) {
+    const started = await startNo(kind, who, id, attemptNumber);
+    expect([who, started.status, started.body.code]).toEqual([who, 201, undefined]);
+    const sid = started.body.data.session.sessionId as number;
+    let last: any = null;
+    for (let i = 0; i < right; i++) last = (await answer(kind, who, sid)).body.data;
+    if (finish) {
+      for (let i = right; i < 20; i++) {
+        await answer(kind, who, sid, false);
+        last = (await answer(kind, who, sid)).body.data;
+      }
+    } else if (right < 20) last = { session: (await appApi(who).post(`/${kind}-arena-sessions/${sid}/exit`)).body.data };
+    if (seconds != null) await x(`UPDATE arena_sessions SET score_seconds = ${seconds} WHERE id = ${sid}`);
+    return { sid, session: last.session, exercises: started.body.data.exercises as any[] };
+  }
+
+  it.each(['periodic', 'special'] as const)('%s: 3 attempts, the best one counts; league at once; XP only for what improves the best score; a 4th is refused', async (kind) => {
+    await x(`UPDATE sponsors SET status = true WHERE id = 1`);
+    await x(`UPDATE accounts SET payment_premium = true WHERE id IN (${['eva', 'fay', 'gus', 'hal', 'ivy'].map((w) => accountIds[w]).join(',')})`);
+    if (kind === 'special') await x(`UPDATE accounts SET payment_premium = true WHERE id = ${accountIds.dan}`);
+    const id = await liveCampaign(`Three ${kind}`, kind, [1, 2]);
+    const xp0 = await account('dan');
+
+    const first = await play(kind, 'dan', id, 1, 9);
+    expect(first.session).toMatchObject({ attemptNumber: 1, attemptsLeft: 2, score: 90, bestScore: 90, xp: { entry: 50, answers: 90, credited: 90, total: 140 }, league: { name: 'CHALLENGER', official: false, next: 'ELITE', pointsToNext: 10 } });
+    let c = await item(kind, 'dan', id);
+    expect(c).toMatchObject({ state: 'live', attempts: { max: 3, used: 1, left: 2, next: 2, nextSeconds: 300 }, resultStatus: 'PROVISIONAL', canStart: true, canResume: false, bestAttempt: { attemptNumber: 1, score: 90 } });
+
+    // Without the number (an old client, a repeated call) or with a wrong one nothing is started.
+    for (const n of [undefined, 1, 3]) {
+      const r = await startNo(kind, 'dan', id, n);
+      expect([r.status, r.body.code, r.body.errors.nextAttempt, r.body.errors.attemptsLeft]).toEqual([409, 'ALREADY_ATTEMPTED', ['2'], ['2']]);
+    }
+    expect((await startNo(kind, 'dan', id, 4)).status).toBe(422);
+
+    const second = await play(kind, 'dan', id, 2, 14);
+    expect(second.session).toMatchObject({ attemptNumber: 2, attemptsLeft: 1, score: 140, bestScore: 140, xpEarned: 50, xp: { entry: 0, answers: 140, credited: 50, total: 50 }, league: { name: 'ELITE', next: 'LEGEND', pointsToNext: 20 } });
+    const third = await play(kind, 'dan', id, 3, 12);
+    expect(third.session).toMatchObject({ attemptNumber: 3, attemptsLeft: 0, score: 120, bestScore: 140, xp: { credited: 0 }, league: { name: 'ELITE' } });
+
+    // 50 joining + 140 (the best score), not 50 x 3 + 350; one entry.
+    const xp1 = await account('dan');
+    expect(xp1.total_xp - xp0.total_xp).toBe(190);
+    expect(xp1.free - xp0.free).toBe(kind === 'periodic' ? 1 : 0);
+
+    // Three records, the same exercises in the same order, other Template values each time.
+    const rows = await q(`SELECT attempt_number, score_xp, free_arena_pass FROM arena_sessions WHERE campaign_id = ${id} AND account_id = ${accountIds.dan} ORDER BY id`);
+    expect(rows).toEqual([1, 2, 3].map((n, i) => ({ attempt_number: n, score_xp: [90, 140, 120][i], free_arena_pass: kind === 'periodic' && n === 1 })));
+    const runs = [first, second, third].map((r) => r.exercises);
+    for (const r of runs) expect(r.map((e) => e.exerciseId)).toEqual(runs[0].map((e) => e.exerciseId));
+    const questions = runs.flatMap((r) => r.filter((e) => e.template).map((e) => e.content.question));
+    expect([questions.length, new Set(questions).size]).toEqual([6, 6]);
+
+    // The subject tier: from the first attempt only.
+    const sids = await q(`SELECT id, attempt_number FROM arena_sessions WHERE campaign_id = ${id} AND account_id = ${accountIds.dan} ORDER BY id`);
+    const tiers = await q(`SELECT source_id FROM tier_histories WHERE source_id IN (${sids.map((s: any) => s.id).join(',')})`);
+    expect(tiers.map((t: any) => t.source_id)).toEqual([sids[0].id]);
+
+    const fourth = await startNo(kind, 'dan', id, 3);
+    expect([fourth.status, fourth.body.code, fourth.body.errors.attemptsLeft]).toEqual([409, 'ALREADY_ATTEMPTED', ['0']]);
+    c = await item(kind, 'dan', id);
+    expect(c).toMatchObject({ attempts: { used: 3, left: 0, next: null, nextSeconds: null }, attempt: { attemptNumber: 3, score: 120 }, bestAttempt: { attemptNumber: 2, score: 140 }, league: { name: 'ELITE' }, resultStatus: 'WAITING', result: null, canStart: false });
+    expect(c.attempts.list.map((a: any) => [a.attemptNumber, a.score, a.best])).toEqual([[1, 90, false], [2, 140, true], [3, 120, false]]);
+    // One row per student on the leaderboard, with the best attempt.
+    const board = (await appApi('dan').get(`/${kind}-arena/campaigns/${id}/leaderboard`)).body.data;
+    expect(board.entries.map((e: any) => [e.xp, e.league, e.me])).toEqual([[140, 'ELITE', true]]);
+  });
+
+  it('an answer that only partly improves the best score credits that part', async () => {
+    const id = await liveCampaign('Partial', 'periodic', [1, 2]);
+    await play('periodic', 'eva', id, 1, 1);
+    const sid = (await startNo('periodic', 'eva', id, 2)).body.data.session.sessionId;
+    await answer('periodic', 'eva', sid, false);
+    const half = (await answer('periodic', 'eva', sid)).body.data;
+    expect([half.xpAwarded, half.xpCredited]).toEqual([5, 0]);
+    const next = (await answer('periodic', 'eva', sid)).body.data;
+    expect([next.xpAwarded, next.xpCredited, next.session.score, next.session.league]).toEqual([10, 5, 15, null]);
+    const [s] = await q(`SELECT score_xp, (SELECT SUM(xp_earned)::int FROM arena_attempts WHERE arena_session_id = ${sid}) AS rails FROM arena_sessions WHERE id = ${sid}`);
+    expect(s).toEqual({ score_xp: 15, rails: 15 });
+  });
+
+  it('time limits: an attempt started 2 minutes before the end has 2 minutes; the real end is saved; none can start after it', async () => {
+    const id = await liveCampaign('Last minutes', 'periodic', [1, 2]);
+    await x(`UPDATE campaigns SET to_date = ${NOW} + interval '2 minutes' WHERE id = ${id}`);
+    expect((await item('periodic', 'fay', id)).attempts.nextSeconds).toBeLessThanOrEqual(120);
+    const started = (await startNo('periodic', 'fay', id)).body.data.session;
+    expect(started.remainingSeconds).toBeGreaterThan(110);
+    expect(started.remainingSeconds).toBeLessThanOrEqual(120);
+    expect(started.endsAt).toBe(started.campaignEndsAt);
+    await answer('periodic', 'fay', started.sessionId);
+    // The campaign's end passed 30 seconds ago, the student never came back in between.
+    await x(`UPDATE campaigns SET to_date = ${NOW} - interval '30 seconds' WHERE id = ${id}`);
+    await x(`UPDATE arena_sessions SET last_activity_at = ${NOW} - interval '150 seconds' WHERE id = ${started.sessionId}`);
+    const late = await answer('periodic', 'fay', started.sessionId).catch(() => null);
+    expect(late).toBeNull(); // the view already ended it: no current question
+    const view = (await periodic.view('fay', started.sessionId)).body.data.session;
+    expect(view).toMatchObject({ status: 'timeout', endedReason: 'campaign_ended', score: 10, attemptsLeft: 0 });
+    const [s] = await q(`SELECT s.completed_at = c.to_date AS real_end FROM arena_sessions s JOIN campaigns c ON c.id = s.campaign_id WHERE s.id = ${started.sessionId}`);
+    expect(s.real_end).toBe(true);
+    for (const [who, n] of [['fay', 2], ['gus', undefined]] as const) {
+      const r = await startNo('periodic', who, id, n);
+      expect([r.status, r.body.code, r.body.errors.reason]).toEqual([409, 'CAMPAIGN_NOT_AVAILABLE', ['ended']]);
+    }
+    expect((await q(`SELECT COUNT(*)::int AS n FROM arena_sessions WHERE campaign_id = ${id}`))[0].n).toBe(1);
+  });
+
+  it('time limits: an action sent after the limit is not taken; a repeated one gets its first answer; exactly 5 minutes are counted', async () => {
+    const id = await liveCampaign('Too late', 'periodic', [1, 2]);
+    const { session, exercises } = (await startNo('periodic', 'fay', id)).body.data;
+    const first = exercises[0];
+    const body = { requestId: randomUUID(), answer: { optionKeys: [first.content.options.find((o: any) => o.text === 'Yes').key] } };
+    const url = `/periodic-arena-sessions/${session.sessionId}/exercises/${first.exerciseId}/answer`;
+    const ok = (await appApi('fay').post(url, body)).body.data;
+    expect(ok.result).toBe('correct');
+    // 8 minutes on the second question (a stretch counts 5 minutes at most): the time runs out before the answer.
+    await x(`UPDATE arena_sessions SET last_activity_at = ${NOW} - interval '8 minutes' WHERE id = ${session.sessionId}`);
+    const second = exercises[1];
+    const late = (await appApi('fay').post(`/periodic-arena-sessions/${session.sessionId}/exercises/${second.exerciseId}/answer`, { requestId: randomUUID(), answer: { optionKeys: [second.content.options[0].key] } })).body.data;
+    expect(late).toMatchObject({ result: 'time_up', xpAwarded: 0, xpCredited: 0, session: { status: 'timeout', endedReason: 'time_limit', score: 10 } });
+    expect((await appApi('fay').post(url, body)).body.data).toEqual(ok);
+    const [s] = await q(`SELECT (SELECT SUM(time_spent_seconds)::int FROM arena_session_items WHERE arena_session_id = ${session.sessionId}) AS seconds, score_xp FROM arena_sessions WHERE id = ${session.sessionId}`);
+    expect(s).toEqual({ seconds: 300, score_xp: 10 });
+  });
+
+  it('ranking time is active time: paused time never counts, and the attempt resumes with its time', async () => {
+    const id = await liveCampaign('Pauses', 'periodic', [1, 2]);
+    const sid = (await startNo('periodic', 'fay', id)).body.data.session.sessionId;
+    // 30 s on screen, then paused for 100 s.
+    await x(`UPDATE arena_sessions SET last_activity_at = last_activity_at - interval '30 seconds' WHERE id = ${sid}`);
+    const paused = (await appApi('fay').post(`/periodic-arena-sessions/${sid}/pause`)).body.data;
+    await x(`UPDATE arena_sessions SET started_at = started_at - interval '100 seconds', last_activity_at = last_activity_at - interval '100 seconds', paused_at = paused_at - interval '100 seconds' WHERE id = ${sid}`);
+    const resumed = await startNo('periodic', 'fay', id);
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.data.session.remainingSeconds).toBe(paused.remainingSeconds);
+    await answer('periodic', 'fay', sid);
+    const [s] = await q(`SELECT score_seconds, (SELECT SUM(time_spent_seconds)::int FROM arena_session_items WHERE arena_session_id = ${sid}) AS active FROM arena_sessions WHERE id = ${sid}`);
+    expect(s.score_seconds).toBe(s.active);
+    expect(s.score_seconds).toBeGreaterThanOrEqual(30);
+    expect(s.score_seconds).toBeLessThan(40);
+  });
+
+  it('two taps or two devices start attempt 2 together: one attempt, the other call resumes it', async () => {
+    const id = await liveCampaign('Together', 'special', [1, 2]);
+    await play('special', 'gus', id, 1, 1);
+    const both = await Promise.all([1, 2, 3].map(() => startNo('special', 'gus', id, 2)));
+    expect(both.map((r) => r.status).sort()).toEqual([200, 200, 201]);
+    expect(new Set(both.map((r) => r.body.data.session.sessionId)).size).toBe(1);
+    expect((await q(`SELECT COUNT(*)::int AS n FROM arena_sessions WHERE campaign_id = ${id}`))[0].n).toBe(2);
+    // The database refuses a second open attempt and a 4th one, whatever the code does.
+    const insert = (n: number, status: number) => x(`INSERT INTO arena_sessions (account_id, campaign_id, arena_type, status, flow_version, attempt_number, created_at, updated_at) VALUES (${accountIds.gus}, ${id}, 2, ${status}, 2, ${n}, ${NOW}, ${NOW})`);
+    await expect(insert(3, 0)).rejects.toThrow(/23505/);
+    await expect(insert(2, 1)).rejects.toThrow(/23505/);
+    await expect(insert(4, 1)).rejects.toThrow(/attempt_number/);
+  });
+
+  it('a start during the closing waits for it, and is refused: nothing created', async () => {
+    const id = await liveCampaign('Closing', 'periodic', [1, 2]);
+    let started: Promise<any> | undefined;
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext('campaign-results:${id}'))::text`);
+      started = startNo('periodic', 'gus', id).then((r) => r);
+      await new Promise((r) => setTimeout(r, 400));
+      await tx.$executeRawUnsafe(`UPDATE campaigns SET status = 2 WHERE id = ${id}`);
+    });
+    const r = await started;
+    expect([r.status, r.body.code, r.body.errors.reason]).toEqual([409, 'CAMPAIGN_NOT_AVAILABLE', ['closed']]);
+    expect(await q(`SELECT 1 FROM arena_sessions WHERE campaign_id = ${id}`)).toEqual([]);
+  });
+
+  it('closing: the official leaderboard from the best attempts, winners passed on, XP credited, all of it once', async () => {
+    await x(`INSERT INTO reward_gifts (id, name, description, created_at, updated_at) VALUES (1, 'Headphones', 'd', ${NOW}, ${NOW})`);
+    await x(`INSERT INTO active_storage_blobs (id, key, filename, content_type, byte_size, checksum, service_name, created_at) VALUES (901, 'gift-key', 'gift.png', 'image/png', 10, 'x', 'local', ${NOW})`);
+    await x(`INSERT INTO active_storage_attachments (name, record_type, record_id, blob_id, created_at) VALUES ('image', 'BxBlockEducationalGamification::RewardGift', 1, 901, ${NOW})`);
+    const id = await liveCampaign('Finals', 'periodic', [1, 2]);
+    await x(`UPDATE campaign_rewards SET prize_type = 0, reward_gift_id = 1, xp_amount = NULL WHERE campaign_id = ${id} AND reward_type = 0`);
+    await x(`UPDATE campaign_rewards SET xp_amount = 40 WHERE campaign_id = ${id} AND reward_type <> 0`);
+
+    await play('periodic', 'eva', id, 1, 3);
+    await play('periodic', 'eva', id, 2, 20, false, 150); // all right: 200, first on XP, Quick Solver, streak and rate
+    await play('periodic', 'fay', id, 1, 20, false, 170); // also all right, slower
+    await play('periodic', 'gus', id, 1, 8, true, 280); // 8 right the first time, the rest after a wrong answer: 140, streak 8
+    await play('periodic', 'hal', id, 1, 4, true, 290); // 4 right the first time: 120
+    await play('periodic', 'pay', id, 1, 19); // 190, left: no completed prize, but a deleted account below would rank
+    const open = (await startNo('periodic', 'ivy', id)).body.data.session.sessionId; // opened, never answered, never closed
+    const open2 = (await startNo('periodic', 'fay', id, 2)).body.data.session.sessionId; // a worse 2nd attempt, the app closed
+    await answer('periodic', 'fay', open2);
+    await results().run(); // the campaigns of the tests above; this one is still live
+    expect((await q(`SELECT status, leaderboard_finalized AS f FROM campaigns WHERE id = ${id}`))[0]).toEqual({ status: 1, f: false });
+    const xp = Object.fromEntries(await Promise.all(['eva', 'fay', 'gus', 'hal', 'pay', 'ivy'].map(async (w) => [w, (await account(w)).total_xp])));
+    await endNow(id);
+    expect(await item('periodic', 'eva', id)).toMatchObject({ state: 'ended', resultStatus: 'CALCULATING', result: null, league: { official: false }, attempts: { left: 0 }, canStart: false });
+    // Two servers at once, then once more: built once.
+    const other = new CampaignResultsService(prisma as any);
+    const built = await Promise.all([results().build(BigInt(id)), other.build(BigInt(id))]);
+    expect(built.filter(Boolean)).toHaveLength(1);
+    expect(await results().build(BigInt(id))).toBe(false);
+
+    expect((await q(`SELECT status, leaderboard_finalized FROM campaigns WHERE id = ${id}`))[0]).toEqual({ status: 2, leaderboard_finalized: true });
+    expect(await q(`SELECT id, status FROM arena_sessions WHERE id IN (${open}, ${open2}) ORDER BY id`)).toEqual([{ id: BigInt(open), status: 2 }, { id: BigInt(open2), status: 2 }]);
+    const nameOf = Object.fromEntries(Object.entries(accountIds).map(([k, v]) => [String(v), k]));
+    const lb = await q(`SELECT account_id, xp, ranking, league, time_seconds, attempts_used, arena_type FROM campaign_leaderboards WHERE campaign_id = ${id} ORDER BY ranking`);
+    expect(lb.map((l: any) => [nameOf[String(l.account_id)], l.ranking, l.xp, l.league, l.attempts_used])).toEqual([
+      ['eva', 1, 200, 'legend', 2], ['fay', 2, 200, 'legend', 2], ['pay', 3, 190, 'legend', 1], ['gus', 4, 140, 'elite', 1], ['hal', 5, 120, 'elite', 1],
+    ]);
+    expect(lb[0]).toMatchObject({ time_seconds: 150, arena_type: 'periodic' });
+    const prizes = await q(`SELECT account_id, reward_type, prize_type, status, xp_amount, rank, reward_gift_name FROM campaign_reward_allocations WHERE campaign_id = ${id} ORDER BY reward_type`);
+    expect(prizes.map((p: any) => [nameOf[String(p.account_id)], p.reward_type, p.prize_type, p.status, p.xp_amount, p.reward_gift_name])).toEqual([
+      ['eva', 0, 0, 0, null, 'Headphones'], // the gift waits for the address
+      ['fay', 1, 1, 4, 40, null], // Quick Solver: eva is faster but has a prize
+      ['gus', 2, 1, 4, 40, null], // the longest streak of those left
+      ['hal', 3, 1, 4, 40, null],
+    ]);
+    for (const [w, plus] of [['eva', 0], ['fay', 40], ['gus', 40], ['hal', 40], ['pay', 0], ['ivy', 0]] as const) expect([w, (await account(w)).total_xp - xp[w]]).toEqual([w, plus]);
+
+    // What each student sees.
+    const eva = await item('periodic', 'eva', id);
+    expect(eva).toMatchObject({ resultStatus: 'FINAL', league: { name: 'LEGEND', official: true, next: null }, result: { rank: 1, participants: 5, league: 'LEGEND', score: 200, timeSeconds: 150, attemptsUsed: 2, bestAttemptNumber: 2, prize: { rewardType: 'XP_RANKING', type: 'PHYSICAL', name: 'Headphones', status: 'pending', canClaim: true } } });
+    expect((await item('periodic', 'gus', id)).result.prize).toMatchObject({ rewardType: 'FIVE_IN_A_ROW', type: 'XP', xpAmount: 40, status: 'credited', canClaim: false });
+    expect((await item('periodic', 'pay', id)).result).toMatchObject({ rank: 3, league: 'LEGEND', prize: null });
+    expect(await item('periodic', 'ivy', id)).toMatchObject({ resultStatus: 'FINAL', league: { name: 'CHALLENGER' }, result: { rank: null, score: 0, prize: null } });
+    const board = (await appApi('fay').get(`/periodic-arena/campaigns/${id}/leaderboard`)).body.data;
+    expect(board).toMatchObject({ state: 'ended', finalized: true, participants: 5, me: { rank: 2, xp: 200, league: 'LEGEND' } });
+
+    // The gift: claimed once with an address, then shipped by the admin as before.
+    const address = { fullName: 'Eva Pop', email: 'p@example.com', phone: '+40722123456', addressLine1: 'Str. 1', city: 'Cluj-Napoca', country: 'Romania', postalCode: '400114' };
+    const claim = (who: string, b: object = address) => appApi(who).post(`/periodic-arena/campaigns/${id}/prize/claim`, b);
+    expect((await claim('eva', { fullName: 'Eva Pop' })).status).toBe(422);
+    const claimed = await claim('eva');
+    expect([claimed.status, claimed.body.data.result.prize.status, claimed.body.data.result.prize.canClaim]).toEqual([200, 'claimed', false]);
+    expect([(await claim('eva')).body.code, (await claim('gus')).body.code, (await claim('pay')).status]).toEqual(['REWARD_NOT_CLAIMABLE', 'REWARD_NOT_CLAIMABLE', 404]);
+    expect((await appApi('eva').post(`/special-arena/campaigns/${id}/prize/claim`, address)).status).toBe(404);
+    const [gift] = await q(`SELECT id FROM campaign_reward_allocations WHERE campaign_id = ${id} AND reward_type = 0`);
+    expect((await q(`SELECT blob_id FROM active_storage_attachments WHERE record_type = 'BxBlockEducationalGamification::CampaignRewardAllocation' AND record_id = ${gift.id}`))).toEqual([{ blob_id: 901n }]);
+    const ship = await admin.post(`/campaigns/${id}/rewards/${gift.id}/ship`, { trackingNumber: 'RO123' });
+    expect([200, 201]).toContain(ship.status);
+    expect((await item('periodic', 'eva', id)).result.prize).toMatchObject({ status: 'shipped', trackingNumber: 'RO123' });
+  }, 60_000);
+
+  it('closing: a deleted account wins nothing; a campaign Rails closed, one ended by the admin and one nobody played are all built', async () => {
+    const railsClosed = await liveCampaign('Closed by Rails', 'special', [1, 2]);
+    await play('special', 'hal', railsClosed, 1, 6);
+    await play('special', 'ivy', railsClosed, 1, 5);
+    await x(`UPDATE accounts SET status = 2 WHERE id = ${accountIds.hal}`);
+    await x(`UPDATE campaigns SET status = 2 WHERE id = ${railsClosed}`);
+    const byAdmin = await liveCampaign('Ended by the admin', 'special', [1, 2]);
+    const sid = (await startNo('special', 'ivy', byAdmin)).body.data.session.sessionId;
+    await answer('special', 'ivy', sid);
+    expect((await admin.put(`/campaigns/${byAdmin}`, { status: 2 })).status).toBe(200);
+    const empty = await liveCampaign('Nobody', 'special', [1, 2]);
+    await endNow(empty);
+
+    expect(await results().run()).toBeGreaterThanOrEqual(3);
+    for (const id of [railsClosed, byAdmin, empty]) expect((await q(`SELECT status, leaderboard_finalized AS f FROM campaigns WHERE id = ${id}`))[0]).toEqual({ status: 2, f: true });
+    expect(await q(`SELECT account_id, rank FROM campaign_reward_allocations WHERE campaign_id = ${railsClosed}`)).toEqual([{ account_id: BigInt(accountIds.ivy), rank: 2 }]);
+    expect(await item('special', 'ivy', byAdmin)).toMatchObject({ resultStatus: 'FINAL', attempt: { endedReason: 'campaign_closed', score: 10 }, result: { rank: 1, prize: { type: 'XP', status: 'credited' } } });
+    expect(await q(`SELECT 1 FROM campaign_leaderboards WHERE campaign_id = ${empty}`)).toEqual([]);
+    expect(await results().run()).toBe(0);
+  });
+
+  it('a campaign that ended before change 018 is left as it is; its students see it without a result', async () => {
+    await x(`INSERT INTO campaigns (id, name, arena_type, from_date, to_date, country_ids, grade_ids, lesson_selection_mode, status, lesson_ids, results_version, created_at, updated_at)
+             VALUES (950, 'Old Rails', 'periodic', ${NOW} - interval '20 days', ${NOW} - interval '10 days', '{1}', '{1}', 'manual', 2, '{1,2}', NULL, ${NOW}, ${NOW})`);
+    const [s] = await q(`INSERT INTO arena_sessions (account_id, campaign_id, arena_type, status, started_at, completed_at, created_at, updated_at) VALUES (${accountIds.eva}, 950, 1, 1, ${NOW} - interval '11 days', ${NOW} - interval '11 days', ${NOW}, ${NOW}) RETURNING id`);
+    await x(`INSERT INTO arena_attempts (arena_session_id, time_taken_in_seconds, status, is_retry, retry_count, xp_earned, created_at, updated_at) VALUES (${s.id}, 20, 0, false, 0, 110, ${NOW} - interval '11 days' + interval '60 seconds', ${NOW})`);
+    expect(await results().run()).toBe(0);
+    expect(await item('periodic', 'eva', 950)).toMatchObject({ state: 'ended', resultStatus: 'NONE', result: null, attempt: { score: 110, timeSeconds: 60 }, league: { name: 'ELITE', official: false } });
+  });
+
+  it('a live campaign already played in the old app: that was attempt 1, two more are left, and it counts if it is the best', async () => {
+    const id = await liveCampaign('From Rails', 'periodic', [1, 2]);
+    const [s] = await q(`INSERT INTO arena_sessions (account_id, campaign_id, arena_type, status, started_at, completed_at, created_at, updated_at) VALUES (${accountIds.fay}, ${id}, 1, 1, ${NOW}, ${NOW}, ${NOW}, ${NOW}) RETURNING id`);
+    await x(`INSERT INTO arena_attempts (arena_session_id, time_taken_in_seconds, status, is_retry, retry_count, xp_earned, created_at, updated_at) VALUES (${s.id}, 20, 0, false, 0, 30, ${NOW}, ${NOW})`);
+    expect((await startNo('periodic', 'fay', id)).body).toMatchObject({ code: 'ALREADY_ATTEMPTED', errors: { nextAttempt: ['2'] } });
+    const second = await play('periodic', 'fay', id, 2, 2);
+    expect(second.session).toMatchObject({ attemptNumber: 2, bestScore: 30, xp: { entry: 0, answers: 20, credited: 0 } });
+    await endNow(id);
+    expect(await results().build(BigInt(id))).toBe(true);
+    expect((await q(`SELECT xp, attempts_used, arena_session_id FROM campaign_leaderboards WHERE campaign_id = ${id}`))[0]).toEqual({ xp: 30, attempts_used: 2, arena_session_id: s.id });
+  });
+
+  it.each(['periodic', 'special'] as const)('%s: the list by section, one shape for every campaign and for both arenas; drafts never shown; results paged', async (kind) => {
+    await x(`UPDATE campaigns SET to_date = ${NOW} - interval '1 day', status = 2 WHERE arena_type = '${kind}' AND status = 1 AND to_date > ${NOW}`);
+    const soon = await liveCampaign(`${kind} played soon`, kind, [1, 2]);
+    const later = await liveCampaign(`${kind} not played`, kind, [1, 2]);
+    await x(`UPDATE campaigns SET to_date = ${NOW} + interval '1 day' WHERE id = ${soon}`);
+    const draft = await admin.post('/campaigns', { name: `${kind} draft`, arenaType: kind, fromDate: inMinutes(120), toDate: inMinutes(1440), status: 0, ...base, lessonIds: [1, 2] });
+    expect(draft.status).toBe(201);
+    const next = await liveCampaign(`${kind} next`, kind, [1, 2]);
+    await x(`UPDATE campaigns SET from_date = ${NOW} + interval '2 hours' WHERE id = ${next}`);
+    await play(kind, 'eva', soon, 1, 2);
+
+    const list = (await appApi('eva').get(`/${kind}-arena/campaigns`)).body.data;
+    const ids = (l: any[]) => l.map((c) => c.id);
+    expect(ids(list.sections.liveNotAttempted)).toEqual([later]);
+    expect(ids(list.sections.liveAttempted)).toEqual([soon]);
+    expect(ids(list.sections.upcoming)).toEqual([next]);
+    expect(ids(list.campaigns)).toEqual([soon, later, next]);
+    expect(list.featuredCampaignId).toBe(soon);
+    expect(list.sections.upcoming[0]).toMatchObject({ state: 'upcoming', canStart: false, attempts: { used: 0, left: 3, next: 1, nextSeconds: null }, resultStatus: 'NONE' });
+    const all = Object.values(list.sections).flat() as any[];
+    expect(all.map((c) => c.name)).not.toContain(`${kind} draft`);
+    expect((await appApi('eva').get(`/${kind}-arena/campaigns/${draft.body.data.id}`)).status).toBe(404);
+    const shape = Object.keys(all[0]).sort();
+    expect(shape).toEqual(['attempt', 'attempts', 'bestAttempt', 'canResume', 'canStart', 'fromDate', 'id', 'league', 'name', 'questionCount', 'result', 'resultStatus', 'sponsors', 'startsInSeconds', 'state', 'timeLimitSeconds', 'toDate', 'windowRemainingSeconds']);
+    for (const c of all) expect(Object.keys(c).sort()).toEqual(shape);
+
+    // Closed ones: the ones the student played only, all of them in /results.
+    const page = (await appApi('eva').get(`/${kind}-arena/results?perPage=2`)).body.data;
+    expect([page.page, page.perPage, page.total]).toEqual([1, 2, list.closedTotal]);
+    expect(page.results.every((c: any) => c.state === 'ended' && c.attempts.used > 0)).toBe(true);
+    expect((await appApi('eva').get(`/${kind}-arena/results?perPage=99`)).status).toBe(422);
+    // Not reachable through the other arena.
+    const other = kind === 'periodic' ? 'special' : 'periodic';
+    expect((await appApi('eva').get(`/${other}-arena/campaigns/${soon}`)).status).toBe(404);
   });
 });

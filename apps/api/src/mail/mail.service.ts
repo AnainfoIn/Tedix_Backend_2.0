@@ -59,6 +59,11 @@ export class MailService implements OnModuleInit {
 
   /** Sends one email. Returns false (and logs why) instead of throwing, so a mail outage never loses an account. */
   async send(original: MailMessage): Promise<boolean> {
+    // Guest accounts (app-api/guest) have a reserved address that can never receive mail.
+    if (/@guest\.invalid$/i.test(original.to)) {
+      this.logger.warn('Email to a guest account address not sent');
+      return false;
+    }
     const message = this.redirect(original);
     const transport = this.env.mail.transport;
     try {

@@ -478,7 +478,7 @@ describe('Training Arena flow (service, fake database)', () => {
     expect(db.attempts[0].time).toBe(200);
   });
 
-  it('pause keeps the time left; paused runs refuse actions; resume never counts the time away; used up: time_up, timeout, never resumed', async () => {
+  it('pause keeps the time left; paused runs refuse actions; resume counts no paused time and 60 s at most of a lost pause; used up: time_up, timeout, never resumed', async () => {
     const { service, db, item, rid, answer } = setup();
     const { session } = await startRun(service, 7n, 7n, false);
     db.gap = 200;
@@ -492,10 +492,10 @@ describe('Training Arena flow (service, fake database)', () => {
     // Resumed after a day: the time away is not counted, 70 seconds are left.
     const back = await startRun(service, 7n, 7n, false);
     expect(back.session).toMatchObject({ sessionId: session.sessionId, resumed: true, paused: false, timeSpentSeconds: 230 });
-    // Left active without a pause call (app killed), then opened again: still nothing counted for the gap.
+    // Left active without a pause call (app killed), then opened again: 60 s of the gap at most is counted.
     const again = await startRun(service, 7n, 7n, false);
-    expect(again.session).toMatchObject({ sessionId: session.sessionId, resumed: true, timeSpentSeconds: 230 });
-    // 80 seconds on question 2: the 70 left run out before the answer, which is not taken.
+    expect(again.session).toMatchObject({ sessionId: session.sessionId, resumed: true, timeSpentSeconds: 290 });
+    // 80 seconds on question 2: the 10 left run out before the answer, which is not taken.
     db.gap = 80;
     const requestId = rid();
     const up: any = await answer(session.sessionId, 2, true, requestId);

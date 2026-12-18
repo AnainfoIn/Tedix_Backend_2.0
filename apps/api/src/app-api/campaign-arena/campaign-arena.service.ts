@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomInt } from 'crypto';
+import { z } from 'zod';
 import { hasDbChange } from '../../common/db-changes';
 import { AppEnv } from '../../config/env';
 import { APP_ENV } from '../../config/env.module';
@@ -22,7 +23,6 @@ import {
   writeRailsAttempt,
 } from '../common/competition-run';
 import { exerciseState, progressOf, sessionFields } from '../common/exercise-session';
-import { afterSessionEnded } from '../common/subject-tier';
 import { formatTime, planSlots, rngOf } from '../common/question-plan';
 import { ContentVersionsService } from '../lesson/content-versions.service';
 import { ExerciseContent, loadExercisesByIds } from '../lesson/exercise-content';
@@ -31,9 +31,11 @@ import { OptionKeys } from '../lesson/option-keys';
 import { ImageLinks, toPublic, withImages } from '../lesson/public-view';
 import { SponsorsService } from '../sponsors/sponsors.service';
 import { XpService } from '../xp/xp.service';
+import type { claimSchema, resultsQuery } from './campaign-arena.schemas';
 import { CAMPAIGN_QUESTION_COUNT, campaignPlanOf, readStoredPlan, StoredPlan, storedPlanOf } from './campaign-plan';
 import {
   ACCESS_MESSAGE,
+  AccessState,
   accessOf,
   ArenaInfo,
   ArenaKind,
@@ -43,12 +45,17 @@ import {
   CAMPAIGN_FLOW_VERSION,
   CAMPAIGN_STATUS,
   CAMPAIGN_TIME_LIMIT_SECONDS,
-  DeadlineState,
-  endOf,
-  remainingOf,
-  stretchOf,
+  bestOf,
+  creditedOf,
+  creditOf,
+  LeagueName,
+  leagueOf,
+  MAX_ATTEMPTS,
 } from './campaign-arena.rules';
-import { endArenaSession } from './campaign-arena.sessions';
+import { CreditMode } from '../common/challenge-clock';
+import { ARENA_CLOCK_COLUMNS, arenaCredit, arenaRemaining, endArenaSession, tierAfterAttempt } from './campaign-arena.sessions';
+import { PRIZE_STATUS, PRIZE_TYPE, REWARD_TYPE_NAME } from './campaign-results.rules';
+import { ALLOCATION_CLASS, CampaignResultsService, closingLock, rankedAttempts, SESSION_SCORE } from './campaign-results.service';
 
 type Tx = Prisma.TransactionClient;
 type Db = Tx | PrismaService;
@@ -62,6 +69,8 @@ const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
 const LIMIT = Prisma.raw(`interval '${CAMPAIGN_TIME_LIMIT_SECONDS} seconds'`);
 /** Leaderboard rows shown (the student's own row is always added). */
 const LEADERBOARD_SIZE = 50;
+/** Closed campaigns in the list; GET /{arena}/results has them all. */
+const CLOSED_IN_LIST = 5;
 
 interface SessionRow {
   id: bigint;
@@ -76,13 +85,24 @@ interface SessionRow {
   ended_reason: string | null;
   paused_at: Date | null;
   gap_seconds: number;
-  time_left: number;
+  /** Active seconds used of the 5 minutes, and seconds left of the campaign (common/challenge-clock.ts). */
+  used_seconds: number;
+  clock_paused: boolean;
   window_left: number;
-  ends_at: Date | null;
   campaign_status: number;
   campaign_name: string;
   to_date: Date;
   entry_xp: number;
+  attempt_number: number;
+  attempts_used: number;
+  score: number;
+  /** The student's best score in the other attempts of the campaign. */
+  other_best: number;
+  /** The best score of the attempts before this one: what its answers must go past to be credited. */
+  earlier_best: number;
+  questions: number;
+  finalized: boolean;
+  official_league: string | null;
 }
 interface ItemRow extends RunItemRow {
   lesson_id: bigint;
@@ -107,16 +127,22 @@ const ENDED_REASON = Prisma.sql`CASE WHEN s.status = ${ARENA_STATUS.started} THE
     WHEN s.ended_reason IS NOT NULL THEN s.ended_reason
     WHEN s.status = ${ARENA_STATUS.completed} THEN 'completed'
     WHEN s.status = ${ARENA_STATUS.exited} THEN 'exited'
-    WHEN s.started_at + ${LIMIT} <= LEAST(c.to_date, COALESCE(s.completed_at, c.to_date)) THEN 'time_limit'
+    WHEN s.flow_version IS DISTINCT FROM ${CAMPAIGN_FLOW_VERSION} AND s.started_at + ${LIMIT} <= LEAST(c.to_date, COALESCE(s.completed_at, c.to_date)) THEN 'time_limit'
     WHEN c.to_date <= COALESCE(s.completed_at, c.to_date) THEN 'campaign_ended'
     ELSE 'campaign_closed' END`;
 const sessionColumns = (arena: ArenaInfo) => Prisma.sql`s.id, s.account_id, s.campaign_id, s.arena_type, s.status, s.started_at, s.completed_at, s.flow_version,
-  s.language_id, ${ENDED_REASON} AS ended_reason, s.paused_at,
-  GREATEST(0, EXTRACT(EPOCH FROM (${NOW} - COALESCE(s.last_activity_at, s.started_at, ${NOW}))))::int AS gap_seconds,
-  FLOOR(EXTRACT(EPOCH FROM ((s.started_at + ${LIMIT}) - ${NOW})))::int AS time_left,
-  FLOOR(EXTRACT(EPOCH FROM (c.to_date - ${NOW})))::int AS window_left,
-  LEAST(s.started_at + ${LIMIT}, c.to_date) AS ends_at,
-  c.status AS campaign_status, c.name AS campaign_name, c.to_date, ${entryXpOf(arena)} AS entry_xp`;
+  s.language_id, ${ENDED_REASON} AS ended_reason, s.paused_at, ${ARENA_CLOCK_COLUMNS},
+  c.status AS campaign_status, c.name AS campaign_name, c.to_date, ${entryXpOf(arena)} AS entry_xp, s.attempt_number, s.score_xp AS score,
+  (SELECT COUNT(*)::int FROM arena_sessions n WHERE n.account_id = s.account_id AND n.campaign_id = s.campaign_id) AS attempts_used,
+  ${bestOther(Prisma.sql`o.id <> m.id`)} AS other_best, ${bestOther(Prisma.sql`o.id < m.id`)} AS earlier_best,
+  COALESCE(jsonb_array_length(c.question_plan->'slots'), ${CAMPAIGN_QUESTION_COUNT}::int) AS questions, (c.leaderboard_finalized IS TRUE) AS finalized,
+  (SELECT l.league FROM campaign_leaderboards l WHERE l.campaign_id = s.campaign_id AND l.account_id = s.account_id LIMIT 1) AS official_league`;
+/** The best score among the student's other attempts `o` of the session's campaign (`m` = the session itself). */
+function bestOther(which: Prisma.Sql) {
+  return Prisma.sql`(SELECT COALESCE(MAX(x.score), 0)::int FROM arena_sessions m JOIN arena_sessions o ON o.account_id = m.account_id AND o.campaign_id = m.campaign_id AND ${which},
+     LATERAL (SELECT CASE WHEN o.flow_version = ${CAMPAIGN_FLOW_VERSION} THEN o.score_xp ELSE (SELECT COALESCE(SUM(t.xp_earned), 0) FROM arena_attempts t WHERE t.arena_session_id = o.id) END AS score) x
+    WHERE m.id = s.id)`;
+}
 const ITEM_COLUMNS = Prisma.sql`id, position, lesson_id, micro_lesson_id, exercise_id, content_version_id, seed, generated, state, attempts, retry_count,
   hint_used, step_progress, final_answer, final_correct, xp_awarded, time_spent_seconds, last_request_id, last_response`;
 /**
@@ -130,19 +156,34 @@ const audienceOf = (a: Audience) => Prisma.sql`
   AND (${named('city_ids')} OR ${a.city}::text = ANY(c.city_ids))
   AND (${named('school_ids')} OR ${a.school}::text = ANY(c.school_ids))`;
 
-const deadlineOf = (s: SessionRow): DeadlineState => ({
-  closed: s.campaign_status === CAMPAIGN_STATUS.closed,
-  timeLeft: s.time_left,
-  windowLeft: s.window_left,
-  gapSeconds: s.gap_seconds,
-  paused: !!s.paused_at,
-});
+/** The student has a session of campaign `c`. */
+const playedBy = (accountId: bigint) => Prisma.sql`EXISTS (SELECT 1 FROM arena_sessions p WHERE p.campaign_id = c.id AND p.account_id = ${accountId})`;
+/** What the list, the campaign page and the results read of campaign `c`. */
+const CAMPAIGN_COLUMNS = Prisma.sql`c.id, c.name, c.from_date, c.to_date, c.question_plan, c.results_version, (c.leaderboard_finalized IS TRUE) AS finalized,
+  (c.status = ${CAMPAIGN_STATUS.closed} OR c.to_date <= ${NOW}) AS over,
+  GREATEST(0, CEIL(EXTRACT(EPOCH FROM (c.from_date - ${NOW}))))::int AS starts_in,
+  FLOOR(EXTRACT(EPOCH FROM (c.to_date - ${NOW})))::int AS window_left`;
+
+/** The session's clock: the seconds to credit and why it must end (common/challenge-clock.ts via campaign-arena.sessions.ts). */
+const creditNow = (s: SessionRow, mode: CreditMode) => arenaCredit(s, s.campaign_status === CAMPAIGN_STATUS.closed, mode);
+/** When the session ends at the latest if the student keeps going now (paused: the campaign's end). */
+const endsAtOf = (s: SessionRow) => {
+  const end = s.to_date.getTime();
+  const left = arenaRemaining(s);
+  return new Date(s.paused_at || left >= s.window_left ? end : Math.min(end, Date.now() + left * 1000)).toISOString();
+};
+
+/** The league the app shows: while the campaign runs, from the best score so far; once official, the one saved then. */
+const leagueView = (score: number, questions: number, official: boolean, saved?: string | null) => {
+  const l = leagueOf(score, questions);
+  return official ? { name: (saved?.toUpperCase() as LeagueName | undefined) ?? l.name, official, next: null, pointsToNext: null } : { name: l.name, official, next: l.next, pointsToNext: l.pointsToNext };
+};
 
 const notFound = (what: string) => new AppError(404, 'NOT_FOUND', `${what} not found`);
 const endedMessage = (arena: ArenaInfo): Record<string, string> => ({
-  completed: `This ${arena.label} competition is completed.`,
-  exited: `This ${arena.label} competition was left: it can be played only once.`,
-  time_limit: `The 5 minutes of this ${arena.label} competition are over.`,
+  completed: `This ${arena.label} attempt is completed.`,
+  exited: `This ${arena.label} attempt was left: it cannot be continued.`,
+  time_limit: `The 5 minutes of this ${arena.label} attempt are over.`,
   campaign_ended: `This ${arena.label} competition has ended.`,
   campaign_closed: `This ${arena.label} competition was closed.`,
 });
@@ -153,8 +194,9 @@ const sessionClosed = (arena: ArenaInfo, s: SessionRow) =>
  * Periodic Arena and Special Arena (campaign-arena.rules.ts): one service, the arena given by each call. The same building
  * blocks as Weekly Challenge and Training Arena (frozen content versions, opaque option keys, grading on the server,
  * retries, requestId idempotency, the shared exercise actions and Rails attempt rows, the XP service), with the campaign's
- * 20 frozen questions, two server clocks that never pause (5 minutes and the campaign's end), the entry rules (free entries,
- * subscriptions) and the leaderboard.
+ * 20 frozen questions, up to 3 attempts with the best one counting, two server clocks that never pause (5 minutes and the
+ * campaign's end), the entry rules (free entries, subscriptions), the league and the leaderboard. Closing a campaign, its
+ * winners and prizes: campaign-results.service.ts.
  */
 @Injectable()
 export class CampaignArenaService {
@@ -164,6 +206,7 @@ export class CampaignArenaService {
     private readonly xp: XpService,
     private readonly storage: StorageService,
     private readonly sponsors: SponsorsService,
+    private readonly results: CampaignResultsService,
     @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
@@ -178,8 +221,8 @@ export class CampaignArenaService {
   }
 
   private async ready(arena: ArenaInfo) {
-    if (!(await hasDbChange(this.prisma, 'campaignArenas'))) {
-      throw new AppError(503, 'NEEDS_DB_CHANGE', `${arena.label} needs database changes 007, 012 and 014 (content_versions, arena_session_items, campaigns.question_plan).`);
+    if (!(await hasDbChange(this.prisma, 'arenaAttempts'))) {
+      throw new AppError(503, 'NEEDS_DB_CHANGE', `${arena.label} needs database changes 007, 012, 014 and 018 (content_versions, arena_session_items, campaigns.question_plan, arena_sessions.attempt_number).`);
     }
   }
 
@@ -203,68 +246,236 @@ export class CampaignArenaService {
   // ------------------------------------------------------------------ campaigns
 
   /**
-   * The arena's published campaigns the student sees (their audience) that have not ended: live ones and upcoming ones
-   * (with the countdown to their start), soonest ending first; each with its active sponsors, question count and the
-   * student's one attempt. Sessions past a clock are ended first.
+   * The arena's campaigns for the student, each in the same shape (item):
+   * - `sections`: live ones not played yet, live ones played, upcoming ones (published, the start still ahead; drafts are
+   *   never shown) and the latest closed ones the student played, with their official result;
+   * - `featuredCampaignId`: the one for the main card: the live one ending soonest that can still be played, else the next one;
+   * - `campaigns`: the live and upcoming ones in one list, as before the sections.
+   * The student's sessions past a clock are ended first.
    */
   async list(kind: ArenaKind, accountId: bigint) {
     const arena = ARENAS[kind];
     await this.ready(arena);
     const audience = await this.audienceOf(this.prisma, accountId);
+    await this.settleOpen(arena, accountId);
     const rows = await this.prisma.$queryRaw<Row[]>`
-      SELECT c.id, c.name, c.from_date, c.to_date, c.question_plan,
-        GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (c.from_date - ${NOW}))))::int AS starts_in,
-        FLOOR(EXTRACT(EPOCH FROM (c.to_date - ${NOW})))::int AS window_left
-      FROM campaigns c
+      SELECT ${CAMPAIGN_COLUMNS} FROM campaigns c
       WHERE c.arena_type = ${kind} AND c.status = ${CAMPAIGN_STATUS.published} AND c.to_date > ${NOW} AND ${audienceOf(audience)}
       ORDER BY c.from_date <= ${NOW} DESC, c.to_date, c.id`;
-    const ids = rows.map((r) => BigInt(r.id));
-    await this.settleOpen(arena, accountId, ids);
-    const sessions = ids.length
-      ? await this.prisma.$queryRaw<Row[]>`
-          SELECT DISTINCT ON (s.campaign_id) s.id, s.campaign_id, s.status, ${ENDED_REASON} AS ended_reason, s.flow_version
-          FROM arena_sessions s JOIN campaigns c ON c.id = s.campaign_id
-          WHERE s.account_id = ${accountId} AND s.campaign_id = ANY(${ids}::bigint[]) ORDER BY s.campaign_id, s.id DESC`
-      : [];
-    const sessionOf = new Map(sessions.map((s) => [String(s.campaign_id), s]));
-    const sponsorsOf = await this.sponsors.ofCampaigns(ids, kind);
+    const closed = await this.closedOf(arena, accountId, CLOSED_IN_LIST, 0);
     const access = await this.access(kind, accountId);
+    const items = await this.itemsOf(arena, accountId, [...rows, ...closed.rows], access);
+    const campaigns = items.slice(0, rows.length);
+    const live = campaigns.filter((c) => c.state === 'live');
+    const upcoming = campaigns.filter((c) => c.state === 'upcoming').sort((a, b) => a.startsInSeconds - b.startsInSeconds || a.id - b.id);
     return {
+      serverTime: new Date().toISOString(),
       access,
-      campaigns: rows.map((r) => {
-        const s = sessionOf.get(String(r.id));
-        const live = r.starts_in === 0;
-        const plan = readStoredPlan(r.question_plan);
-        return {
-          id: Number(r.id),
-          name: r.name,
-          state: live ? 'live' : 'upcoming',
-          fromDate: r.from_date.toISOString(),
-          toDate: r.to_date.toISOString(),
-          startsInSeconds: r.starts_in,
-          windowRemainingSeconds: Math.max(0, r.window_left),
-          questionCount: plan?.slots.length ?? CAMPAIGN_QUESTION_COUNT,
-          timeLimitSeconds: CAMPAIGN_TIME_LIMIT_SECONDS,
-          sponsors: sponsorsOf.get(String(r.id)) ?? [],
-          attempt: s ? { sessionId: Number(s.id), status: ARENA_STATUS_NAME[s.status] ?? 'exited', endedReason: s.ended_reason ?? null, completed: s.status === ARENA_STATUS.completed } : null,
-          canStart: live && !s && access.canEnter,
-          canResume: !!s && s.status === ARENA_STATUS.started && s.flow_version === CAMPAIGN_FLOW_VERSION,
-        };
-      }),
+      featuredCampaignId: (live.find((c) => c.canResume || c.attempts.left > 0) ?? upcoming[0])?.id ?? null,
+      sections: {
+        liveNotAttempted: live.filter((c) => !c.attempt),
+        liveAttempted: live.filter((c) => !!c.attempt),
+        upcoming,
+        closed: items.slice(rows.length),
+      },
+      closedTotal: closed.total,
+      campaigns,
     };
+  }
+
+  /** One campaign in the shape of the list: the student's audience, or one they played. */
+  async campaign(kind: ArenaKind, accountId: bigint, campaignId: bigint) {
+    const arena = ARENAS[kind];
+    await this.ready(arena);
+    await this.settleOpen(arena, accountId);
+    const audience = await this.audienceOf(this.prisma, accountId);
+    const rows = await this.prisma.$queryRaw<Row[]>`
+      SELECT ${CAMPAIGN_COLUMNS} FROM campaigns c
+      WHERE c.id = ${campaignId} AND c.arena_type = ${kind} AND c.status <> ${CAMPAIGN_STATUS.draft} AND (${audienceOf(audience)} OR ${playedBy(accountId)})`;
+    if (!rows.length) throw notFound(`${arena.label} competition`);
+    return (await this.itemsOf(arena, accountId, rows, await this.access(kind, accountId)))[0];
+  }
+
+  /** The closed campaigns the student played, the latest first, with their official results. */
+  async closedCampaigns(kind: ArenaKind, accountId: bigint, query: z.output<typeof resultsQuery>) {
+    const arena = ARENAS[kind];
+    await this.ready(arena);
+    await this.settleOpen(arena, accountId);
+    const closed = await this.closedOf(arena, accountId, query.perPage, (query.page - 1) * query.perPage);
+    return { results: await this.itemsOf(arena, accountId, closed.rows, await this.access(kind, accountId)), page: query.page, perPage: query.perPage, total: closed.total };
+  }
+
+  private async closedOf(arena: ArenaInfo, accountId: bigint, limit: number, offset: number) {
+    const where = Prisma.sql`c.arena_type = ${arena.kind} AND (c.status = ${CAMPAIGN_STATUS.closed} OR (c.status = ${CAMPAIGN_STATUS.published} AND c.to_date <= ${NOW})) AND ${playedBy(accountId)}`;
+    const [{ total }] = await this.prisma.$queryRaw<{ total: number }[]>`SELECT COUNT(*)::int AS total FROM campaigns c WHERE ${where}`;
+    const rows = total
+      ? await this.prisma.$queryRaw<Row[]>`SELECT ${CAMPAIGN_COLUMNS} FROM campaigns c WHERE ${where} ORDER BY LEAST(c.to_date, c.updated_at) DESC, c.id DESC LIMIT ${limit} OFFSET ${offset}`
+      : [];
+    return { rows, total };
+  }
+
+  /**
+   * Campaigns as the app shows them, every field always there: the attempts (3 at most, the latest, the best one ended), the
+   * league (provisional until the results are built, then the official one), where the result stands, and the result.
+   */
+  private async itemsOf(arena: ArenaInfo, accountId: bigint, rows: Row[], access: AccessState) {
+    if (!rows.length) return [];
+    const ids = rows.map((r) => BigInt(r.id));
+    const sessions = await this.prisma.$queryRaw<Row[]>`
+      SELECT s.id, s.campaign_id, s.status, s.started_at, s.completed_at, s.flow_version, ${ENDED_REASON} AS ended_reason, x.score, x.seconds, x.finished,
+             (ROW_NUMBER() OVER (PARTITION BY s.campaign_id ORDER BY s.id))::int AS attempt_number
+        FROM arena_sessions s JOIN campaigns c ON c.id = s.campaign_id, ${SESSION_SCORE}
+       WHERE s.account_id = ${accountId} AND s.campaign_id = ANY(${ids}::bigint[]) ORDER BY s.id`;
+    const sponsorsOf = await this.sponsors.ofCampaigns(ids, arena.kind);
+    const resultsOf = await this.resultsOf(accountId, rows.filter((r) => r.finalized).map((r) => BigInt(r.id)));
+    this.results.kick(rows.filter((r) => r.over && !r.finalized && r.results_version != null).map((r) => r.id));
+    return rows.map((r) => {
+      const questions = readStoredPlan(r.question_plan)?.slots.length ?? CAMPAIGN_QUESTION_COUNT;
+      const attempts = sessions.filter((s) => String(s.campaign_id) === String(r.id)).map((s) => ({
+        sessionId: Number(s.id),
+        attemptNumber: s.attempt_number as number,
+        status: ARENA_STATUS_NAME[s.status] ?? 'exited',
+        endedReason: (s.ended_reason ?? null) as string | null,
+        completed: s.status === ARENA_STATUS.completed,
+        score: s.score as number,
+        timeSeconds: s.seconds as number,
+        startedAt: (s.started_at as Date | null)?.toISOString() ?? null,
+        completedAt: (s.completed_at as Date | null)?.toISOString() ?? null,
+        finished: s.finished as number,
+        open: s.status === ARENA_STATUS.started,
+        resumable: s.status === ARENA_STATUS.started && s.flow_version === CAMPAIGN_FLOW_VERSION,
+      }));
+      const view = ({ finished: _f, open: _o, resumable: _r, ...a }: (typeof attempts)[number]) => a;
+      const latest = attempts[attempts.length - 1] ?? null;
+      const ended = attempts.filter((a) => !a.open);
+      const best = bestOf(ended);
+      const state = r.over ? 'ended' : r.starts_in > 0 ? 'upcoming' : 'live';
+      const left = state === 'ended' ? 0 : Math.max(0, MAX_ATTEMPTS - attempts.length);
+      const next = left > 0 && !latest?.open ? attempts.length + 1 : null;
+      const result = resultsOf.get(String(r.id)) ?? null;
+      const final = state === 'ended' && !!r.finalized;
+      const league = best ? leagueView(best.score, questions, final, result?.league) : null;
+      const played = attempts.length > 0;
+      return {
+        id: Number(r.id),
+        name: r.name as string,
+        state: state as 'live' | 'upcoming' | 'ended',
+        fromDate: (r.from_date as Date).toISOString(),
+        toDate: (r.to_date as Date).toISOString(),
+        startsInSeconds: state === 'ended' ? 0 : (r.starts_in as number),
+        windowRemainingSeconds: state === 'ended' ? 0 : Math.max(0, r.window_left),
+        questionCount: questions,
+        timeLimitSeconds: CAMPAIGN_TIME_LIMIT_SECONDS,
+        sponsors: sponsorsOf.get(String(r.id)) ?? [],
+        attempts: {
+          max: MAX_ATTEMPTS,
+          used: attempts.length,
+          left,
+          next,
+          nextSeconds: next && state === 'live' ? Math.max(0, Math.min(CAMPAIGN_TIME_LIMIT_SECONDS, r.window_left)) : null,
+          list: attempts.map((a) => ({ ...view(a), best: a === best })),
+        },
+        attempt: latest ? view(latest) : null,
+        bestAttempt: best ? { sessionId: best.sessionId, attemptNumber: best.attemptNumber, score: best.score, timeSeconds: best.timeSeconds } : null,
+        league,
+        resultStatus: !played
+          ? 'NONE'
+          : final
+            ? 'FINAL'
+            : state === 'ended'
+              ? r.results_version == null ? 'NONE' : 'CALCULATING'
+              : !best
+                ? 'NONE'
+                : left === 0 && !latest?.open ? 'WAITING' : 'PROVISIONAL',
+        result:
+          final && played
+            ? {
+                rank: result?.rank ?? null,
+                participants: result?.participants ?? 0,
+                league: league?.name ?? null,
+                score: best?.score ?? 0,
+                timeSeconds: best?.timeSeconds ?? 0,
+                attemptsUsed: attempts.length,
+                bestAttemptNumber: best?.attemptNumber ?? null,
+                prize: result?.prize ?? null,
+              }
+            : null,
+        canStart: state === 'live' && next != null && (played || access.canEnter),
+        canResume: state === 'live' && !!latest?.resumable,
+      };
+    });
+  }
+
+  /** The student's place and prize in campaigns whose results are built. */
+  private async resultsOf(accountId: bigint, ids: bigint[]) {
+    const out = new Map<string, { rank: number | null; participants: number; league: string | null; prize: Row | null }>();
+    if (!ids.length) return out;
+    const rows = await this.prisma.$queryRaw<Row[]>`
+      SELECT c.id, (SELECT COUNT(*)::int FROM campaign_leaderboards n WHERE n.campaign_id = c.id) AS participants, l.ranking, l.league
+      FROM campaigns c LEFT JOIN campaign_leaderboards l ON l.campaign_id = c.id AND l.account_id = ${accountId} WHERE c.id = ANY(${ids}::bigint[])`;
+    const prizes = await this.prisma.$queryRaw<Row[]>`
+      SELECT id, campaign_id, reward_type, prize_type, reward_gift_name, xp_amount, status, tracking_number
+      FROM campaign_reward_allocations WHERE account_id = ${accountId} AND campaign_id = ANY(${ids}::bigint[]) ORDER BY id DESC`;
+    const gifts = prizes.filter((p) => Number(p.prize_type) === PRIZE_TYPE.physical).map((p) => BigInt(p.id));
+    const images = gifts.length ? await this.storage.filesForMany(ALLOCATION_CLASS, gifts, ['reward_gift_image']).catch(() => new Map()) : new Map();
+    for (const r of rows) {
+      const p = prizes.find((x) => String(x.campaign_id) === String(r.id));
+      const gift = !!p && Number(p.prize_type) === PRIZE_TYPE.physical;
+      const status = PRIZE_STATUS[Number(p?.status ?? 0)] ?? 'pending';
+      out.set(String(r.id), {
+        rank: r.ranking == null ? null : Number(r.ranking),
+        participants: r.participants,
+        league: r.league ?? null,
+        prize: p
+          ? {
+              rewardType: REWARD_TYPE_NAME[Number(p.reward_type)] ?? null,
+              type: gift ? 'PHYSICAL' : 'XP',
+              name: gift ? (p.reward_gift_name ?? null) : null,
+              imageUrl: gift ? (images.get(String(p.id))?.reward_gift_image?.url ?? null) : null,
+              xpAmount: gift ? null : (p.xp_amount ?? null),
+              status,
+              canClaim: gift && status === 'pending',
+              trackingNumber: p.tracking_number ?? null,
+            }
+          : null,
+      });
+    }
+    return out;
+  }
+
+  /** The delivery address of a gift won in a closed campaign (Rails claim!): the admin then ships it. Answers the campaign. */
+  async claimPrize(kind: ArenaKind, accountId: bigint, campaignId: bigint, body: z.output<typeof claimSchema>) {
+    const arena = ARENAS[kind];
+    await this.ready(arena);
+    await this.prisma.$transaction(async (tx) => {
+      const [p] = await tx.$queryRaw<Row[]>`
+        SELECT a.id, a.prize_type, a.status, c.leaderboard_finalized FROM campaign_reward_allocations a JOIN campaigns c ON c.id = a.campaign_id
+        WHERE a.campaign_id = ${campaignId} AND a.account_id = ${accountId} AND c.arena_type = ${kind} ORDER BY a.id DESC LIMIT 1 FOR UPDATE OF a`;
+      if (!p) throw new AppError(404, 'NOT_FOUND', `You have no prize in this ${arena.label} competition.`);
+      if (Number(p.prize_type) !== PRIZE_TYPE.physical) throw new AppError(409, 'REWARD_NOT_CLAIMABLE', 'XP prizes are added to your total automatically: there is nothing to claim.');
+      if (Number(p.status ?? 0) !== 0) throw new AppError(409, 'REWARD_NOT_CLAIMABLE', 'This gift was already claimed.');
+      await tx.$executeRaw`
+        UPDATE campaign_reward_allocations
+           SET status = 1, full_name = ${body.fullName}, email = ${body.email}, phone = ${body.phone}, address_line1 = ${body.addressLine1},
+               address_line2 = ${body.addressLine2 ?? null}, city = ${body.city}, country = ${body.country}, postal_code = ${body.postalCode},
+               claimed_at = ${NOW}, approved_at = ${NOW}, updated_at = ${NOW}
+         WHERE id = ${p.id}`;
+    });
+    return this.campaign(kind, accountId, campaignId);
   }
 
   // ------------------------------------------------------------------ sessions
 
   /**
-   * Enters the campaign: resumes the student's session while both clocks still run, or creates the one session with the
-   * campaign's questions (its frozen plan; one is frozen now for a campaign that has none, e.g. published by Rails) and
-   * takes the entry: the joining XP, and a free entry for a Periodic Arena student without subscription. Checked in this
-   * order, nothing created or used before all pass: the campaign is live (CAMPAIGN_NOT_AVAILABLE with the countdown when
-   * not started), not attempted (ALREADY_ATTEMPTED), questions can be made (availability NO_QUESTIONS, session null), the
-   * entry (PAYMENT_REQUIRED, with the access state).
+   * Starts or resumes an attempt. An attempt in progress is resumed while both clocks run, whatever was asked. Otherwise the
+   * first call enters the campaign: attempt 1, the joining XP, and a free entry for a Periodic Arena student without
+   * subscription; `attemptNumber` 2 or 3 starts that attempt (nothing charged), only when it is the next one. Without it, a
+   * campaign already played answers ALREADY_ATTEMPTED: a repeated or an old one-attempt call never uses up an attempt.
+   * Checked in this order, nothing created or used before all pass: an attempt is left and it is the one asked for
+   * (ALREADY_ATTEMPTED), the campaign is live (CAMPAIGN_NOT_AVAILABLE, with the countdown when not started), questions can be
+   * made (availability NO_QUESTIONS, session null), the entry for attempt 1 (PAYMENT_REQUIRED, with the access state).
    */
-  async start(kind: ArenaKind, accountId: bigint, campaignId: bigint) {
+  async start(kind: ArenaKind, accountId: bigint, campaignId: bigint, attemptNumber?: number) {
     const arena = ARENAS[kind];
     await this.ready(arena);
     this.secret(arena);
@@ -272,6 +483,8 @@ export class CampaignArenaService {
       async (tx) => {
         // Two taps, two devices, two campaigns at once: serialised per student (free entries are counted per student).
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`campaign-arena:${accountId}`}))`;
+        // Not while the campaign's results are being built: the attempt is created before (and ended by it) or refused after.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(${closingLock(campaignId)})`;
         const audience = await this.audienceOf(tx, accountId);
         const [campaign] = await tx.$queryRaw<Row[]>`
           SELECT c.id, c.status, c.lesson_ids::text[] AS lesson_ids, c.question_plan, c.from_date,
@@ -281,15 +494,28 @@ export class CampaignArenaService {
           WHERE c.id = ${campaignId} AND c.arena_type = ${kind} AND c.status <> ${CAMPAIGN_STATUS.draft} AND ${audienceOf(audience)}`;
         if (!campaign) throw notFound(`${arena.label} competition`);
 
-        const [existing] = await tx.$queryRaw<{ id: bigint; flow_version: number | null }[]>`
-          SELECT id, flow_version FROM arena_sessions WHERE account_id = ${accountId} AND campaign_id = ${campaignId} ORDER BY id DESC LIMIT 1`;
-        if (existing) {
-          if (existing.flow_version !== CAMPAIGN_FLOW_VERSION) return { attempted: { id: existing.id, reason: null as string | null } };
-          const s = await this.settle(tx, await this.ownSession(tx, arena, accountId, existing.id, true));
-          if (s.status !== ARENA_STATUS.started) return { attempted: { id: s.id, reason: s.ended_reason } };
-          await tx.$executeRaw`UPDATE arena_sessions SET paused_at = NULL, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${s.id}`;
-          return { sessionId: s.id, resumed: true, available: true };
+        const before = await tx.$queryRaw<{ id: bigint; flow_version: number | null; status: number }[]>`
+          SELECT id, flow_version, status FROM arena_sessions WHERE account_id = ${accountId} AND campaign_id = ${campaignId} ORDER BY id`;
+        const last = before[before.length - 1];
+        let lastReason: string | null = null;
+        if (last && last.flow_version === CAMPAIGN_FLOW_VERSION) {
+          const open = await this.ownSession(tx, arena, accountId, last.id, true);
+          if (open.status === ARENA_STATUS.started) {
+            // The time away: none when paused, 60 s at most otherwise. It may use up the 5 minutes (or the campaign ended).
+            const credit = creditNow(open, 'away');
+            if (!credit.end) {
+              await this.creditCurrent(tx, open.id, credit.seconds);
+              await tx.$executeRaw`UPDATE arena_sessions SET paused_at = NULL, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${open.id}`;
+              return { sessionId: open.id, resumed: true, available: true };
+            }
+            await endArenaSession(tx, open.id, credit.end, credit.seconds);
+          }
+          lastReason = (await this.ownSession(tx, arena, accountId, last.id)).ended_reason;
         }
+        const over = campaign.status === CAMPAIGN_STATUS.closed || !campaign.before_end;
+        const used = before.length;
+        const left = over ? 0 : Math.max(0, MAX_ATTEMPTS - used);
+        if (used >= MAX_ATTEMPTS || ((attemptNumber ?? 1) !== used + 1 && !(over && !used))) return { attempted: { id: last?.id ?? null, reason: lastReason, used, left } };
 
         const reason = campaign.status === CAMPAIGN_STATUS.closed ? 'closed' : !campaign.begun ? 'not_started' : !campaign.before_end ? 'ended' : null;
         if (reason) return { notAvailable: { reason, startsIn: campaign.starts_in as number, startsAt: (campaign.from_date as Date).toISOString() } };
@@ -297,19 +523,22 @@ export class CampaignArenaService {
         const plan = await this.planOf(tx, campaign);
         if (!plan) return { sessionId: null, resumed: false, available: false };
 
+        // The entry was taken with attempt 1: the next ones need no subscription and no free entry.
+        const entering = used === 0;
         const access = await this.access(kind, accountId, tx);
-        if (!access.canEnter) return { payment: access };
+        if (entering && !access.canEnter) return { payment: access };
+        const usesFreeEntry = entering && access.usesFreeEntry;
 
         const contents = new Map((await loadExercisesByIds(tx, [...new Set(plan.slots.map((s) => BigInt(s.exerciseId)))], audience.language)).map((c) => [c.exerciseId, c]));
-        const questions = planSlots(plan.slots.map((s) => contents.get(s.exerciseId) ?? null), rngOf(randomInt(1, 2 ** 31 - 1)));
+        const questions = planSlots(plan.slots.map((s) => contents.get(s.exerciseId) ?? null), rngOf(randomInt(1, 2 ** 31 - 1)), await this.seenTemplates(tx, before.map((b) => b.id)));
         if (!questions.length) return { sessionId: null, resumed: false, available: false };
         const lessonOf = new Map(plan.slots.map((s) => [s.exerciseId, s.lessonId]));
 
         const [session] = await tx.$queryRaw<{ id: bigint }[]>`
           INSERT INTO arena_sessions (account_id, campaign_id, arena_type, status, started_at, total_questions, shadow_unlocked, free_arena_pass,
-                                      created_at, updated_at, flow_version, language_id, last_activity_at)
-          VALUES (${accountId}, ${campaignId}, ${arena.arenaType}, ${ARENA_STATUS.started}, ${NOW}, 0, false, ${access.usesFreeEntry},
-                  ${NOW}, ${NOW}, ${CAMPAIGN_FLOW_VERSION}, ${audience.language}, ${NOW})
+                                      created_at, updated_at, flow_version, language_id, last_activity_at, attempt_number)
+          VALUES (${accountId}, ${campaignId}, ${arena.arenaType}, ${ARENA_STATUS.started}, ${NOW}, 0, false, ${usesFreeEntry},
+                  ${NOW}, ${NOW}, ${CAMPAIGN_FLOW_VERSION}, ${audience.language}, ${NOW}, ${used + 1})
           RETURNING id`;
         for (const [index, q] of questions.entries()) {
           const versionId = await this.versions.idFor(tx, 'exercise', q.content.exerciseId, audience.language ?? 0n, q.content);
@@ -319,24 +548,35 @@ export class CampaignArenaService {
                     ${versionId}, ${q.seed}, ${q.generated ? JSON.stringify(q.generated) : null}::jsonb)`;
         }
         // The entry: a free Periodic entry (Rails increment_freemium_attempt!, never for a subscriber), then the joining XP.
-        if (access.usesFreeEntry) {
+        if (usesFreeEntry) {
           await tx.$executeRaw`UPDATE accounts SET freemium_arena_attempts_count = COALESCE(freemium_arena_attempts_count, 0) + 1, updated_at = ${NOW} WHERE id = ${accountId}`;
         }
-        await this.xp.award(
-          tx,
-          accountId,
-          arena.entryKey,
-          { source_type: 'ArenaSession', source_id: Number(session.id), competition_type: arena.competitionType, campaign_id: Number(campaignId), source: 'app_v2' },
-          null,
-        );
+        if (entering) {
+          await this.xp.award(
+            tx,
+            accountId,
+            arena.entryKey,
+            { source_type: 'ArenaSession', source_id: Number(session.id), competition_type: arena.competitionType, campaign_id: Number(campaignId), source: 'app_v2' },
+            null,
+          );
+        }
         return { sessionId: session.id, resumed: false, available: true };
       },
       { timeout: 30_000 },
     );
     if ('attempted' in outcome && outcome.attempted) {
-      throw new AppError(409, 'ALREADY_ATTEMPTED', `You have already played this ${arena.label} competition: it can be played only once.`, {
-        sessionId: [String(outcome.attempted.id)],
-        ...(outcome.attempted.reason ? { endedReason: [outcome.attempted.reason] } : {}),
+      const { id, reason, used, left } = outcome.attempted;
+      const message = left
+        ? `The next attempt of this ${arena.label} competition is number ${used + 1}: send attemptNumber ${used + 1} to start it.`
+        : used >= MAX_ATTEMPTS
+          ? `You have used all ${MAX_ATTEMPTS} attempts of this ${arena.label} competition.`
+          : `You have already played this ${arena.label} competition, and it is over.`;
+      throw new AppError(409, 'ALREADY_ATTEMPTED', message, {
+        ...(id != null ? { sessionId: [String(id)] } : {}),
+        ...(reason ? { endedReason: [reason] } : {}),
+        attemptsUsed: [String(used)],
+        attemptsLeft: [String(left)],
+        ...(left ? { nextAttempt: [String(used + 1)] } : {}),
       });
     }
     if ('notAvailable' in outcome && outcome.notAvailable) {
@@ -358,6 +598,16 @@ export class CampaignArenaService {
     const availability = { campaignId: Number(campaignId), availability: available ? 'AVAILABLE' : 'NO_QUESTIONS', available };
     if (!('sessionId' in outcome) || outcome.sessionId == null) return { availability, session: null, exercises: [] };
     return { availability, ...(await this.view(kind, accountId, outcome.sessionId, outcome.resumed)) };
+  }
+
+  /** The Template questions the student already had in earlier attempts, by exercise. */
+  private async seenTemplates(tx: Tx, sessionIds: bigint[]): Promise<Map<number, ExerciseContent[]>> {
+    const seen = new Map<number, ExerciseContent[]>();
+    if (!sessionIds.length) return seen;
+    const rows = await tx.$queryRaw<{ exercise_id: bigint; generated: ExerciseContent }[]>`
+      SELECT exercise_id, generated FROM arena_session_items WHERE arena_session_id = ANY(${sessionIds}::bigint[]) AND generated IS NOT NULL ORDER BY id`;
+    for (const r of rows) seen.set(Number(r.exercise_id), [...(seen.get(Number(r.exercise_id)) ?? []), r.generated]);
+    return seen;
   }
 
   /**
@@ -404,30 +654,37 @@ export class CampaignArenaService {
     };
   }
 
-  /** Pause: the stretch on screen is credited and the session marked paused; the two clocks do NOT stop. */
+  /**
+   * Pause: the stretch on screen is credited and the session marked paused: its active time stops (the campaign's end does
+   * not). When that stretch uses up the 5 minutes, the session ends instead.
+   */
   async pause(kind: ArenaKind, accountId: bigint, sessionId: bigint) {
     const arena = ARENAS[kind];
     await this.ready(arena);
     return this.prisma.$transaction(async (tx) => {
       const session = await this.settle(tx, await this.ownSession(tx, arena, accountId, sessionId, true));
       if (session.status === ARENA_STATUS.started && !session.paused_at) {
-        await this.creditCurrent(tx, sessionId, stretchOf(deadlineOf(session)));
-        await tx.$executeRaw`UPDATE arena_sessions SET paused_at = ${NOW}, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
+        const credit = creditNow(session, 'call');
+        if (credit.end) await endArenaSession(tx, sessionId, credit.end, credit.seconds);
+        else {
+          await this.creditCurrent(tx, sessionId, credit.seconds);
+          await tx.$executeRaw`UPDATE arena_sessions SET paused_at = ${NOW}, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
+        }
       }
       const now = await this.ownSession(tx, arena, accountId, sessionId);
       return this.summary(now, await this.items(tx, sessionId));
     });
   }
 
-  /** Leave for good: answers and XP stay; it is not completed and can't be played again. */
+  /** Leave the attempt for good: answers, score and XP stay; it counts as used. */
   async exit(kind: ArenaKind, accountId: bigint, sessionId: bigint) {
     const arena = ARENAS[kind];
     await this.ready(arena);
     return this.prisma.$transaction(async (tx) => {
       const session = await this.ownSession(tx, arena, accountId, sessionId, true);
       if (session.status !== ARENA_STATUS.started) throw sessionClosed(arena, session);
-      const d = deadlineOf(session);
-      await endArenaSession(tx, sessionId, endOf(d) ?? 'exited', stretchOf(d));
+      const credit = creditNow(session, 'call');
+      await endArenaSession(tx, sessionId, credit.end ?? 'exited', credit.seconds);
       const done = await this.ownSession(tx, arena, accountId, sessionId);
       return this.summary(done, await this.items(tx, sessionId));
     });
@@ -436,7 +693,8 @@ export class CampaignArenaService {
   // ------------------------------------------------------------------ exercises
 
   /**
-   * One action on the current question. The clocks first: past the 5 minutes the action is not taken (`time_up`), past the
+   * One action on the current question. The clocks first: when the stretch since the last call uses up the 5 minutes of active
+   * time the action is not taken (`time_up`), past the
    * campaign's end or with the campaign closed neither (`campaign_ended`), and the session ends. Otherwise as the other
    * competitions (common/competition-run). The last finished question completes the session.
    */
@@ -453,10 +711,10 @@ export class CampaignArenaService {
       if (replay) return replay;
       if (session.status !== ARENA_STATUS.started) throw sessionClosed(arena, session);
 
-      const d = deadlineOf(session);
-      const end = endOf(d);
+      const credit = creditNow(session, 'call');
+      const end = credit.end;
       if (end) {
-        await endArenaSession(tx, sessionId, end, stretchOf(d));
+        await endArenaSession(tx, sessionId, end, credit.seconds);
         const ended = await this.ownSession(tx, arena, accountId, sessionId);
         const all = await this.items(tx, sessionId);
         const target = all.find((i) => !CLOSED.has(i.state) && rows.some((r) => r.id === i.id)) ?? all.find((i) => i.id === rows[rows.length - 1].id)!;
@@ -471,13 +729,13 @@ export class CampaignArenaService {
         await saveNotTaken(tx, TABLES, target, target.time_spent_seconds, body.requestId, fingerprint, response);
         return response;
       }
-      if (session.paused_at) throw new AppError(409, 'SESSION_PAUSED', `This ${arena.label} competition is paused: open it again (start) to continue. Its time keeps running.`);
+      if (session.paused_at) throw new AppError(409, 'SESSION_PAUSED', `This ${arena.label} competition is paused: open it again (start) to continue. Paused time does not count.`);
       const all = await this.items(tx, sessionId);
       const item = currentOf(all, rows);
 
       const content = item.generated ?? (await this.versions.get<ExerciseContent>(tx, [item.content_version_id])).get(String(item.content_version_id))!;
       const keys = this.keys(arena, item, content);
-      const next: ItemRow = { ...item, time_spent_seconds: item.time_spent_seconds + stretchOf(d) };
+      const next: ItemRow = { ...item, time_spent_seconds: item.time_spent_seconds + credit.seconds };
       const { result, extra } = await applyAction(item, next, action, body.answer, content, keys, (c) => this.imageLinks(c));
 
       let award = { baseXp: 0, creditedXp: 0, accountsEventPointId: null as bigint | null };
@@ -495,16 +753,24 @@ export class CampaignArenaService {
           lesson_id: Number(item.lesson_id),
           exercise_id: Number(item.exercise_id),
           position: item.position,
-        }));
+          attempt_number: session.attempt_number,
+          // Only what goes past the best earlier attempt of the campaign reaches the account.
+        }), creditOf(session.score, session.earlier_best));
         next.xp_awarded = award.baseXp;
       }
 
       const merged = all.map((i) => (i.id === item.id ? next : i));
+      if (CLOSED.has(next.state)) {
+        // The attempt's score (never boosted) and its ranking time: the active time used up to this answer (paused time not counted).
+        const activeSeconds = Math.min(CAMPAIGN_TIME_LIMIT_SECONDS, merged.reduce((sum, i) => sum + i.time_spent_seconds, 0));
+        await tx.$executeRaw`UPDATE arena_sessions SET score_xp = score_xp + ${award.baseXp}, score_seconds = ${activeSeconds} WHERE id = ${sessionId}`;
+      }
+
       if (CLOSED.has(next.state) && merged.every((i) => CLOSED.has(i.state))) {
         await tx.$executeRaw`
           UPDATE arena_sessions SET status = ${ARENA_STATUS.completed}, completed_at = ${NOW}, ended_reason = 'completed', paused_at = NULL, updated_at = ${NOW}
           WHERE id = ${sessionId} AND status = ${ARENA_STATUS.started}`;
-        await afterSessionEnded(tx, 'arena', sessionId);
+        await tierAfterAttempt(tx, sessionId);
       }
       await tx.$executeRaw`UPDATE arena_sessions SET last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
       const after = await this.ownSession(tx, arena, accountId, sessionId);
@@ -525,32 +791,30 @@ export class CampaignArenaService {
   // ------------------------------------------------------------------ leaderboard
 
   /**
-   * The campaign's leaderboard, as Rails ranks it (BuildCampaignLeaderboardsWorker): the XP of the answers (sum of
-   * arena_attempts.xp_earned; the joining XP does not count), then the time (lowest first). Live while the campaign runs;
-   * once Rails finalized it (campaign_leaderboards), those rows. The top 50 and the student's own row.
+   * The campaign's leaderboard: each student once, with their best attempt; score (joining XP not counted), then time, lowest
+   * first. Live while the campaign runs (an attempt in progress counts with what it has so far); once its results are built,
+   * the official one. The top 50 and the student's own row.
    */
   async leaderboard(kind: ArenaKind, accountId: bigint, campaignId: bigint) {
     const arena = ARENAS[kind];
     await this.ready(arena);
     const audience = await this.audienceOf(this.prisma, accountId);
     const [c] = await this.prisma.$queryRaw<Row[]>`
-      SELECT c.id, c.name, c.status, c.leaderboard_finalized, (c.to_date <= ${NOW}) AS ended FROM campaigns c
+      SELECT c.id, c.name, c.status, c.leaderboard_finalized, c.question_plan, c.results_version, (c.to_date <= ${NOW}) AS ended FROM campaigns c
       WHERE c.id = ${campaignId} AND c.arena_type = ${kind} AND c.status <> ${CAMPAIGN_STATUS.draft}
         AND (${audienceOf(audience)} OR EXISTS (SELECT 1 FROM arena_sessions s WHERE s.campaign_id = c.id AND s.account_id = ${accountId}))`;
     if (!c) throw notFound(`${arena.label} competition`);
     const finalized = !!c.leaderboard_finalized;
+    const questions = readStoredPlan(c.question_plan)?.slots.length ?? CAMPAIGN_QUESTION_COUNT;
+    if (!finalized && c.results_version != null && (c.ended || c.status === CAMPAIGN_STATUS.closed)) this.results.kick([c.id]);
+    // A leaderboard built by Rails (before change 018) has no time: the time its answers took.
     const ranked = finalized
       ? await this.prisma.$queryRaw<Row[]>`
-          SELECT l.account_id, l.xp::int AS xp, l.ranking::int AS rank,
-            (SELECT COALESCE(SUM(t.time_taken_in_seconds), 0)::int FROM arena_attempts t JOIN arena_sessions s ON s.id = t.arena_session_id
-              WHERE s.campaign_id = l.campaign_id AND s.account_id = l.account_id) AS time_seconds
+          SELECT l.account_id, l.xp::int AS score, l.ranking::int AS rank, l.league,
+            COALESCE(l.time_seconds, (SELECT COALESCE(SUM(t.time_taken_in_seconds), 0)::int FROM arena_attempts t JOIN arena_sessions s ON s.id = t.arena_session_id
+              WHERE s.campaign_id = l.campaign_id AND s.account_id = l.account_id)) AS seconds
           FROM campaign_leaderboards l WHERE l.campaign_id = ${campaignId} ORDER BY l.ranking, l.account_id`
-      : await this.prisma.$queryRaw<Row[]>`
-          SELECT account_id, xp, time_seconds, (ROW_NUMBER() OVER (ORDER BY xp DESC, time_seconds ASC, account_id))::int AS rank FROM (
-            SELECT s.account_id, COALESCE(SUM(t.xp_earned), 0)::int AS xp, COALESCE(SUM(t.time_taken_in_seconds), 0)::int AS time_seconds
-            FROM arena_attempts t JOIN arena_sessions s ON s.id = t.arena_session_id
-            WHERE s.campaign_id = ${campaignId} GROUP BY s.account_id) x
-          ORDER BY rank`;
+      : await this.prisma.$queryRaw<Row[]>`SELECT r.account_id, r.score, r.seconds, r.rank, NULL AS league FROM (${rankedAttempts(campaignId)}) r ORDER BY r.rank`;
     const top = ranked.slice(0, LEADERBOARD_SIZE);
     const mine = ranked.find((r) => BigInt(r.account_id) === accountId) ?? null;
     const people = [...new Set([...top, ...(mine ? [mine] : [])].map((r) => BigInt(r.account_id)))];
@@ -569,9 +833,10 @@ export class CampaignArenaService {
         accountId: Number(r.account_id),
         userName: n?.user_name ?? null,
         displayName: n?.display_name || [n?.first_name, n?.last_name].filter(Boolean).join(' ') || n?.user_name || null,
-        xp: Number(r.xp),
-        timeSeconds: Number(r.time_seconds),
-        time: formatTime(Number(r.time_seconds)),
+        xp: Number(r.score),
+        timeSeconds: Number(r.seconds),
+        time: formatTime(Number(r.seconds)),
+        league: (r.league as string | null)?.toUpperCase() ?? leagueOf(Number(r.score), questions).name,
         me: BigInt(r.account_id) === accountId,
       };
     };
@@ -588,22 +853,24 @@ export class CampaignArenaService {
 
   // ------------------------------------------------------------------ helpers
 
+  /**
+   * Ends the session when the campaign ended or was closed or its active time is used up (lazy, on reads). A read counts no
+   * time unless it ends the session (then the time away, 60 s at most).
+   */
   private async settle(tx: Tx, s: SessionRow): Promise<SessionRow> {
     if (s.status !== ARENA_STATUS.started) return s;
-    const d = deadlineOf(s);
-    const end = endOf(d);
-    if (!end) return s;
-    await endArenaSession(tx, s.id, end, stretchOf(d));
+    const credit = creditNow(s, 'away');
+    if (!credit.end) return s;
+    await endArenaSession(tx, s.id, credit.end, credit.seconds);
     return this.ownSession(tx, ARENAS[s.arena_type === ARENAS.special.arenaType ? 'special' : 'periodic'], s.account_id, s.id);
   }
 
-  /** The student's open sessions of this arena (list): ended when past a clock. */
-  private async settleOpen(arena: ArenaInfo, accountId: bigint, campaignIds: bigint[]) {
+  /** The student's attempts in progress of this arena: ended when past a clock, or when their campaign was closed. */
+  private async settleOpen(arena: ArenaInfo, accountId: bigint) {
     await this.prisma.$transaction(async (tx) => {
       const open = await tx.$queryRaw<SessionRow[]>`
         SELECT ${sessionColumns(arena)} FROM arena_sessions s JOIN campaigns c ON c.id = s.campaign_id
         WHERE s.account_id = ${accountId} AND s.arena_type = ${arena.arenaType} AND s.status = ${ARENA_STATUS.started} AND s.flow_version = ${CAMPAIGN_FLOW_VERSION}
-          AND (c.status = ${CAMPAIGN_STATUS.closed} OR s.started_at + ${LIMIT} <= ${NOW} OR c.to_date <= ${NOW} OR s.campaign_id = ANY(${campaignIds}::bigint[]))
         FOR UPDATE OF s`;
       for (const s of open) await this.settle(tx, s);
     });
@@ -621,6 +888,9 @@ export class CampaignArenaService {
     const started = session.status === ARENA_STATUS.started;
     const answersXp = items.reduce((s, i) => s + (i.xp_awarded ?? 0), 0);
     const entryXp = session.entry_xp ?? 0;
+    const credited = creditedOf(answersXp, session.earlier_best);
+    const bestScore = Math.max(session.other_best, answersXp);
+    const over = session.campaign_status === CAMPAIGN_STATUS.closed || session.window_left <= 0;
     return {
       ...sessionFields(
         {
@@ -637,12 +907,17 @@ export class CampaignArenaService {
       ),
       campaignId: Number(session.campaign_id),
       campaignName: session.campaign_name,
-      xpEarned: entryXp + answersXp,
-      xp: { entry: entryXp, answers: answersXp, total: entryXp + answersXp },
+      attemptNumber: session.attempt_number,
+      attemptsLeft: over ? 0 : Math.max(0, MAX_ATTEMPTS - session.attempts_used),
+      score: answersXp,
+      bestScore,
+      league: started ? null : leagueView(bestScore, session.questions, session.finalized, session.official_league),
+      xpEarned: entryXp + credited,
+      xp: { entry: entryXp, answers: answersXp, credited, total: entryXp + credited },
       progress: progressOf(items),
       timeLimitSeconds: CAMPAIGN_TIME_LIMIT_SECONDS,
-      remainingSeconds: started ? remainingOf(deadlineOf(session)) : 0,
-      endsAt: session.ends_at?.toISOString() ?? null,
+      remainingSeconds: started ? arenaRemaining(session) : 0,
+      endsAt: started ? endsAtOf(session) : null,
       campaignEndsAt: session.to_date.toISOString(),
     };
   }

@@ -30,13 +30,11 @@ import { OptionKeys } from '../lesson/option-keys';
 import { ImageLinks, toPublic, withImages } from '../lesson/public-view';
 import { ShadowRewardService } from '../rewards/shadow-reward.service';
 import { XpService } from '../xp/xp.service';
+import { ChallengeClock, ClockEnd, clockCredit, clockRemaining, CreditMode } from '../common/challenge-clock';
 import {
   CHALLENGE_STATUS,
   COMPETITION_TYPE,
-  DeadlineState,
-  endOf,
-  remainingOf,
-  stretchOf,
+  EndedReason,
   WEEKLY_CHALLENGES_PER_SHADOW,
   WEEKLY_FLOW_VERSION,
   WEEKLY_STATUS,
@@ -61,7 +59,6 @@ const TABLES: RunTables = {
 };
 const CLOSED = CLOSED_STATES;
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
-const LIMIT = Prisma.raw(`interval '${WEEKLY_TIME_LIMIT_SECONDS} seconds'`);
 /**
  * A session that counts for the monthly progress: completed, with its exercises answered. An old Rails session (one
  * question, flow_version NULL) counts only with its attempt row: Rails could mark a session completed without an answer
@@ -86,11 +83,10 @@ interface SessionRow {
   paused_at: Date | null;
   /** Seconds since the time mark (last_activity_at), by the database clock. */
   gap_seconds: number;
-  /** Seconds left of the 5 minutes and of the live window, by the database clock (negative once past). */
-  time_left: number;
+  /** Active seconds used of the 5 minutes: the sum of its exercises' time. */
+  used_seconds: number;
+  /** Seconds left of the live window, by the database clock (negative once past). */
   window_left: number;
-  /** When the session ends at the latest: the earlier of start + 5 minutes and the window end. */
-  ends_at: Date | null;
   challenge_status: number;
   title: string;
   lesson_id: bigint;
@@ -104,20 +100,37 @@ interface ItemRow extends RunItemRow {
 const SESSION_COLUMNS = Prisma.sql`s.id, s.account_id, s.weekly_challenge_id, s.status, s.started_at, s.completed_at, s.shadow_unlocked, s.flow_version,
   s.language_id, s.ended_reason, s.paused_at,
   GREATEST(0, EXTRACT(EPOCH FROM (${NOW} - COALESCE(s.last_activity_at, s.started_at, ${NOW}))))::int AS gap_seconds,
-  FLOOR(EXTRACT(EPOCH FROM ((s.started_at + ${LIMIT}) - ${NOW})))::int AS time_left,
+  (SELECT COALESCE(SUM(i.time_spent_seconds), 0) FROM weekly_challenge_session_items i WHERE i.weekly_challenge_session_id = s.id)::int AS used_seconds,
   FLOOR(EXTRACT(EPOCH FROM (w.week_end_date - ${NOW})))::int AS window_left,
-  LEAST(s.started_at + ${LIMIT}, w.week_end_date) AS ends_at,
   w.status AS challenge_status, w.title, w.lesson_id, w.week_end_date`;
 const ITEM_COLUMNS = Prisma.sql`id, position, lesson_id, micro_lesson_id, exercise_id, content_version_id, seed, generated, state, attempts, retry_count,
   hint_used, step_progress, final_answer, final_correct, xp_awarded, time_spent_seconds, last_request_id, last_response`;
 
-const deadlineOf = (s: SessionRow): DeadlineState => ({
+/** The session's clock: 5 minutes of active time, and the challenge's live window (common/challenge-clock.ts). */
+const clockOf = (s: SessionRow): ChallengeClock => ({
   closed: s.challenge_status === CHALLENGE_STATUS.closed,
-  timeLeft: s.time_left,
+  usedSeconds: s.used_seconds,
+  limitSeconds: WEEKLY_TIME_LIMIT_SECONDS,
   windowLeft: s.window_left,
   gapSeconds: s.gap_seconds,
   paused: !!s.paused_at,
 });
+const REASON: Record<ClockEnd, EndedReason> = { time_limit: 'time_limit', window: 'window_ended', closed: 'challenge_closed' };
+const creditOf = (s: SessionRow, mode: CreditMode) => {
+  const c = clockCredit(clockOf(s), mode);
+  return { seconds: c.seconds, end: c.end ? REASON[c.end] : null };
+};
+
+/**
+ * When the session ends at the latest if the student keeps going now: now + the active time left, never past the live
+ * window; paused, the window's end (its active time is kept).
+ */
+const endsAtOf = (s: SessionRow) => {
+  const windowEnd = s.week_end_date.getTime();
+  const left = clockRemaining(clockOf(s));
+  if (s.paused_at || left >= s.window_left) return new Date(windowEnd).toISOString();
+  return new Date(Math.min(windowEnd, Date.now() + left * 1000)).toISOString();
+};
 
 const notFound = (what: string) => new AppError(404, 'NOT_FOUND', `${what} not found`);
 const ENDED_MESSAGE: Record<string, string> = {
@@ -134,8 +147,8 @@ const sessionClosed = (s: SessionRow) =>
  * Weekly Challenge: the exercises an admin picked for a challenge, asked in their order, once per student. Same building
  * blocks as Puzzle Mix and Training Arena (frozen content versions, opaque option keys, grading on the server, retries,
  * requestId idempotency, the shared exercise actions and Rails attempt rows, XP service, Shadow reward), with its own
- * rules (weekly-challenge.rules.ts): two clocks that never pause, 5 minutes from the start and the live window, checked
- * on every call (a session past either one, or of a challenge closed meanwhile, is ended before anything else); one
+ * rules (weekly-challenge.rules.ts): 5 minutes of active time (paused time never counts) and the live window (real time),
+ * checked on every call (a session past either one, or of a challenge closed meanwhile, is ended before anything else); one
  * session per student and challenge; completed when every exercise is finished; the monthly progress and its Shadows.
  */
 @Injectable()
@@ -218,8 +231,9 @@ export class WeeklyChallengeService {
   // ------------------------------------------------------------------ sessions
 
   /**
-   * Opens the challenge: resumes the student's session while both clocks still run (paused or not; the time away
-   * still counted on the clocks, never on an exercise), or creates the one session with the challenge's exercises
+   * Opens the challenge: resumes the student's session while its live window is open and it has active time left (paused
+   * time never counts; a session left without a pause call gets 60 s of the time away at most), or creates the one
+   * session with the challenge's exercises
    * frozen in their order. A challenge is attempted once: when the student already has a session that ended
    * (completed, left, timed out, closed), or a Rails one, ALREADY_ATTEMPTED. A challenge that is not live (not
    * published, not begun, ended or closed) answers CHALLENGE_NOT_AVAILABLE and nothing is created; one whose exercises
@@ -247,10 +261,20 @@ export class WeeklyChallengeService {
           ORDER BY id DESC LIMIT 1`;
         if (existing) {
           if (existing.flow_version !== WEEKLY_FLOW_VERSION) throw this.alreadyAttempted(existing.id);
-          const s = await this.settle(tx, await this.ownSession(tx, accountId, existing.id, true));
+          const s = await this.ownSession(tx, accountId, existing.id, true);
+          if (s.status === WEEKLY_STATUS.started) {
+            // The time away: none when paused, 60 s at most otherwise. It may use up the 5 minutes (or the window ended).
+            const credit = creditOf(s, 'away');
+            if (credit.end) await endSession(tx, s.id, credit.end, credit.seconds);
+            else {
+              await this.creditCurrent(tx, s.id, credit.seconds);
+              await tx.$executeRaw`UPDATE weekly_challenge_sessions SET paused_at = NULL, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${s.id}`;
+              return { sessionId: s.id, resumed: true, available: true };
+            }
+          }
           // Answered after the transaction, so a session ended just now (a clock ran out) stays ended.
-          if (s.status !== WEEKLY_STATUS.started) return { attempted: { id: s.id, reason: s.ended_reason } };
-          await tx.$executeRaw`UPDATE weekly_challenge_sessions SET paused_at = NULL, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${s.id}`;
+          const ended = await this.ownSession(tx, accountId, existing.id);
+          return { attempted: { id: ended.id, reason: ended.ended_reason } };
           return { sessionId: s.id, resumed: true, available: true };
         }
 
@@ -318,16 +342,20 @@ export class WeeklyChallengeService {
 
   /**
    * Pause (the app went to the background, or the screen was left): the stretch since the last call is credited to the
-   * exercise on screen and the session is marked paused (start continues it). The two clocks are NOT stopped: a
-   * Weekly Challenge has 5 minutes from its start, whatever happens. Never an error for a paused or ended session.
+   * exercise on screen and the session is marked paused (start continues it): its active time stops; the live window does
+   * not. When that stretch uses up the 5 minutes, the session ends instead. Never an error for a paused or ended session.
    */
   async pause(accountId: bigint, sessionId: bigint) {
     await this.ready();
     return this.prisma.$transaction(async (tx) => {
       const session = await this.settle(tx, await this.ownSession(tx, accountId, sessionId, true));
       if (session.status === WEEKLY_STATUS.started && !session.paused_at) {
-        await this.creditCurrent(tx, sessionId, stretchOf(deadlineOf(session)));
-        await tx.$executeRaw`UPDATE weekly_challenge_sessions SET paused_at = ${NOW}, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
+        const credit = creditOf(session, 'call');
+        if (credit.end) await endSession(tx, sessionId, credit.end, credit.seconds);
+        else {
+          await this.creditCurrent(tx, sessionId, credit.seconds);
+          await tx.$executeRaw`UPDATE weekly_challenge_sessions SET paused_at = ${NOW}, last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
+        }
       }
       const now = await this.ownSession(tx, accountId, sessionId);
       return this.summary(now, await this.items(tx, sessionId));
@@ -340,8 +368,8 @@ export class WeeklyChallengeService {
     return this.prisma.$transaction(async (tx) => {
       const session = await this.ownSession(tx, accountId, sessionId, true);
       if (session.status !== WEEKLY_STATUS.started) throw sessionClosed(session);
-      const d = deadlineOf(session);
-      await endSession(tx, sessionId, endOf(d) ?? 'exited', stretchOf(d));
+      const credit = creditOf(session, 'call');
+      await endSession(tx, sessionId, credit.end ?? 'exited', credit.seconds);
       const done = await this.ownSession(tx, accountId, sessionId);
       return this.summary(done, await this.items(tx, sessionId));
     });
@@ -351,7 +379,8 @@ export class WeeklyChallengeService {
 
   /**
    * One action on the current exercise (the first not finished), named by its `exerciseId`. The clocks are checked first:
-   * past the 5 minutes the action is not taken (`result: time_up`), past the live window or with the challenge closed
+   * when the stretch since the last call uses up the 5 minutes of active time, the action is not taken (`result: time_up`),
+   * past the live window or with the challenge closed
    * neither (`challenge_ended`), and the session is ended. Otherwise as the other competitions (common/competition-run):
    * grading, retries, Hint / Solution / Skip after a wrong answer, the Rails attempt row and the XP of a finished
    * exercise. The last finished exercise completes the session. A repeated requestId returns the first response.
@@ -368,11 +397,11 @@ export class WeeklyChallengeService {
       if (replay) return replay;
       if (session.status !== WEEKLY_STATUS.started) throw sessionClosed(session);
 
-      const d = deadlineOf(session);
-      const end = endOf(d);
+      const credit = creditOf(session, 'call');
+      const end = credit.end;
       if (end) {
         // A clock ran out (or the challenge was closed) before this action: it is not taken, and the session ends.
-        await endSession(tx, sessionId, end, stretchOf(d));
+        await endSession(tx, sessionId, end, credit.seconds);
         const ended = await this.ownSession(tx, accountId, sessionId);
         const all = await this.items(tx, sessionId);
         const target = all.find((i) => !CLOSED.has(i.state) && rows.some((r) => r.id === i.id)) ?? all.find((i) => i.id === rows[rows.length - 1].id)!;
@@ -387,14 +416,14 @@ export class WeeklyChallengeService {
         await saveNotTaken(tx, TABLES, target, target.time_spent_seconds, body.requestId, fingerprint, response);
         return response;
       }
-      if (session.paused_at) throw new AppError(409, 'SESSION_PAUSED', 'This Weekly Challenge is paused: open it again (start) to continue. Its time keeps running.');
+      if (session.paused_at) throw new AppError(409, 'SESSION_PAUSED', 'This Weekly Challenge is paused: open it again (start) to continue. Paused time does not count.');
       const all = await this.items(tx, sessionId);
       const item = currentOf(all, rows);
 
       const content = item.generated ?? (await this.versions.get<ExerciseContent>(tx, [item.content_version_id])).get(String(item.content_version_id))!;
       const keys = this.keys(item, content);
       // The server's clock: the stretch since the last call belongs to this exercise (the app sends no time).
-      const next: ItemRow = { ...item, time_spent_seconds: item.time_spent_seconds + stretchOf(d) };
+      const next: ItemRow = { ...item, time_spent_seconds: item.time_spent_seconds + credit.seconds };
       const { result, extra } = await applyAction(item, next, action, body.answer, content, keys, (c) => this.imageLinks(c));
 
       // Closing: the Rails attempt row first, then the XP with its id in the metadata, then xp_earned (as Rails).
@@ -513,13 +542,15 @@ export class WeeklyChallengeService {
 
   // ------------------------------------------------------------------ helpers
 
-  /** Ends the session when a clock ran out or the challenge was closed (lazy, on every call); the row as it is now. */
+  /**
+   * Ends the session when its live window ended, the challenge was closed or its active time is used up (lazy, on reads);
+   * the row as it is now. A read counts no time unless it ends the session (then the time away, 60 s at most).
+   */
   private async settle(tx: Tx, s: SessionRow): Promise<SessionRow> {
     if (s.status !== WEEKLY_STATUS.started) return s;
-    const d = deadlineOf(s);
-    const end = endOf(d);
-    if (!end) return s;
-    await endSession(tx, s.id, end, stretchOf(d));
+    const credit = creditOf(s, 'away');
+    if (!credit.end) return s;
+    await endSession(tx, s.id, credit.end, credit.seconds);
     return this.ownSession(tx, s.account_id, s.id);
   }
 
@@ -529,8 +560,7 @@ export class WeeklyChallengeService {
       const open = await tx.$queryRaw<SessionRow[]>`
         SELECT ${SESSION_COLUMNS} FROM weekly_challenge_sessions s JOIN weekly_challenges w ON w.id = s.weekly_challenge_id
         WHERE s.account_id = ${accountId} AND s.status = ${WEEKLY_STATUS.started} AND s.flow_version = ${WEEKLY_FLOW_VERSION}
-          AND (w.status = ${CHALLENGE_STATUS.closed} OR s.started_at + ${LIMIT} <= ${NOW} OR w.week_end_date <= ${NOW}
-               OR s.weekly_challenge_id = ANY(${challengeIds}::bigint[]))
+          AND (w.status = ${CHALLENGE_STATUS.closed} OR w.week_end_date <= ${NOW} OR s.weekly_challenge_id = ANY(${challengeIds}::bigint[]))
         FOR UPDATE OF s`;
       for (const s of open) await this.settle(tx, s);
     });
@@ -568,8 +598,8 @@ export class WeeklyChallengeService {
       xpEarned: xp,
       progress: progressOf(items),
       timeLimitSeconds: WEEKLY_TIME_LIMIT_SECONDS,
-      remainingSeconds: started ? remainingOf(deadlineOf(session)) : 0,
-      endsAt: session.ends_at?.toISOString() ?? null,
+      remainingSeconds: started ? clockRemaining(clockOf(session)) : 0,
+      endsAt: started ? endsAtOf(session) : null,
       windowEndsAt: session.week_end_date.toISOString(),
       countsForProgress: session.status === WEEKLY_STATUS.completed,
     };

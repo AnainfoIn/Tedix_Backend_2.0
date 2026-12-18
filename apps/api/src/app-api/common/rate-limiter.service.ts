@@ -32,6 +32,8 @@ export const RATE_RULES = {
   emailChangePerAccount: { name: 'email-change:account', limit: 3, windowSeconds: 60 * 60 },
   /** Profile saves: 30 per 15 minutes for an account. */
   profileUpdatePerAccount: { name: 'profile-update:account', limit: 30, windowSeconds: 15 * 60 },
+  /** Guest starts and discards: generous, a whole class can share one school IP. */
+  guestStartPerIp: { name: 'guest-start:ip', limit: 120, windowSeconds: 60 * 60 },
 } satisfies Record<string, RateRule>;
 
 interface Bucket {

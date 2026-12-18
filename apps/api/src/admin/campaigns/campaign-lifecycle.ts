@@ -13,9 +13,9 @@ import { randomInt } from 'crypto';
  *   published; refused with the reason otherwise (drafts included: an invalid selection is never saved).
  * - the questions are frozen (campaigns.question_plan, change 014) each time they are checked, so every student gets the same
  *   20; once the campaign is live the lessons are locked (lifecycle), so the plan no longer changes.
- * - closing a live campaign early: it ends NOW. The end date is set to now (UTC, by the database clock) and the status stays Published, so the Rails
- *   auto-close job (every 5 minutes) closes it the Rails way: leaderboard, winners and reward distribution, which Rails only
- *   runs from its own callbacks. The 2.0 sessions in progress end at once (afterCampaignSave), with their answers kept.
+ * - closing a live campaign early: it ends NOW. The end date is set to now (UTC, by the database clock) and the status stays
+ *   Published: the API closes it within a minute with its results (campaign-results.service.ts: leaderboard, winners, prizes).
+ *   The 2.0 sessions in progress end at once (afterCampaignSave), with their answers kept.
  *   A published campaign that has not started yet is simply closed (no one played it).
  */
 const time = (v: unknown) => (v instanceof Date ? v : v ? new Date(String(v)) : null);
@@ -64,7 +64,7 @@ export function closeEarly({ data, current, input }: Pick<ValidateArgs, 'data' |
   const now = new Date();
   const from = time(current.fromDate);
   const to = time(current.toDate);
-  if (!from || from > now || !to || to <= now) return; // not started: closed as is; already ended: Rails closes it
+  if (!from || from > now || !to || to <= now) return; // not started: closed as is; already ended: the results close it
   data.status = CAMPAIGN_STATUS.published;
   ENDING_NOW.add(data);
 }

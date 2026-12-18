@@ -119,6 +119,26 @@ describe('campaign plan: the same 20 questions for every student', () => {
     expect(readStoredPlan({ version: 1, slots: [] })).toBeNull();
   });
 
+  it('a next attempt: the same exercises in the same order, Template questions not seen before; seen ones again only when the range is used up', () => {
+    const key = (q: { generated: ExerciseContent | null }) => q.generated!.question;
+    const wide = [regular(100), template(1, 9), template(1, 9)];
+    const narrow = [template(1, 2), template(1, 2), template(1, 2)]; // 4 different questions in all
+    const attempts = (slots: ExerciseContent[]) => {
+      const seen = new Map<number, ExerciseContent[]>();
+      return [11, 12, 13].map((seed) => {
+        const run = planSlots(slots, rngOf(seed), seen);
+        for (const q of run) if (q.generated) seen.set(q.content.exerciseId, [...(seen.get(q.content.exerciseId) ?? []), q.generated]);
+        return run;
+      });
+    };
+    const w = attempts(wide);
+    for (const run of w) expect(run.map((q) => q.content.exerciseId)).toEqual(wide.map((c) => c.exerciseId));
+    expect(new Set(w.flatMap((run) => run.filter((q) => q.generated).map(key))).size).toBe(6);
+    const n = attempts(narrow);
+    for (const run of n) expect(new Set(run.map(key)).size).toBe(3); // never twice in one attempt
+    expect(new Set([...n[0], ...n[1]].map(key)).size).toBe(4); // the one left is asked before any repeats
+  });
+
   it('templateCapacity counts the different questions a range allows', () => {
     expect(templateCapacity(template(1, 2), 20)).toBe(4);
     expect(templateCapacity(template(2, 30), 20)).toBe(20);

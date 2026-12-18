@@ -1,5 +1,3 @@
-import { STRETCH_CAP_SECONDS } from '../common/session-clock';
-
 /**
  * Periodic Arena and Special Arena: competitions an admin runs as campaigns (campaigns.arena_type periodic / special),
  * the same flow for both, only the entry differs:
@@ -9,15 +7,25 @@ import { STRETCH_CAP_SECONDS } from '../common/session-clock';
  * - the questions: the campaign's 20, the same for every student, in the same order (campaigns.question_plan, frozen by the
  *   admin from the lessons picked: Challenge exercises, and Template questions to make up 20); a Template's values are
  *   drawn per session (different questions when it has several slots).
- * - a student enters a campaign once: the first start creates the one session and costs the entry (below); a session in
- *   progress is resumed, an ended one can't be played again.
- * - two clocks, both on the server and never paused: 5 minutes from the start of the session, and the campaign's end
- *   (to_date). The session ends at whichever comes first (time_limit / campaign_ended), or when an admin closes the
- *   campaign (campaign_closed). Ended sessions keep their answers, XP and time.
+ * - a student has up to 3 attempts per campaign while it is live, one after the other, each its own arena_sessions row
+ *   (attempt_number). The first one costs the entry (below), the 2nd and 3rd nothing. Starting uses the attempt: left, timed
+ *   out or ended with the campaign, it keeps the score it had. The BEST attempt counts (highest score, then lowest time,
+ *   then the earlier one): for the league, the leaderboard and the prizes.
+ * - the 2nd and 3rd attempt ask the same exercises; a Template draws values the student did not have yet, while it can.
+ * - 5 minutes of ACTIVE time per attempt, counted by the server (common/challenge-clock.ts): paused time never counts, and
+ *   an attempt opened again without a pause call gets 60 s of the time away at most. The student can resume the attempt as
+ *   long as the campaign is live; its end (to_date) is real time and ends the attempt whatever time is left. The attempt
+ *   ends at whichever comes first (time_limit / campaign_ended), or at once when an admin closes the campaign
+ *   (campaign_closed). Ended sessions keep their answers, XP and time.
  * - completed when all its questions are finished (correct, Solution or Skip, whatever the score).
- * - XP as Rails: the arena's joining XP (main_stage_competition_joined / special_arena_competition_joined) once, when the
- *   session is created; 10 per first-try correct answer, 5 after a wrong answer. The leaderboard is Rails': the sum of
- *   arena_attempts.xp_earned per student (joining XP not included), then the time, lowest first.
+ * - the score of an attempt: 10 per first-try correct answer, 5 after a wrong answer (arena_sessions.score_xp, the sum of
+ *   arena_attempts.xp_earned), never boosted. Its time (score_seconds): the active time used up to the last finished
+ *   question (paused time not counted). The leaderboard ranks the best attempts: score, then time, lowest first.
+ * - the league (Challenger, Elite, Legend): the student's best score as a share of the campaign's maximum. It never depends
+ *   on other students and never falls.
+ * - XP credited to the account: the joining XP (main_stage_competition_joined / special_arena_competition_joined) once per
+ *   campaign; the answers' XP as they are given, but only what goes past the student's best earlier attempt, so that a
+ *   campaign credits its best score, whatever the number of attempts.
  * Entry:
  * - Periodic Arena: 3 free entries per account for life (accounts.freemium_arena_attempts_count, as Rails); after them a
  *   subscription. A subscribed student never uses a free entry.
@@ -25,9 +33,13 @@ import { STRETCH_CAP_SECONDS } from '../common/session-clock';
  * - a subscription is either the Paid subscription (accounts.payment_premium) or the Learning subscription (1000 XP or more
  *   AND 5 unlocked Shadows or more, together); both count the same.
  * Rails tables are written in the Rails format (arena_sessions with arena_type periodic / special and campaign_id,
- * arena_attempts), so the Rails leaderboard build, reward distribution and auto-close keep working.
+ * arena_attempts). Closing a campaign, its leaderboard, winners and prizes are the API's own (campaign-results.service.ts).
  */
+/** Active seconds per attempt (paused time never counts). */
 export const CAMPAIGN_TIME_LIMIT_SECONDS = 300;
+export const MAX_ATTEMPTS = 3;
+/** XP of a question answered right the first time: what the most a campaign can give is counted from. */
+export const POINTS_PER_QUESTION = 10;
 export const PERIODIC_FREE_ENTRIES = 3;
 export const LEARNING_SUBSCRIPTION_XP = 1000;
 export const LEARNING_SUBSCRIPTION_SHADOWS = 5;
@@ -71,32 +83,50 @@ export const ENDED = {
 } as const;
 export type EndedReason = keyof typeof ENDED;
 
-/** The clocks of a session as the database reports them (seconds, negative once past). */
-export interface DeadlineState {
-  closed: boolean;
-  /** Seconds left of the 5 minutes (started_at + 300 - now). */
-  timeLeft: number;
-  /** Seconds left of the campaign (to_date - now). */
-  windowLeft: number;
-  gapSeconds: number;
-  paused: boolean;
+// ---------------------------------------------------------------- score, league, XP
+
+/** campaign_leaderboards.league (lower case there), best first: the share of the maximum score each one starts at. */
+export const LEAGUES = [
+  { name: 'LEGEND', minPercent: 80 },
+  { name: 'ELITE', minPercent: 50 },
+  { name: 'CHALLENGER', minPercent: 0 },
+] as const;
+export type LeagueName = (typeof LEAGUES)[number]['name'];
+
+export interface LeagueState {
+  name: LeagueName;
+  /** The next league up and the points missing to reach it; null in Legend. */
+  next: LeagueName | null;
+  pointsToNext: number | null;
 }
 
-/** Whether the session has to end now, and why: the clock that ran out first, or the campaign closed. null: it goes on. */
-export function endOf(s: DeadlineState): EndedReason | null {
-  const first = Math.min(s.timeLeft, s.windowLeft);
-  if (first <= 0) return s.timeLeft <= s.windowLeft ? 'time_limit' : 'campaign_ended';
-  return s.closed ? 'campaign_closed' : null;
+/** The league of a score in a campaign of `questions` questions (pure: nothing about other students). */
+export function leagueOf(score: number, questions: number): LeagueState {
+  const max = Math.max(1, questions) * POINTS_PER_QUESTION;
+  const at = LEAGUES.findIndex((l) => score * 100 >= l.minPercent * max);
+  const index = at < 0 ? LEAGUES.length - 1 : at;
+  const next = index > 0 ? LEAGUES[index - 1] : null;
+  return { name: LEAGUES[index].name, next: next?.name ?? null, pointsToNext: next ? Math.ceil((next.minPercent * max) / 100) - score : null };
 }
 
-/** Seconds to credit to the question on screen for the stretch since the time mark (none while paused; never past the end). */
-export function stretchOf(s: DeadlineState): number {
-  if (s.paused) return 0;
-  const toEnd = s.gapSeconds + Math.min(s.timeLeft, s.windowLeft);
-  return Math.max(0, Math.min(Math.round(s.gapSeconds), Math.round(toEnd), STRETCH_CAP_SECONDS));
+/** How much of an answer's XP reaches the account: the part of the running score past the best earlier attempt. */
+export const creditOf = (scoreBefore: number, earlierBest: number) => (xp: number) => Math.max(0, scoreBefore + xp - Math.max(scoreBefore, earlierBest));
+
+/** XP of the answers credited by one attempt in all (before boosts). */
+export const creditedOf = (score: number, earlierBest: number) => Math.max(0, score - earlierBest);
+
+export interface AttemptScore {
+  attemptNumber: number;
+  score: number;
+  timeSeconds: number;
+  /** Questions finished: an attempt without any counts only when there is no other. */
+  finished: number;
 }
 
-export const remainingOf = (s: DeadlineState) => Math.max(0, Math.min(s.timeLeft, s.windowLeft));
+/** The attempt that counts: the highest score, then the lowest time, then the earlier one. */
+export function bestOf<T extends AttemptScore>(attempts: T[]): T | null {
+  return [...attempts].sort((a, b) => Number(b.finished > 0) - Number(a.finished > 0) || b.score - a.score || a.timeSeconds - b.timeSeconds || a.attemptNumber - b.attemptNumber)[0] ?? null;
+}
 
 // ---------------------------------------------------------------- entry
 

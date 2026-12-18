@@ -47,9 +47,15 @@ import { PracticeService } from './practice/practice.service';
 import { WeeklyChallengeController } from './weekly-challenge/weekly-challenge.controller';
 import { WeeklyChallengeService } from './weekly-challenge/weekly-challenge.service';
 import { PeriodicArenaController, SpecialArenaController } from './campaign-arena/campaign-arena.controller';
+import { CampaignResultsService } from './campaign-arena/campaign-results.service';
 import { CampaignArenaService } from './campaign-arena/campaign-arena.service';
 import { SponsorsController } from './sponsors/sponsors.controller';
 import { SponsorsService } from './sponsors/sponsors.service';
+import { GuestAccountsRepository } from './guest/guest-accounts.repository';
+import { GuestCleanupService } from './guest/guest-cleanup.service';
+import { GuestController } from './guest/guest.controller';
+import { GuestDefaultsService } from './guest/guest-defaults.service';
+import { GuestService } from './guest/guest.service';
 
 /**
  * The app API (/api/v1): what the Tedix app calls. Separate from the admin API (/admin/api):
@@ -58,7 +64,7 @@ import { SponsorsService } from './sponsors/sponsors.service';
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, AccountController, EmailChangeLinkController, PagesController, ContactController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -93,9 +99,14 @@ import { SponsorsService } from './sponsors/sponsors.service';
     TrainingArenaService,
     WeeklyChallengeService,
     CampaignArenaService,
+    CampaignResultsService,
     SponsorsService,
     ShadowRewardService,
     CurriculumService,
+    GuestAccountsRepository,
+    GuestDefaultsService,
+    GuestCleanupService,
+    GuestService,
   ],
 })
 export class AppApiModule {}

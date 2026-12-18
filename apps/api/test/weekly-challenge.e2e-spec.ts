@@ -288,22 +288,32 @@ describeDb('Weekly Challenge (e2e)', () => {
     expect((await appApi('ben').post(`/weekly-challenges/${a1}/sessions`)).body.code).toBe('ALREADY_ATTEMPTED');
   });
 
-  it('the 5 minutes run from the start, paused or not: past them the action is not taken (time_up) and the session ends', async () => {
+  it('5 minutes of active time: paused time never counts, the session resumes with its time; past them the action is not taken (time_up)', async () => {
     const id = (await appApi('cid').post(`/weekly-challenges/${a1}/sessions`)).body.data.session.sessionId;
+    // 100 s on the first exercise.
+    await x(`UPDATE weekly_challenge_sessions SET last_activity_at = last_activity_at - interval '100 seconds' WHERE id = ${id}`);
     await answer('cid', id, ex.e1);
     const paused = (await appApi('cid').post(`/weekly-challenge-sessions/${id}/pause`)).body.data;
     expect(paused.paused).toBe(true);
-    // Paused: actions wait for start; the clock still runs (4 minutes later only 1 is left).
+    expect(paused.remainingSeconds).toBeLessThanOrEqual(200);
+    expect(paused.remainingSeconds).toBeGreaterThan(190);
+    // Paused: actions wait for start; a day away counts nothing.
     expect((await answer('cid', id, ex.e2)).body.code).toBe('SESSION_PAUSED');
-    await x(`UPDATE weekly_challenge_sessions SET started_at = started_at - interval '4 minutes' WHERE id = ${id}`);
+    await x(`UPDATE weekly_challenge_sessions SET started_at = started_at - interval '1 day', last_activity_at = last_activity_at - interval '1 day', paused_at = paused_at - interval '1 day' WHERE id = ${id}`);
     const resumed = (await appApi('cid').post(`/weekly-challenges/${a1}/sessions`)).body.data.session;
-    expect(resumed.resumed).toBe(true);
-    expect(resumed.remainingSeconds).toBeLessThanOrEqual(60);
-    // The answer keys first: reading the session after the clock ran out would already end it.
+    expect(resumed).toMatchObject({ resumed: true, paused: false });
+    expect(resumed.remainingSeconds).toBe(paused.remainingSeconds);
+    // App closed without a pause call, opened again an hour later: 60 s of that hour count.
+    await x(`UPDATE weekly_challenge_sessions SET last_activity_at = last_activity_at - interval '1 hour' WHERE id = ${id}`);
+    const back = (await appApi('cid').post(`/weekly-challenges/${a1}/sessions`)).body.data.session;
+    expect(back.remainingSeconds).toBe(paused.remainingSeconds - 60);
+    // The answer keys first, then more than the time left on the exercise: the action is not taken.
     const keys = await answerOf('cid', id, ex.e2);
-    await x(`UPDATE weekly_challenge_sessions SET started_at = started_at - interval '2 minutes' WHERE id = ${id}`);
+    await x(`UPDATE weekly_challenge_sessions SET last_activity_at = last_activity_at - interval '200 seconds' WHERE id = ${id}`);
     const late = (await act('cid', id, ex.e2, 'answer', { answer: keys })).body;
     expect(late).toMatchObject({ data: { result: 'time_up', xpAwarded: 0, session: { status: 'timeout', endedReason: 'time_limit', remainingSeconds: 0, countsForProgress: false, xpEarned: 10 } } });
+    const [used] = await q(`SELECT SUM(time_spent_seconds)::int AS s FROM weekly_challenge_session_items WHERE weekly_challenge_session_id = ${id}`);
+    expect(used.s).toBe(300);
     expect((await appApi('cid').post(`/weekly-challenges/${a1}/sessions`)).body.code).toBe('ALREADY_ATTEMPTED');
   });
 
@@ -326,9 +336,9 @@ describeDb('Weekly Challenge (e2e)', () => {
     await answer('dan', id, ex.e1);
     expect((await admin.put(`/weekly_challenges/${c}`, { status: 2 })).status).toBe(200);
     const [row] = await q(`SELECT status, ended_reason FROM weekly_challenge_sessions WHERE id = ${id}`);
-    expect(row).toEqual({ status: 3, ended_reason: 'challenge_closed' });
+    expect(row).toEqual({ status: 2, ended_reason: 'challenge_closed' });
     const view = (await appApi('dan').get(`/weekly-challenge-sessions/${id}`)).body.data;
-    expect(view.session).toMatchObject({ status: 'exited', endedReason: 'challenge_closed', xpEarned: 10, progress: { answered: 1 } });
+    expect(view.session).toMatchObject({ status: 'timeout', endedReason: 'challenge_closed', xpEarned: 10, progress: { answered: 1 } });
     expect((await appApi('dan').post(`/weekly-challenges/${c}/sessions`)).body.code).toBe('ALREADY_ATTEMPTED');
     expect((await appApi('ben').post(`/weekly-challenges/${c}/sessions`)).body.errors.reason).toEqual(['closed']);
   });
@@ -367,7 +377,7 @@ describeDb('Weekly Challenge (e2e)', () => {
     expect((await appApi('ben').post('/weekly-challenges/shadow')).body.code).toBe('SHADOW_NOT_EARNED');
   });
 
-  it('pausing, backgrounding and resuming never move the 5 minutes: same start, same end, less time each time', async () => {
+  it('pausing and resuming never lose time: each pause keeps the active time left, and the start time never moves', async () => {
     const p = await liveChallenge('Pause twice', [ex.e1, ex.e2]);
     const first = (await appApi('hu').post(`/weekly-challenges/${p}/sessions`)).status; // another country: not found
     expect(first).toBe(404);
@@ -375,18 +385,18 @@ describeDb('Weekly Challenge (e2e)', () => {
     const [before] = await q(`SELECT started_at FROM weekly_challenge_sessions WHERE id = ${s.sessionId}`);
     let remaining = s.remainingSeconds;
     for (let i = 0; i < 3; i++) {
-      await x(`UPDATE weekly_challenge_sessions SET started_at = started_at - interval '20 seconds' WHERE id = ${s.sessionId}`);
+      // 20 s on screen, then paused for 10 minutes.
+      await x(`UPDATE weekly_challenge_sessions SET last_activity_at = last_activity_at - interval '20 seconds' WHERE id = ${s.sessionId}`);
       const paused = (await appApi('ben').post(`/weekly-challenge-sessions/${s.sessionId}/pause`)).body.data;
+      await x(`UPDATE weekly_challenge_sessions SET last_activity_at = last_activity_at - interval '10 minutes', paused_at = paused_at - interval '10 minutes' WHERE id = ${s.sessionId}`);
       const resumed = (await appApi('ben').post(`/weekly-challenges/${p}/sessions`)).body.data.session;
-      expect(paused.remainingSeconds).toBeLessThan(remaining);
-      expect(resumed.remainingSeconds).toBeLessThanOrEqual(paused.remainingSeconds);
-      expect(resumed.endsAt).toBe(paused.endsAt);
+      expect(paused.remainingSeconds).toBe(remaining - 20);
+      expect(resumed.remainingSeconds).toBe(paused.remainingSeconds);
       remaining = resumed.remainingSeconds;
     }
     const [after] = await q(`SELECT started_at FROM weekly_challenge_sessions WHERE id = ${s.sessionId}`);
-    // Only the test moved it (3 x 20 s): pause and start never touch it.
-    expect(new Date(before.started_at).getTime() - new Date(after.started_at).getTime()).toBe(60_000);
-    expect(remaining).toBeLessThanOrEqual(240);
+    expect(new Date(after.started_at).getTime()).toBe(new Date(before.started_at).getTime());
+    expect(remaining).toBe(s.remainingSeconds - 60);
   });
 
   it('closing or expiry keeps answers and XP, never marks an incomplete session completed, and leaves completed ones as they are', async () => {
@@ -397,7 +407,7 @@ describeDb('Weekly Challenge (e2e)', () => {
     const [{ total_xp: xpBefore }] = await q(`SELECT total_xp FROM accounts WHERE id = ${accountIds.cid}`);
     expect((await admin.put(`/weekly_challenges/${c}`, { status: 2 })).status).toBe(200);
     const view = (await appApi('cid').get(`/weekly-challenge-sessions/${s.sessionId}`)).body.data;
-    expect(view.session).toMatchObject({ status: 'exited', endedReason: 'challenge_closed', countsForProgress: false, xpEarned: 10 });
+    expect(view.session).toMatchObject({ status: 'timeout', endedReason: 'challenge_closed', countsForProgress: false, xpEarned: 10 });
     expect(view.exercises.map((e: any) => [e.state, e.xpAwarded])).toEqual([['correct', 10], ['retrying', 0], ['pending', 0]]);
     const [{ total_xp: xpAfter }] = await q(`SELECT total_xp FROM accounts WHERE id = ${accountIds.cid}`);
     expect(xpAfter).toBe(xpBefore);

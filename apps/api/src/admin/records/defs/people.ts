@@ -29,7 +29,10 @@ export const PEOPLE: ResourceDef[] = [
     search: ['email', 'userName'],
     representation: 'email',
     defaultSort: { field: 'id', order: 'DESC' },
-    note: 'Adding and deleting app users moves over in a later step (it sends the welcome email and removes the user from every table).',
+    // Guests of the app (3 minutes without an account, app-api/guest) are not users until they register; the API deletes
+    // them within about half an hour. Registered guests have their own email and show as usual.
+    scope: `NOT (t.email LIKE 'guest-%@guest.invalid' AND t.activated IS NOT TRUE)`,
+    note: 'Adding and deleting app users moves over in a later step (it sends the welcome email and removes the user from every table). Guests of the app (not registered) are not listed.',
     fields: [
       ref('roleId', REF.role, { label: 'Role', form: false }),
       { name: 'email', type: 'string', filter: true, form: 'readonly' },

@@ -2,7 +2,7 @@ import { Body, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
 import { ApiOperation, ApiQuery } from '@nestjs/swagger';
 import { Response } from 'express';
 import { z } from 'zod';
-import { AppApiController, AppAuth, APP_TAGS } from '../common/app-api.decorators';
+import { AppApiController, AppAuth, APP_TAGS, GuestAccess } from '../common/app-api.decorators';
 import { AppPrincipal, CurrentPrincipal } from '../common/app-auth.guard';
 import { ErrorCode } from '../common/app-error';
 import { EXERCISE_DOCS, EXERCISE_ERRORS, exerciseActionErrors } from '../common/exercise-session.docs';
@@ -47,6 +47,7 @@ const ACTION = exerciseActionErrors(NOT_READY, EXERCISE_ERRORS.notCurrent);
  */
 @AppApiController('', APP_TAGS.puzzleMix)
 @AppAuth()
+@GuestAccess()
 export class PuzzleMixController {
   constructor(private readonly puzzle: PuzzleMixService) {}
 
@@ -68,6 +69,7 @@ export class PuzzleMixController {
   // ---------------------------------------------------------------- the session
 
   @Post('puzzle-mix/sessions')
+  @GuestAccess({ start: true })
   @ApiOperation({
     summary: 'Start or resume a Puzzle Mix of several lessons',
     description:
@@ -94,6 +96,7 @@ export class PuzzleMixController {
   }
 
   @Post('puzzle-mix/:lessonId/sessions')
+  @GuestAccess({ start: true })
   @ApiPuzzleIds('lessonId')
   @ApiOperation({
     summary: EXERCISE_DOCS.start('Puzzle Mix', 'lesson').summary,
@@ -135,6 +138,7 @@ export class PuzzleMixController {
   }
 
   @Post('puzzle-mix-sessions/:sessionId/pause')
+  @GuestAccess({ pause: true })
   @ApiPuzzleIds('sessionId')
   @HttpCode(200)
   @ApiOperation({ summary: EXERCISE_DOCS.pause('Puzzle Mix').summary, description: EXERCISE_DOCS.pause('Puzzle Mix').description + 'Puzzle Mix: the stretch is counted to the current exercise.' })

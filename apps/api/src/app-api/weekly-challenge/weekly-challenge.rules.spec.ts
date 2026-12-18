@@ -1,44 +1,11 @@
 import { planFixed, rngOf } from '../common/question-plan';
 import { ExerciseContent } from '../lesson/exercise-content';
-import { endOf, remainingOf, stretchOf } from './weekly-challenge.rules';
+import { ENDED } from './weekly-challenge.rules';
 
-const d = (o: Partial<Parameters<typeof endOf>[0]> = {}) => ({ closed: false, timeLeft: 200, windowLeft: 10_000, gapSeconds: 20, paused: false, ...o });
-
-describe('Weekly Challenge clocks', () => {
-  it('goes on while both clocks have time and the challenge is open', () => {
-    expect(endOf(d())).toBeNull();
-    expect(remainingOf(d())).toBe(200);
-  });
-
-  it('ends at the clock that ran out first: the 5 minutes or the live window', () => {
-    expect(endOf(d({ timeLeft: 0 }))).toBe('time_limit');
-    expect(endOf(d({ timeLeft: -5, windowLeft: 3 }))).toBe('time_limit');
-    expect(endOf(d({ windowLeft: 0 }))).toBe('window_ended');
-    // Both past: the one that ended earlier (the more negative).
-    expect(endOf(d({ timeLeft: -30, windowLeft: -10 }))).toBe('time_limit');
-    expect(endOf(d({ timeLeft: -10, windowLeft: -30 }))).toBe('window_ended');
-    // A short window: minutes of the 5 left, the window ends first.
-    expect(remainingOf(d({ timeLeft: 250, windowLeft: 40 }))).toBe(40);
-  });
-
-  it('ends a closed challenge\'s session, unless a clock had already ended it', () => {
-    expect(endOf(d({ closed: true }))).toBe('challenge_closed');
-    expect(endOf(d({ closed: true, timeLeft: -1 }))).toBe('time_limit');
-  });
-
-  it('never pauses: a paused session still loses its time, but credits no stretch to the exercise', () => {
-    expect(remainingOf(d({ paused: true, timeLeft: 90 }))).toBe(90);
-    expect(endOf(d({ paused: true, timeLeft: 0 }))).toBe('time_limit');
-    expect(stretchOf(d({ paused: true, gapSeconds: 40 }))).toBe(0);
-  });
-
-  it('credits the stretch since the last call, never past the end of the session, at most 300 seconds', () => {
-    expect(stretchOf(d({ gapSeconds: 20 }))).toBe(20);
-    // The 5 minutes ended 15 s ago, 40 s after the last call: 25 s count.
-    expect(stretchOf(d({ gapSeconds: 40, timeLeft: -15 }))).toBe(25);
-    expect(stretchOf(d({ gapSeconds: 40, timeLeft: 200, windowLeft: -30 }))).toBe(10);
-    expect(stretchOf(d({ gapSeconds: 5000, timeLeft: 9000 }))).toBe(300);
-    expect(stretchOf(d({ gapSeconds: 10, timeLeft: -20 }))).toBe(0);
+// The clocks (5 minutes of active time, the live window): common/challenge-clock.spec.ts.
+describe('Weekly Challenge endings', () => {
+  it('an admin closing a challenge writes timeout, as the arenas do for a closed campaign', () => {
+    expect(ENDED).toEqual({ completed: 1, exited: 3, time_limit: 2, window_ended: 2, challenge_closed: 2 });
   });
 });
 

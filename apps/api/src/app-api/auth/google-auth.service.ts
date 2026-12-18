@@ -12,6 +12,8 @@ import { RATE_RULES, RateLimiterService } from '../common/rate-limiter.service';
 import { AccessTokenService } from '../tokens/access-token.service';
 import { AuthTokensService } from '../tokens/auth-tokens.service';
 import { SignupTokenService } from '../tokens/signup-token.service';
+import { GuestAccountsRepository } from '../guest/guest-accounts.repository';
+import { GuestService } from '../guest/guest.service';
 import { googleLinkSchema, googleSignInSchema } from './auth.schemas';
 import { GoogleIdentity, GoogleIdTokenService } from './google-id-token.service';
 
@@ -38,6 +40,8 @@ export class GoogleAuthService {
     private readonly sessions: SessionService,
     private readonly loginEffects: LoginEffectsService,
     private readonly rate: RateLimiterService,
+    private readonly guests: GuestAccountsRepository,
+    private readonly guest: GuestService,
   ) {}
 
   async signIn(input: z.output<typeof googleSignInSchema>, client: ClientInfo) {
@@ -47,13 +51,21 @@ export class GoogleAuthService {
     this.rate.hit([[RATE_RULES.googlePerIp, client.ip]], 'Too many sign-in attempts. Please wait and try again.');
     const google = await this.google.verify(input.idToken);
     await this.accounts.ensureSocialIdentities(this.prisma);
+    const guestId = await this.guests.fromToken(this.prisma, input.guestToken);
+    let existingAccountId: bigint | null = null;
 
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`app-signup:${google.email}`}))`;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`app-google:${google.googleId}`}))`;
       const linked = await this.accounts.findByGoogleId(tx, google.googleId, true);
       const account = linked ?? (await this.accounts.findByEmail(tx, google.email, true));
       if (account && this.accounts.isDisabled(account)) throw new AppError(403, 'ACCOUNT_DISABLED', 'This account is suspended. Contact support.');
+      // Guest Flow: this Google account already has a Tedix account. Nothing changes until the student chooses to log in
+      // (loginExisting); then the guest is given up after the sign-in (its progress is never added to the account).
+      if (guestId && account?.activated && account.id !== guestId && !input.loginExisting) {
+        throw new AppError(409, 'ACCOUNT_ALREADY_EXISTS', 'You already have an account with this Google account. Log in instead (your guest progress is not added to it).');
+      }
+      if (account?.activated) existingAccountId = account.id;
 
       if (account?.activated && !linked) {
         // Linking by email is safe only where Google is authoritative for the address (Gmail, Google Workspace):
@@ -88,6 +100,9 @@ export class GoogleAuthService {
         prefill: prefillOf(values, google),
       };
     });
+    // The student chose to log in to the existing account: the guest is given up afterwards (a separate step).
+    if (guestId && input.loginExisting && existingAccountId) await this.guest.discardAfterLogin(input.guestToken, existingAccountId);
+    return result;
   }
 
   /** Links a Google account to the signed-in user (e.g. after GOOGLE_LINK_NEEDS_PASSWORD). */

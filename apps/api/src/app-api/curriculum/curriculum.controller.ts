@@ -1,7 +1,7 @@
 import { Get, Query } from '@nestjs/common';
 import { ApiOperation, ApiQuery } from '@nestjs/swagger';
 import { z } from 'zod';
-import { AppApiController, AppAuth, APP_TAGS } from '../common/app-api.decorators';
+import { AppApiController, AppAuth, APP_TAGS, GuestAccess } from '../common/app-api.decorators';
 import { AppPrincipal, CurrentPrincipal } from '../common/app-auth.guard';
 import { idName } from '../common/schemas';
 import { ApiData, ApiErrors, parseOrThrow } from '../common/validation';
@@ -59,6 +59,7 @@ const curriculumSchema = z.object({
  */
 @AppApiController('curriculum', APP_TAGS.curriculum)
 @AppAuth()
+@GuestAccess()
 export class CurriculumController {
   constructor(private readonly curriculum: CurriculumService) {}
 

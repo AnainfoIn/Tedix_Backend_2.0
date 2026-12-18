@@ -19,6 +19,8 @@ import { SIGNUP_ROLES } from '../master-data/master-data.service';
 import { AccessTokenService } from '../tokens/access-token.service';
 import { AuthTokensService } from '../tokens/auth-tokens.service';
 import { SignupTokenService } from '../tokens/signup-token.service';
+import { GuestAccountsRepository } from '../guest/guest-accounts.repository';
+import { isGuestEmail } from '../guest/guest.rules';
 import { passwordVersion, TOKEN_POLICY } from '../tokens/token-policy';
 import { completeGoogleSignupSchema, completeSignupSchema, resendVerificationSchema, startSignupSchema, verifyEmailSchema } from './signup.schemas';
 
@@ -60,12 +62,14 @@ export class SignupService {
     private readonly defaultUnit: DefaultUnitService,
     private readonly mail: MailService,
     private readonly rate: RateLimiterService,
+    private readonly guests: GuestAccountsRepository,
     @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
   async start(input: StartInput, client: ClientInfo) {
     this.access.secret();
     this.rate.hit([[RATE_RULES.signupStartPerIp, client.ip]]);
+    if (isGuestEmail(input.email)) throw new AppError(422, 'VALIDATION_FAILED', 'Enter a valid email address', { email: ['Enter a valid email address'] });
     const existing = await this.accounts.findByEmail(this.prisma, input.email);
     if (existing?.activated) throw emailRegistered();
     const passwordHash = await hashPassword(input.password);
@@ -89,26 +93,42 @@ export class SignupService {
     }
     const email = signup.email;
     const refs = await this.checkReferences(input, email);
+    const guestId = await this.guests.fromToken(this.prisma, input.guestToken);
 
     const result = await this.prisma.$transaction(async (tx) => {
       // One sign-up per email at a time (double taps, two devices).
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`app-signup:${email}`}))`;
       const existing = await this.accounts.findByEmail(tx, email, true);
       if (existing?.activated) throw emailRegistered();
-      if (await this.accounts.userNameTaken(tx, input.userName, existing?.id ?? null)) {
-        const suggestion = await this.accounts.suggestUserName(tx, input.userName, existing?.id ?? null);
+      // Guest Flow: the guest account becomes this account (still checked under its lock: it may have expired meanwhile).
+      const guest = guestId && guestId !== existing?.id ? await this.guests.live(tx, guestId, true) : null;
+      const keep = guest ? guest.account_id : (existing?.id ?? null);
+      if (await this.accounts.userNameTaken(tx, input.userName, keep)) {
+        const suggestion = await this.accounts.suggestUserName(tx, input.userName, keep);
         throw new AppError(409, 'USER_NAME_TAKEN', `This user name is taken. Try "${suggestion}".`, { userName: [`This user name is taken. Try "${suggestion}".`] });
       }
-      const accountId = existing ? await this.updatePending(tx, existing, signup.passwordHash, input, refs, client) : await this.insertAccount(tx, email, signup.passwordHash, input, refs, client);
+      let accountId: bigint;
+      if (guest) {
+        if (existing) await this.retirePending(tx, existing);
+        accountId = await this.takeOverGuest(tx, guest.account_id, email, signup.passwordHash, input, refs, client, 'email');
+        await this.guests.markConversionStarted(tx, accountId);
+      } else {
+        accountId = existing ? await this.updatePending(tx, existing, signup.passwordHash, input, refs, client) : await this.insertAccount(tx, email, signup.passwordHash, input, refs, client);
+      }
       const account = (await this.accounts.findById(tx, accountId))!;
-      const link = await this.tokens.issueOneTime(tx, accountId, 'email_verification', account.password_digest, client);
-      return { account, link };
+      const link = await this.tokens.issueOneTime(tx, accountId, 'email_verification', account.password_digest, client, undefined, await this.guestLinkExpiry(tx, accountId));
+      return { account, link, guestKept: !!guest };
     });
 
     this.rate.record(RATE_RULES.emailCooldown, `verification:${email}`);
     this.rate.record(RATE_RULES.emailPerAddress, `verification:${email}`);
     const sent = await this.sendVerification(email, input.userName, result.link.token);
-    const response = { email, verificationEmailSent: sent, resendAvailableInSeconds: RATE_RULES.emailCooldown.windowSeconds };
+    const response = {
+      email,
+      verificationEmailSent: sent,
+      resendAvailableInSeconds: RATE_RULES.emailCooldown.windowSeconds,
+      ...(input.guestToken ? { guestProgressKept: result.guestKept } : {}),
+    };
     // DEV ONLY, while SMTP is not set up: the FE can verify without the email (see env.ts).
     return this.env.app.exposeVerificationToken ? { ...response, verificationToken: result.link.token } : response;
   }
@@ -118,12 +138,17 @@ export class SignupService {
     await this.tokens.ensureReady();
     this.rate.hit([[RATE_RULES.tokenCheckPerIp, client.ip]]);
     return this.prisma.$transaction(async (tx) => {
+      // Lock order guest row → token → account, as the guest cleanup (which skips locked rows): a guest is never deleted
+      // while its link is being opened, and a link opened in time always finishes.
+      const peek = await this.tokens.checkOneTime(tx, input.token, 'email_verification');
+      const guest = peek.row ? await this.guests.byAccount(tx, peek.row.account_id, true) : null;
       const check = await this.tokens.checkOneTime(tx, input.token, 'email_verification', true);
       if (!check.row) throw linkInvalid();
       const account = await this.accounts.findById(tx, check.row.account_id, true);
       if (!account) throw linkInvalid();
       if (account.activated) throw new AppError(409, 'EMAIL_ALREADY_VERIFIED', 'This email is already verified. Please sign in.');
-      if (check.problem === 'expired') throw new AppError(400, 'TOKEN_EXPIRED', 'This verification link has expired. Request a new verification email.');
+      const guestExpired = !!guest && !guest.converted_at && (guest.delete_left ?? 0) <= 0;
+      if (check.problem === 'expired' || guestExpired) throw new AppError(400, 'TOKEN_EXPIRED', 'This verification link has expired. Request a new verification email.');
       if (check.problem === 'used') throw new AppError(400, 'TOKEN_ALREADY_USED', 'This verification link was already used.');
       if (check.problem || check.row.password_version !== passwordVersion(account.password_digest)) {
         throw new AppError(400, 'TOKEN_INVALID', 'This link is no longer valid. Use the link in the latest email we sent you.');
@@ -132,6 +157,8 @@ export class SignupService {
       await tx.$executeRaw`UPDATE accounts SET activated = true, password_source = 'user_set', updated_at = now() WHERE id = ${account.id}`;
       await this.tokens.markUsed(tx, check.row.id);
       await this.tokens.revokeOpen(tx, account.id, 'email_verification', 'verified');
+      // A guest that signed up: now a real account, never deleted by the guest cleanup.
+      if (guest) await this.guests.markConverted(tx, account.id, 'email');
       await this.loginEffects.apply(tx, account);
       const fresh = (await this.accounts.findById(tx, account.id))!;
       return this.sessions.start(tx, fresh, input.rememberMe, client);
@@ -157,6 +184,7 @@ export class SignupService {
     const refs = await this.checkReferences(input, email);
     // A password nobody knows (Rails' social_auto): password sign-in stays off until "Forgot password" sets one.
     const unusablePassword = await hashPassword(randomBytes(32).toString('base64url'));
+    const guestId = await this.guests.fromToken(this.prisma, input.guestToken);
 
     return this.prisma.$transaction(async (tx) => {
       // Same locks, same order, as email sign-up and Google sign-in: one change per email and Google account at a time.
@@ -166,18 +194,30 @@ export class SignupService {
       const existing = linked ?? (await this.accounts.findByEmail(tx, email, true));
       if (existing && this.accounts.isDisabled(existing)) throw new AppError(403, 'ACCOUNT_DISABLED', 'This account is suspended. Contact support.');
       const profile = existing ? await this.accounts.profileForSignup(tx, existing.id) : null;
+      // Guest Flow: the guest account becomes this account. Never merged into an existing account.
+      const guest = guestId && guestId !== existing?.id ? await this.guests.live(tx, guestId, true) : null;
+      if (guest && existing?.activated) throw accountExists();
       // Set up meanwhile (a double tap, or the email link was opened), or a verified account Google may not take over.
       if (existing?.activated && (profile?.complete || !linked)) {
         throw new AppError(409, 'EMAIL_ALREADY_REGISTERED', 'This account is already set up. Please sign in.', { signupToken: ['This account is already set up. Please sign in.'] });
       }
-      if (await this.accounts.userNameTaken(tx, input.userName, existing?.id ?? null)) {
-        const suggestion = await this.accounts.suggestUserName(tx, input.userName, existing?.id ?? null);
+      const keep = guest ? guest.account_id : (existing?.id ?? null);
+      if (await this.accounts.userNameTaken(tx, input.userName, keep)) {
+        const suggestion = await this.accounts.suggestUserName(tx, input.userName, keep);
         throw new AppError(409, 'USER_NAME_TAKEN', `This user name is taken. Try "${suggestion}".`, { userName: [`This user name is taken. Try "${suggestion}".`] });
       }
-      const accountId = !existing
-        ? await this.insertAccount(tx, email, unusablePassword, input, refs, client, GOOGLE_ACCOUNT)
-        : await this.updatePending(tx, existing, unusablePassword, input, refs, client, existing.activated ? 'profile' : 'google');
+      let accountId: bigint;
+      if (guest) {
+        if (existing) await this.retirePending(tx, existing);
+        accountId = await this.takeOverGuest(tx, guest.account_id, email, unusablePassword, input, refs, client, 'google');
+      } else {
+        accountId = !existing
+          ? await this.insertAccount(tx, email, unusablePassword, input, refs, client, GOOGLE_ACCOUNT)
+          : await this.updatePending(tx, existing, unusablePassword, input, refs, client, existing.activated ? 'profile' : 'google');
+      }
       await this.accounts.linkGoogle(tx, accountId, googleId);
+      // Verified by Google: a guest (this one, or one whose email sign-up was pending) is now a real account.
+      await this.guests.markConverted(tx, accountId, 'google');
       const account = (await this.accounts.findById(tx, accountId, true))!;
       await this.loginEffects.apply(tx, account);
       const fresh = (await this.accounts.findById(tx, accountId))!;
@@ -200,7 +240,9 @@ export class SignupService {
     );
     const account = await this.accounts.findByEmail(this.prisma, input.email);
     if (account && !account.activated && !this.accounts.isDisabled(account)) {
-      const link = await this.tokens.issueOneTime(this.prisma, account.id, 'email_verification', account.password_digest, client);
+      const expiresAt = await this.guestLinkExpiry(this.prisma, account.id);
+      if (expiresAt && expiresAt.getTime() <= Date.now()) return { message: RESEND_MESSAGE, resendAvailableInSeconds: RATE_RULES.emailCooldown.windowSeconds };
+      const link = await this.tokens.issueOneTime(this.prisma, account.id, 'email_verification', account.password_digest, client, undefined, expiresAt);
       const [profile] = await this.prisma.$queryRaw<{ user_name: string | null }[]>`SELECT user_name FROM bx_block_profile_profiles WHERE account_id = ${account.id} ORDER BY id LIMIT 1`;
       await this.sendVerification(account.email, profile?.user_name ?? null, link.token);
     }
@@ -275,6 +317,56 @@ export class SignupService {
     };
   }
 
+  /**
+   * A guest's verification link is valid until the guest's deadline (registration and verification must both happen in
+   * it), never longer than a normal link. undefined for a normal account.
+   */
+  private async guestLinkExpiry(db: Prisma.TransactionClient | PrismaService, accountId: bigint): Promise<Date | undefined> {
+    const deadline = await this.guests.deadline(db, accountId);
+    if (!deadline) return undefined;
+    return new Date(Math.min(deadline.getTime(), Date.now() + TOKEN_POLICY.emailVerificationSeconds * 1000));
+  }
+
+  /**
+   * Another sign-up of the same email is still waiting for its link (another device, never verified) and a guest takes the
+   * email over: that pending account's links and sessions end and its email is freed (replaced-<id>@deleted.invalid). A
+   * pending guest is left to the guest cleanup (its deadline is now); any other pending account gets the Rails status
+   * "deleted" (it could never sign in, so it has no progress). Nothing is deleted here.
+   */
+  private async retirePending(tx: Prisma.TransactionClient, pending: AccountRow): Promise<void> {
+    if (pending.activated) throw emailRegistered();
+    await this.tokens.revokeOpen(tx, pending.id, 'email_verification', 'replaced');
+    await this.tokens.revokeAllSessions(tx, pending.id, 'replaced');
+    const pendingGuest = await this.guests.byAccount(tx, pending.id, true);
+    if (pendingGuest && !pendingGuest.converted_at) {
+      await tx.$executeRaw`UPDATE app_guest_accounts SET delete_after = LEAST(delete_after, now()), device_id_hash = NULL WHERE account_id = ${pending.id}`;
+      await tx.$executeRaw`UPDATE accounts SET email = ${`replaced-${pending.id}@deleted.invalid`}, updated_at = now() WHERE id = ${pending.id}`;
+    } else {
+      await tx.$executeRaw`UPDATE accounts SET email = ${`replaced-${pending.id}@deleted.invalid`}, status = 2, updated_at = now() WHERE id = ${pending.id}`;
+    }
+    this.logger.log(`Pending sign-up ${pending.id} replaced by a guest sign-up of the same email`);
+  }
+
+  /**
+   * The guest account (locked by the caller) becomes the student's account: the email, the password (email) or Google, the
+   * profile they entered, a leaderboard row. Its progress (XP, Shadows, sessions) simply stays: it is the same account. The
+   * guest's sessions end (a new one starts with Google; with email after the link).
+   */
+  private async takeOverGuest(
+    tx: Prisma.TransactionClient,
+    guestId: bigint,
+    email: string,
+    passwordHash: string,
+    input: CompleteInput,
+    refs: Awaited<ReturnType<SignupService['checkReferences']>>,
+    client: ClientInfo,
+    mode: 'email' | 'google',
+  ): Promise<bigint> {
+    const guest = (await this.accounts.findById(tx, guestId, true))!;
+    await tx.$executeRaw`UPDATE accounts SET email = ${email}, updated_at = now() WHERE id = ${guestId}`;
+    return this.updatePending(tx, guest, passwordHash, input, refs, client, mode, true);
+  }
+
   private async insertAccount(
     tx: Prisma.TransactionClient,
     email: string,
@@ -325,6 +417,7 @@ export class SignupService {
     refs: Awaited<ReturnType<SignupService['checkReferences']>>,
     client: ClientInfo,
     mode: 'email' | 'google' | 'profile' = 'email',
+    fromGuest = false,
   ) {
     if (mode === 'profile') {
       await tx.$executeRaw`
@@ -370,7 +463,13 @@ export class SignupService {
       INSERT INTO bx_block_educational_gamification_main_leaderboards (account_id, ranking, created_at, updated_at)
       SELECT ${account.id}, (SELECT COALESCE(MAX(ranking), 0) + 1 FROM bx_block_educational_gamification_main_leaderboards), now(), now()
       WHERE NOT EXISTS (SELECT 1 FROM bx_block_educational_gamification_main_leaderboards WHERE account_id = ${account.id})`;
-    if (!profile?.unitid) await this.defaultUnit.apply(tx, profileId, Number(refs.country.id), Number(refs.grade.id));
+    // A guest keeps its unit when it is in the country the student chose; otherwise the country's default unit.
+    let unitFits = !!profile?.unitid;
+    if (fromGuest && profile?.unitid) {
+      const kept = /^\d+$/.test(profile.unitid) ? await this.defaultUnit.describe(tx, Number(profile.unitid)) : null;
+      unitFits = !!kept && this.defaultUnit.inCountry(kept, Number(refs.country.id));
+    }
+    if (!unitFits) await this.defaultUnit.apply(tx, profileId, Number(refs.country.id), Number(refs.grade.id));
     if (mode !== 'profile') {
       // The pending account's earlier links and sessions end (its password changed).
       await this.tokens.revokeOpen(tx, account.id, 'email_verification', mode === 'google' ? 'google' : 'resignup');
@@ -382,4 +481,8 @@ export class SignupService {
 
 const emailRegistered = () =>
   new AppError(409, 'EMAIL_ALREADY_REGISTERED', 'This email is already registered. Please sign in.', { email: ['This email is already registered. Please sign in.'] });
+const accountExists = () =>
+  new AppError(409, 'ACCOUNT_ALREADY_EXISTS', 'You already have an account. Log in instead (your guest progress is not added to it).', {
+    signupToken: ['You already have an account. Log in instead.'],
+  });
 const linkInvalid = () => new AppError(400, 'TOKEN_INVALID', 'This verification link is invalid. Request a new verification email.');

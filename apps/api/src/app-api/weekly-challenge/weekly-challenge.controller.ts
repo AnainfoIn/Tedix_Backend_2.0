@@ -2,7 +2,7 @@ import { Body, Get, HttpCode, Param, Post, Res } from '@nestjs/common';
 import { ApiOperation } from '@nestjs/swagger';
 import { Response } from 'express';
 import { z } from 'zod';
-import { AppApiController, AppAuth, APP_TAGS } from '../common/app-api.decorators';
+import { AppApiController, AppAuth, APP_TAGS, GuestAccess } from '../common/app-api.decorators';
 import { AppPrincipal, CurrentPrincipal } from '../common/app-auth.guard';
 import { ErrorCode } from '../common/app-error';
 import { EXERCISE_DOCS, EXERCISE_ERRORS, exerciseActionErrors } from '../common/exercise-session.docs';
@@ -30,13 +30,13 @@ const NOT_READY: E = [503, 'NEEDS_DB_CHANGE', 'Database changes 007, 010 and 013
 const { notFound: NOT_FOUND, closed: CLOSED, afterRetry: AFTER_RETRY } = EXERCISE_ERRORS;
 const ACTION = exerciseActionErrors(NOT_READY, EXERCISE_ERRORS.notCurrent);
 const CLOCKS =
-  'Two clocks, both counted by the server and never paused (background, app closed, no network: they keep running): 5 minutes from the start of the session, ' +
-  'and the challenge\'s live window (`windowEndsAt`). The session ends at the first of them (`time_limit`, `window_ended`), or when an admin closes the challenge ' +
-  '(`challenge_closed`); every call checks them first. ';
+  'Two clocks, both counted by the server: 5 minutes of active time (paused time never counts; opened again without a pause call, 60 s of the time away at most), ' +
+  'and the challenge\'s live window (`windowEndsAt`, real time: the student can resume while it is open). The session ends at the first of them (`time_limit`, ' +
+  '`window_ended`), or at once when an admin closes the challenge (`challenge_closed`); every call checks them first. ';
 
 /**
- * Weekly Challenge: the exercises an admin picked for a challenge, asked in order, once per student, with 5 minutes from
- * the start and within the challenge's live window (both on the server clock, never paused). A completed challenge counts
+ * Weekly Challenge: the exercises an admin picked for a challenge, asked in order, once per student, with 5 minutes of
+ * active time (paused time never counts) and within the challenge's live window (real time). A completed challenge counts
  * 1 for the monthly progress; every 2 in a month give a Shadow to claim. Its session, pause, exit and exercise routes have
  * the same names, payloads and answers as the Lesson flow, Puzzle Mix and Training Arena (common/exercise-session.*);
  * its own: the list, the two clocks (`remainingSeconds`, `time_up`, `challenge_ended`), the monthly progress and claim.
@@ -48,6 +48,7 @@ const CLOCKS =
  */
 @AppApiController('', APP_TAGS.weeklyChallenge)
 @AppAuth()
+@GuestAccess()
 export class WeeklyChallengeController {
   constructor(private readonly weekly: WeeklyChallengeService) {}
 
@@ -95,6 +96,7 @@ export class WeeklyChallengeController {
   // ---------------------------------------------------------------- the session
 
   @Post('weekly-challenges/:challengeId/sessions')
+  @GuestAccess({ start: true })
   @ApiWeeklyIds('challengeId')
   @ApiOperation({
     summary: EXERCISE_DOCS.start('Weekly Challenge', 'challenge').summary,
@@ -138,6 +140,7 @@ export class WeeklyChallengeController {
   }
 
   @Post('weekly-challenge-sessions/:sessionId/pause')
+  @GuestAccess({ pause: true })
   @ApiWeeklyIds('sessionId')
   @HttpCode(200)
   @ApiOperation({
@@ -184,7 +187,7 @@ export class WeeklyChallengeController {
     description:
       EXERCISE_DOCS.answer.description +
       ' Weekly Challenge: the last finished exercise completes the session (1 for the monthly progress). When a clock ran out first, the action is not taken: ' +
-      '`result: time_up` (5 minutes) or `challenge_ended` (live window, or closed), and the session is ended.',
+      '`result: time_up` (5 minutes of active time) or `challenge_ended` (live window, or closed), and the session is ended.',
   })
   @ApiJsonBody(answerSchema)
   @ApiDataExamples(200, 'Checked', actionResultSchema, {

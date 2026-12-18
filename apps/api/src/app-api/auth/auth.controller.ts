@@ -50,7 +50,7 @@ export class AuthController {
     summary: 'Sign in with email and password',
     description:
       'Returns the access and refresh tokens and the user. `user.needsAvatarSetup` (no `favoriteColor` yet) means: show ' +
-      'the avatar colour picker before home. Limits: 10 attempts per 15 minutes for an email from one IP, 50 per IP.',
+      'the avatar colour picker before home. Guest Flow: send `guestToken`; the guest is deleted after the sign-in (nothing moves to the account). Limits: 10 attempts per 15 minutes for an email from one IP, 50 per IP.',
   })
   @ApiJsonBody(loginSchema)
   @ApiData(200, 'Signed in', sessionSchema)
@@ -78,7 +78,7 @@ export class AuthController {
       'email verification, or an account without a profile: show the sign-up profile screen (prefilled from `prefill`) and send it ' +
       'to POST /signup/google/complete with `signupToken`. Nothing is created until then. An existing account is found by its ' +
       'linked Google account, then by the Google-verified email (linked only for Gmail and Google Workspace addresses). ' +
-      'Limit: 30 per 15 minutes per IP.',
+      'Guest Flow: send `guestToken`; see `loginExisting`. Limit: 30 per 15 minutes per IP.',
   })
   @ApiJsonBody(googleSignInSchema)
   @ApiData(200, 'Signed in, or the profile screen is next', googleSignInResponse)
@@ -87,6 +87,7 @@ export class AuthController {
       [401, 'GOOGLE_TOKEN_INVALID', 'Invalid, expired or for another client ID: sign in with Google again'],
       [403, 'GOOGLE_EMAIL_NOT_VERIFIED', 'The Google account has no verified email'],
       [403, 'ACCOUNT_DISABLED', 'The account is suspended or disabled'],
+      [409, 'ACCOUNT_ALREADY_EXISTS', 'Guest Flow (guestToken sent): this Google account already has a Tedix account. Nothing changed: offer "Log in", then send again with loginExisting: true'],
       [409, 'GOOGLE_LINK_NEEDS_PASSWORD', 'An account with this (non-Gmail) email exists: sign in with the password, then POST /auth/google/link'],
       [503, 'GOOGLE_UNAVAILABLE', 'Google could not be reached to check the token: try again'],
       [503, 'SERVICE_NOT_CONFIGURED', 'GOOGLE_CLIENT_ID or APP_JWT_SECRET is not set on the server'],
