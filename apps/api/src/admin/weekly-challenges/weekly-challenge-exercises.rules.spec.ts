@@ -58,10 +58,14 @@ describe('weekly challenge AHA exercise', () => {
     expect((await run(fakePrisma([]), { exerciseIds: [5] }, null)).errors.exerciseIds[0]).toMatch(/no longer exists/);
   });
 
-  it('changes the exercise of an unplayed Draft only', async () => {
+  it('changes the exercise until the challenge goes live (Draft or scheduled), never once live, closed or played', async () => {
     expect((await run(fakePrisma([[EXERCISE, [aha()]]]), { exerciseIds: [5] }, draft)).errors).toEqual({});
-    const published = await run(fakePrisma([[EXERCISE, [aha()]]]), { exerciseIds: [5] }, { ...draft, status: 1 }, { status: 1 });
-    expect(published.errors.exerciseIds).toEqual(['The exercise can only be changed while the weekly challenge is a Draft']);
+    const later = { ...draft, status: 1, weekStartDate: new Date(Date.now() + 3 * 86400000), weekEndDate: new Date(Date.now() + 10 * 86400000) };
+    const scheduled = await run(fakePrisma([[EXERCISE, [aha()]]]), { exerciseIds: [5] }, later, { status: 1 });
+    expect(scheduled.errors).toEqual({});
+    const live = { ...later, weekStartDate: new Date(Date.now() - 86400000) };
+    expect((await run(fakePrisma([[EXERCISE, [aha()]]]), { exerciseIds: [5] }, live, { status: 1 })).errors.exerciseIds).toEqual(['The exercise cannot change once the weekly challenge is live or closed']);
+    expect((await run(fakePrisma([[EXERCISE, [aha()]]]), { exerciseIds: [5] }, { ...later, status: 2 }, { status: 2 })).errors.exerciseIds[0]).toMatch(/live or closed/);
     const played = await run(fakePrisma([['weekly_challenge_sessions', [{ '?column?': 1 }]]]), { exerciseIds: [5] }, draft);
     expect(played.errors.exerciseIds[0]).toMatch(/already played/);
   });
@@ -77,12 +81,16 @@ describe('weekly challenge AHA exercise', () => {
     }
   });
 
-  it('checks the grade again when a draft gets an exercise of another grade, not for the same grade', async () => {
+  it('checks the grade again when a draft gets an exercise of another grade or moves to another week', async () => {
     const other = fakePrisma([[EXERCISE, [aha({ category_id: 31n })]], [GRADE_WEEK, [{ title: 'Taken', status: 0 }]]]);
     expect((await run(other, { exerciseIds: [5] }, draft)).errors.exerciseIds[0]).toMatch(/already has a weekly challenge/);
     expect(other.calls.find((c) => c.sql.includes(GRADE_WEEK))!.args[3]).toBe(4n);
     const same = fakePrisma([[EXERCISE, [aha()]], [GRADE_WEEK, [{ title: 'Taken', status: 0 }]]]);
     expect((await run(same, { exerciseIds: [5] }, draft)).errors).toEqual({});
+    // Moved to another week: checked again.
+    const moved = fakePrisma([[EXERCISE, [aha()]], [GRADE_WEEK, [{ title: 'Taken', status: 2 }]]]);
+    const next = new Date(start.getTime() + 7 * 86400000);
+    expect((await run(moved, { exerciseIds: [5] }, draft, { weekStartDate: next, weekEndDate: new Date(end.getTime() + 7 * 86400000) })).errors.exerciseIds[0]).toMatch(/“Taken”, closed/);
   });
 
   it('leaves saved challenges alone when the exercise is not sent (older ones with several exercises keep working)', async () => {

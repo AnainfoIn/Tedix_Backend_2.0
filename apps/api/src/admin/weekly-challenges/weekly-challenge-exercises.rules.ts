@@ -1,10 +1,9 @@
 import { hasDbChange } from '../../common/db-changes';
 import type { HookContext, ValidateArgs } from '../records/hooks';
-import { checkOnePerGradeWeek } from './weekly-challenge-lifecycle';
+import { checkOnePerGradeWeek, isFixed } from './weekly-challenge-lifecycle';
 
 type Row = Record<string, any>;
 
-const DRAFT = 0;
 const PUBLISHED = 1;
 
 /** exerciseIds from a request: positive ids, duplicates dropped, order kept. Null when it is not a list of ids. */
@@ -30,7 +29,7 @@ const CHAIN: Array<[string, string]> = [
  * and saved with the challenge, in the same write (weekly_challenges.exercise_ids), and the challenge's country, grade,
  * subject, master, main, unit and lesson are taken from it (the admin picks Grade, then Unit, then the exercise).
  *  - exactly one exercise, and it must be an AHA exercise (exercises.is_aha); the same one can be used in other weeks;
- *  - it is required on create; it can change only while nobody played the challenge and it is a Draft.
+ *  - it is required on create; it can change until the challenge goes live (Draft or scheduled), never once played.
  * Challenges saved before this rule (several exercises of one lesson) stay as they are and keep working.
  */
 async function checkExercises({ prisma }: HookContext, { data, values, input, current, add }: ValidateArgs): Promise<void> {
@@ -49,7 +48,7 @@ async function checkExercises({ prisma }: HookContext, { data, values, input, cu
   if (current) {
     const played = await prisma.$queryRawUnsafe<Row[]>(`SELECT 1 FROM weekly_challenge_sessions WHERE weekly_challenge_id = $1 LIMIT 1`, BigInt(current.id as number));
     if (played.length) return add('exerciseIds', 'Students already played this weekly challenge, so its exercise cannot change');
-    if (Number(current.status) !== DRAFT) return add('exerciseIds', 'The exercise can only be changed while the weekly challenge is a Draft');
+    if (isFixed(current)) return add('exerciseIds', 'The exercise cannot change once the weekly challenge is live or closed');
   }
   if (ids.length !== 1) return add('exerciseIds', ids.length ? 'A weekly challenge has one AHA exercise: choose only one' : 'Choose the AHA exercise');
 

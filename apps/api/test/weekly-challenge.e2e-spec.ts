@@ -172,49 +172,72 @@ describeDb('Weekly Challenge (e2e)', () => {
 
   // ------------------------------------------------------------------ admin rules
 
-  it('admin: one AHA exercise, the upcoming Monday to Sunday set by the server, one per grade and week; locked once published, closed is final', async () => {
+  it('admin: one AHA exercise, a Monday-to-Sunday week, one per grade and week; scheduled = editable, live = close only, closed = final', async () => {
     const week = upcomingWeek();
-    // The admin cannot choose the dates, nor several exercises, nor a non-AHA one.
-    const dated = await admin.post('/weekly_challenges', { title: 'Dated', weekStartDate: inMinutes(5), status: 0, exerciseIds: [ex.aha] });
-    expect(dated.body.errors.weekStartDate[0]).toMatch(/set automatically/);
+    const later = new Date(week.start.getTime() + 14 * 86_400_000 + 3 * 3_600_000); // a day of the week after next
+    // Not a week already running, nor several exercises, nor a non-AHA one, nor none; the end is never sent.
+    const past = await admin.post('/weekly_challenges', { title: 'Past', weekStartDate: inMinutes(-3 * 1440), status: 0, exerciseIds: [ex.aha] });
+    expect(past.body.errors.weekStartDate[0]).toMatch(/not started yet/);
+    expect((await admin.post('/weekly_challenges', { title: 'End', weekEndDate: inMinutes(9 * 1440), status: 0, exerciseIds: [ex.aha] })).body.errors.weekEndDate[0]).toMatch(/set from the week/);
     expect((await admin.post('/weekly_challenges', { title: 'Two', status: 0, exerciseIds: [ex.aha, ex.ahaBlank] })).body.errors.exerciseIds[0]).toMatch(/choose only one/);
     expect((await admin.post('/weekly_challenges', { title: 'Plain', status: 0, exerciseIds: [ex.e1] })).body.errors.exerciseIds[0]).toMatch(/Only an AHA exercise/);
     expect((await admin.post('/weekly_challenges', { title: 'None', status: 0 })).body.errors.exerciseIds[0]).toMatch(/Choose the AHA exercise/);
 
-    // A Draft with an AHA exercise that has no question saves, and takes its week and curriculum from the server.
+    // A Draft with no week sent gets the upcoming one, and its curriculum from the exercise.
     const draft = await admin.post('/weekly_challenges', { title: 'AHA week', status: 0, exerciseIds: [ex.ahaBlank] });
     expect([draft.status, draft.body.errors]).toEqual([201, undefined]);
     const id = draft.body.data.id;
-    const [row] = await q(`SELECT week_start_date, week_end_date, category_id, unit_id, lesson_id, exercise_ids::text[] AS ids FROM weekly_challenges WHERE id = ${id}`);
-    expect([new Date(row.week_start_date).getTime(), new Date(row.week_end_date).getTime()]).toEqual([week.start.getTime(), week.end.getTime()]);
-    expect([Number(row.category_id), Number(row.unit_id), Number(row.lesson_id), row.ids]).toEqual([1, 1, 2, [String(ex.ahaBlank)]]);
-    // It cannot be published without the question; another AHA exercise can be picked while it is a Draft.
+    const row = async (cid = id) => (await q(`SELECT week_start_date, week_end_date, category_id, unit_id, lesson_id, status, exercise_ids::text[] AS ids FROM weekly_challenges WHERE id = ${cid}`))[0];
+    const r1 = await row();
+    expect([new Date(r1.week_start_date).getTime(), new Date(r1.week_end_date).getTime()]).toEqual([week.start.getTime(), week.end.getTime()]);
+    expect([Number(r1.category_id), Number(r1.unit_id), Number(r1.lesson_id), r1.ids]).toEqual([1, 1, 2, [String(ex.ahaBlank)]]);
+    // It cannot be published without the question; another AHA exercise can be picked.
     const blank = await admin.put(`/weekly_challenges/${id}`, { status: 1 });
     expect([blank.status, blank.body.errors?.status?.[0]]).toEqual([422, expect.stringMatching(/no question yet/)]);
-    expect((await admin.put(`/weekly_challenges/${id}`, { title: 'AHA week', exerciseIds: [ex.aha] })).status).toBe(200);
+    expect((await admin.put(`/weekly_challenges/${id}`, { exerciseIds: [ex.aha] })).status).toBe(200);
     expect((await admin.put(`/weekly_challenges/${id}`, { status: 1 })).status).toBe(200);
 
-    // The admin's unit list: the AHA exercises, the upcoming week and the grade's challenge in it.
+    // Scheduled (published, its week not started): still editable — name, week (any day of it gives Monday to Sunday), exercise.
+    expect((await admin.put(`/weekly_challenges/${id}`, { title: 'AHA week renamed' })).status).toBe(200);
+    expect((await admin.put(`/weekly_challenges/${id}`, { weekStartDate: later.toISOString() })).status).toBe(200);
+    expect(new Date((await row()).week_start_date).getTime()).toBe(week.start.getTime() + 14 * 86_400_000);
+    expect((await admin.put(`/weekly_challenges/${id}`, { weekStartDate: week.start.toISOString(), title: 'AHA week' })).status).toBe(200);
+    expect((await admin.put(`/weekly_challenges/${id}`, { exerciseIds: [ex.aha] })).status).toBe(200);
+
+    // The admin's lists: the grade's units with AHA exercises; the unit's AHA exercises and the weeks, the taken one marked.
     const unit = await http().get('/admin/api/weekly-challenge-exercises/unit/1').set('Authorization', `Bearer ${adminToken}`);
     expect(unit.body.exercises.map((e: any) => e.id).sort()).toEqual([ex.aha, ex.ahaBlank].sort());
-    expect(unit.body.upcomingWeek.taken).toMatchObject({ id, status: 1 });
+    expect(unit.body.weeks).toHaveLength(8);
+    expect(unit.body.weeks[0].taken).toMatchObject({ id, status: 1 });
+    expect(unit.body.weeks.slice(1).every((w: any) => w.taken === null)).toBe(true);
     const units = await http().get('/admin/api/weekly-challenge-exercises/units?gradeId=1').set('Authorization', `Bearer ${adminToken}`);
     expect(units.body).toEqual([{ id: 1, name: 'Fractions', path: 'Math › Math 6 › Number', aha: 2 }]);
 
-    // One per grade and week: a second one for grade 6 is refused, while published and once closed.
+    // One per grade and week: the taken week is refused; a later week of the same grade is fine (and a Draft can be deleted).
     const second = await admin.post('/weekly_challenges', { title: 'Second', status: 0, exerciseIds: [ex.aha] });
     expect([second.status, second.body.errors?.exerciseIds?.[0]]).toEqual([422, expect.stringMatching(/already has a weekly challenge for this week/)]);
+    const next = await admin.post('/weekly_challenges', { title: 'Next week', weekStartDate: later.toISOString(), status: 0, exerciseIds: [ex.aha] });
+    expect(next.status).toBe(201);
+    expect((await admin.put(`/weekly_challenges/${next.body.data.id}`, { weekStartDate: week.start.toISOString() })).body.errors.exerciseIds[0]).toMatch(/already has a weekly challenge/);
+    expect((await admin.del(`/weekly_challenges/${next.body.data.id}`)).status).toBeLessThan(300);
 
-    // Published: no edit, no other dates, no other exercise, not back to Draft, not deleted; closing only.
-    expect((await admin.put(`/weekly_challenges/${id}`, { title: 'Nope' })).body.errors.title[0]).toMatch(/published/);
+    // Its week starts: it is live by itself, then frozen — no edit, no other week or end, no other exercise, not back to Draft,
+    // not deleted. Closing only.
+    await x(`UPDATE weekly_challenges SET week_start_date = (now() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id = ${id}`);
+    expect((await appApi('ana').get('/weekly-challenges')).body.data.challenges.map((c: any) => c.id)).toContain(id);
+    expect((await admin.put(`/weekly_challenges/${id}`, { title: 'Nope' })).body.errors.title[0]).toMatch(/cannot be changed once/);
+    expect((await admin.put(`/weekly_challenges/${id}`, { weekStartDate: later.toISOString() })).body.errors.weekStartDate[0]).toMatch(/live or closed/);
     expect((await admin.put(`/weekly_challenges/${id}`, { weekEndDate: inMinutes(9 * 1440) })).status).toBe(422);
-    expect((await admin.put(`/weekly_challenges/${id}`, { exerciseIds: [ex.ahaBlank] })).status).toBe(422);
-    expect((await admin.put(`/weekly_challenges/${id}`, { status: 0 })).body.errors.status[0]).toMatch(/only be closed/);
+    expect((await admin.put(`/weekly_challenges/${id}`, { exerciseIds: [ex.ahaBlank] })).body.errors.exerciseIds[0]).toMatch(/live or closed/);
+    expect((await admin.put(`/weekly_challenges/${id}`, { status: 0 })).body.errors.status[0]).toMatch(/only move from published to closed/);
     expect((await admin.del(`/weekly_challenges/${id}`)).status).toBeGreaterThanOrEqual(400);
     expect((await admin.put(`/weekly_challenges/${id}`, { status: 2 })).status).toBe(200);
+    // Closed: final, not deleted, and its grade keeps the week (no replacement).
     expect((await admin.put(`/weekly_challenges/${id}`, { status: 1 })).body.errors.status[0]).toMatch(/closed/);
+    expect((await admin.del(`/weekly_challenges/${id}`)).status).toBeGreaterThanOrEqual(400);
     const replacement = await admin.post('/weekly_challenges', { title: 'Replacement', status: 0, exerciseIds: [ex.aha] });
     expect(replacement.body.errors.exerciseIds[0]).toMatch(/already has a weekly challenge for this week \(“AHA week”, closed\)/);
+    expect((await appApi('ana').get('/weekly-challenges')).body.data.challenges.map((c: any) => c.id)).not.toContain(id);
   });
 
   // ------------------------------------------------------------------ list, start, play

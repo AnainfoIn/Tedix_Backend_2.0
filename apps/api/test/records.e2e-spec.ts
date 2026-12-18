@@ -254,7 +254,7 @@ describeDb('generic admin resources (e2e)', () => {
     expect(dup.body.errors).toEqual({ metricType: ['Metric is already configured'], rewardGiftId: ['Prize gift must exist'] });
   });
 
-  it('keeps sponsors and campaigns linked, and locks a live campaign', async () => {
+  it('keeps sponsors and campaigns linked, and freezes a live campaign (force-close only)', async () => {
     const sponsor = await api().post('/sponsors', { name: 'Acme', contactName: 'Ana', typeOfSponsor: 'SMB', countryId, fromDateOfContract: '2026-01-01', toDateOfContract: '2025-01-01' });
     expect(sponsor.body.errors.toDateOfContract).toEqual(['Contract end date must be after start date']);
     const promo = await api().post('/sponsors', { name: 'Acme', contactName: 'Ana', typeOfSponsor: 'SMB', countryId, fromDateOfContract: '2026-01-01', toDateOfContract: '2027-01-01', puzzleMix: true });
@@ -303,8 +303,11 @@ describeDb('generic admin resources (e2e)', () => {
     const locked = await api().put(`/campaigns/${id}`, { name: 'Renamed', toDate: future(5) });
     expect(locked.body.errors).toMatchObject({
       name: ['Name cannot be changed once the campaign is live or has activity'],
-      toDate: ['To date cannot be shortened once the campaign is live — you can only extend it'],
+      toDate: ['To date cannot be changed once the campaign is live: close it to end it now'],
     });
+    // Live: frozen, no extension either, and its rewards are fixed; it can only be force-closed.
+    expect((await api().put(`/campaigns/${id}`, { toDate: future(60) })).body.errors.toDate[0]).toMatch(/close it to end it now/);
+    expect((await api().post('/campaign_rewards', { campaignId: id, rewardType: 1, prizeType: 1, xpAmount: 10, winnerCount: 2 })).status).toBe(422);
     expect((await api().del(`/campaigns/${id}`)).body.message).toBe('Cannot delete record because dependent campaign rewards, sponsor campaigns exist');
   });
 

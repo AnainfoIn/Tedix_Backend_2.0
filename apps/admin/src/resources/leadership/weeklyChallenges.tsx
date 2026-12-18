@@ -15,19 +15,20 @@ import { AhaExerciseSection, EX, QualityChips, Usage, UsedIn, plain, sameIds } f
 const FROM = 'weekStartDate';
 const TO = 'weekEndDate';
 const NOTES = {
-  closed: 'Closed: students can no longer play it.',
-  ended: 'The end date has passed. It is closed automatically.',
-  live: 'Published and running: students can play it this week.',
+  closed: 'Closed: students can no longer play it. Its grade keeps this week.',
+  ended: 'Its week is over: it closed by itself.',
+  live: 'Live this week: students can play it. It can only be closed.',
+  scheduled: 'Scheduled: it goes live by itself on Monday of its week. You can still edit it until then.',
+  draftLate: 'Its week has started but it is still a Draft, so students never see it. Pick a later week to publish it, or delete it.',
 };
 const stateOf = (r?: Rec) => lifecycleState(r, FROM, TO, NOTES);
 /**
- * Published (before or during its week): locked, it can only be closed (`live`). Closed or ended: final. The API checks
- * the same (admin/weekly-challenges/weekly-challenge-lifecycle.ts).
+ * Draft or scheduled (published, week not started): editable. Live (in its week): close only. Closed or ended: final. The API
+ * checks the same (admin/weekly-challenges/weekly-challenge-lifecycle.ts and the shared lifecycle, frozen when live).
  */
 const locksOf = (r?: Rec) => {
-  const { ended } = lifecycleLocks(r, FROM, TO);
-  const live = !!r?.id && Number(r.status) === 1 && !ended;
-  return { live, ended, reopened: false };
+  const { live, ended } = lifecycleLocks(r, FROM, TO);
+  return { live, ended };
 };
 /** The curriculum chain, top to bottom: the API takes it from the challenge's AHA exercise. */
 const CHAIN = [
@@ -99,17 +100,11 @@ export function WeeklyChallengeList() {
 
 // ------------------------------------------------------------------ form
 
-/** The week a challenge runs: set by the API (the upcoming Monday to Sunday when it is created), never by the admin. */
-function WeekSection({ record }: { record?: Rec }) {
-  if (!record?.id) {
-    return (
-      <Section title="Week" subtitle="Set automatically: the upcoming Monday 00:00 to Sunday 23:59 (Romania time). One weekly challenge per grade and week.">
-        <Typography variant="body2" color="text.secondary">The exact dates show once you pick a unit below.</Typography>
-      </Section>
-    );
-  }
+/** The week of a saved challenge that can no longer move (live or closed); otherwise it is picked with the exercise below. */
+function WeekSection({ record, fixed }: { record?: Rec; fixed: boolean }) {
+  if (!record?.id || !fixed) return null;
   return (
-    <Section title="Week" subtitle={`Set automatically when it was created. Shown in your time zone (${TIME_ZONE}).`}>
+    <Section title="Week" subtitle={`Monday to Sunday. Shown in your time zone (${TIME_ZONE}).`}>
       <Typography variant="body2">{fmtDateTime(record[FROM])} → {fmtDateTime(record[TO])}</Typography>
     </Section>
   );
@@ -119,7 +114,7 @@ function PublishSection({ record, live, ended }: { record?: Rec; live: boolean; 
   const isNew = !record?.id;
   const choices = isNew ? CAMPAIGN_STATUS.filter((s) => s.id !== 2) : live ? CAMPAIGN_STATUS.filter((s) => s.id !== 0) : CAMPAIGN_STATUS;
   const publishCheck = (value: unknown, all: Rec) =>
-    Number(value) === 1 && Number(record?.status) !== 1 && all[TO] && new Date(String(all[TO])) <= new Date() ? 'The end date has passed: it cannot be published' : undefined;
+    Number(value) === 1 && Number(record?.status) !== 1 && all[FROM] && new Date(String(all[FROM])) <= new Date() ? 'Its week has already started: pick a later week to publish it' : undefined;
   // Exercises with no question (counted by the Exercises section): it cannot be published with them. The API checks it too.
   const blank = Number(useWatch({ name: EX.blank }) ?? 0);
   const blocked = blank > 0 && Number(record?.status) !== 1;
@@ -133,7 +128,7 @@ function PublishSection({ record, live, ended }: { record?: Rec; live: boolean; 
         choices={blocked ? choices.map((c) => (c.id === 1 ? { ...c, disabled: true } : c)) : choices}
         validate={[required(), publishCheck, blankCheck]}
         disabled={ended}
-        helperText={ended ? 'Closed or ended: final.' : live ? 'Published: it can only be closed. Closing ends the students\' sessions in progress at once.' : blocked ? `Published is unavailable: ${blankMessage}` : 'Draft: only admins see it. Published: students see it from the start date.'}
+        helperText={ended ? 'Closed or ended: final. Its grade keeps this week.' : live ? 'Live: it can only be closed. Closing ends the students\' sessions in progress at once, and the grade keeps this week.' : blocked ? `Published is unavailable: ${blankMessage}` : 'Draft: only admins see it. Published: scheduled, it goes live by itself on Monday of its week and closes by itself on Sunday night. You can edit it until it goes live.'}
       />
     </Section>
   );
@@ -142,26 +137,26 @@ function PublishSection({ record, live, ended }: { record?: Rec; live: boolean; 
 function LockBanner({ record }: { record?: Rec }) {
   const { live, ended } = locksOf(record);
   if (ended) return <Alert severity="warning" sx={{ mb: 2 }}><AlertTitle>Editing restricted</AlertTitle>This challenge is closed or has ended, so it can no longer be changed.</Alert>;
-  if (live) return <Alert severity="warning" sx={{ mb: 2 }}><AlertTitle>This challenge is published</AlertTitle>Its name, week and exercise are locked. You can only close it: students then can no longer play it, and sessions in progress end at once.</Alert>;
+  if (live) return <Alert severity="warning" sx={{ mb: 2 }}><AlertTitle>This challenge is live</AlertTitle>Its name, week and exercise are locked. You can only close it: students then can no longer play it, sessions in progress end at once, and its grade keeps this week.</Alert>;
   return null;
 }
 
 function WeeklyForm({ record }: { record?: Rec }) {
   const { live, ended } = locksOf(record);
   const locked = live || ended;
-  // The exercise changes only while it is a Draft nobody played, as the API checks.
-  const exercisesEditable = !locked && (!record?.id || (Number(record.status) === 0 && Number(record.played ?? 0) === 0));
+  // The exercise and the week change until it goes live (Draft or scheduled), never once played, as the API checks.
+  const exercisesEditable = !locked && Number(record?.played ?? 0) === 0;
   return (
     <FormColumn>
       <LockBanner record={record} />
       <Section title="Basics">
         <TextInput source="title" label="Name" validate={[required(), minLength(2, 'At least 2 characters'), maxLength(100)]} disabled={locked} helperText="2–100 characters, unique" fullWidth />
       </Section>
-      <WeekSection record={record} />
+      <WeekSection record={record} fixed={locked} />
       <AhaExerciseSection
         record={record}
         editable={exercisesEditable}
-        lockedNote={locked ? 'Fixed once live' : 'The exercise can only change while it is a Draft nobody played.'}
+        lockedNote={locked ? 'Fixed once live' : 'Students already played it: the exercise and the week are fixed.'}
       />
       <PublishSection record={record} live={live} ended={ended} />
     </FormColumn>
@@ -174,8 +169,10 @@ const onlyChanged = (record?: Rec) => (data: Rec) => {
   for (const f of ['title', 'status']) {
     if (f in data && (!record || String(data[f] ?? '') !== String(record[f] ?? ''))) out[f] = data[f];
   }
-  // The exercise picked in the form: on create always, on edit only once loaded and changed. The week and the
-  // curriculum (grade, unit, lesson...) are the API's: the week is set on create, the rest comes from the exercise.
+  // The week picked (its Monday): the API sets Monday 00:00 to Sunday 23:59:59 from it. Sent only when it changed.
+  if (data[FROM] && (!record || new Date(String(data[FROM])).getTime() !== new Date(String(record[FROM])).getTime())) out[FROM] = new Date(String(data[FROM])).toISOString();
+  // The exercise picked in the form: on create always, on edit only once loaded and changed. The curriculum (grade,
+  // unit, lesson...) is the API's: it comes from the exercise.
   const ids = data[EX.ids];
   if (Array.isArray(ids) && (!record || (Array.isArray(data[EX.before]) && !sameIds(ids, data[EX.before])))) out.exerciseIds = ids.map(Number);
   return out;
@@ -276,9 +273,9 @@ function Details() {
           <>
             {!ended && <EditButton label={live ? 'Close' : 'Edit'} variant="contained" />}
             <SafeDelete
-              blockedReason={live || ended || (lifecycleLocks(r, FROM, TO).ended && Number(r.status) === 1) ? 'Live, ended or closed challenges cannot be deleted.' : null}
+              blockedReason={Number(r.status) !== 0 ? 'Only a Draft can be deleted: a published or closed challenge keeps its grade\'s week. Close it instead.' : null}
               confirmTitle="Delete this weekly challenge?"
-              confirmContent="It cannot be deleted once students have played it."
+              confirmContent="Its grade's week becomes free again."
             />
           </>
         }

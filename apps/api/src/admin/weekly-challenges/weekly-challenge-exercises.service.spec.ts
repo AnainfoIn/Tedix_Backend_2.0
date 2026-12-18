@@ -22,13 +22,17 @@ describe('WeeklyChallengeExercisesService', () => {
         { id: 9n, name: 'AHA one', question_type: 1, question: 'q', has_question: true, needs_review: false, micro_lesson_id: 2n, micro_lesson_name: 'M', lesson_id: 7n, lesson_name: 'L' },
       ]],
       ['unnest(w.exercise_ids) AS e(exercise_id)', [{ exercise_id: 9n, id: 3n, title: 'Earlier', status: 2, week_start_date: '2026-11-30', week_end_date: '2026-12-06' }]],
-      ['WHERE category_id = $1', [{ id: 6n, title: 'Taken', status: 0 }]],
+      ['WHERE category_id = $1', [{ id: 6n, title: 'Taken', status: 0, week_start_date: new Date(Date.now() + 8 * 86400000), week_end_date: new Date(Date.now() + 8 * 86400000 + 3600_000) }]],
     ]);
     const r = await service(prisma).unitAha(60, 4);
     expect(r.unit).toEqual({ id: 60, name: 'Fractions', gradeId: 30, gradeName: 'Grade 5' });
     expect(r.exercises.map((x) => [x.id, x.lessonName, x.hasQuestion, x.usedIn.map((u: Record<string, unknown>) => u.id)])).toEqual([[9, 'L', true, [3]]]);
-    expect(r.upcomingWeek.taken).toEqual({ id: 6, title: 'Taken', status: 0 });
-    expect(r.upcomingWeek.start.getUTCDay()).toBe(0); // Monday 00:00 Romania time is Sunday evening UTC
+    expect(r.weeks).toHaveLength(8);
+    // Monday 00:00 Romania time is Sunday evening UTC; a week is 7 days less a second (± the summer time hour).
+    expect(r.weeks.every((w) => w.start.getUTCDay() === 0 && Math.abs(w.end.getTime() - w.start.getTime() - (7 * 86400000 - 1000)) <= 3600_000)).toBe(true);
+    expect(r.weeks.map((w) => w.start.getTime())).toEqual([...r.weeks.map((w) => w.start.getTime())].sort());
+    expect(r.weeks.filter((w) => w.taken).map((w) => w.taken)).toEqual([{ id: 6, title: 'Taken', status: 0 }]);
+    expect(r.upcomingWeek).toBe(r.weeks[0]);
     const taken = prisma.calls.find((c) => c.sql.includes('WHERE category_id = $1'))!;
     expect(taken.args[0]).toBe(30n);
     expect(taken.args[3]).toBe(4n);

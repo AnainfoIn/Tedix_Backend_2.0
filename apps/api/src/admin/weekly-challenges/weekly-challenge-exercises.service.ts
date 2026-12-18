@@ -3,6 +3,9 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { hasDbChange } from '../../common/db-changes';
 import { upcomingWeek } from '../../app-api/weekly-challenge/weekly-challenge.rules';
 
+/** How many weeks ahead the admin can schedule a weekly challenge (the week picker). */
+export const WEEKS_AHEAD = 8;
+
 type Row = Record<string, any>;
 const n = (v: unknown) => (v == null ? null : Number(v));
 
@@ -65,9 +68,9 @@ export class WeeklyChallengeExercisesService {
 
   /**
    * A unit's AHA exercises, in lesson order (lessons, micro lessons, then exercises), each with its question / review state
-   * and the other weekly challenges using it (an AHA exercise can be used again in another week). Also the upcoming week a
-   * new challenge gets, and whether the unit's grade already has a challenge that week. ?exclude= leaves out the challenge
-   * being edited.
+   * and the other weekly challenges using it (an AHA exercise can be used again in another week). Also the weeks that can be
+   * picked (the upcoming one, then the next ones), each with the grade's challenge in it, if any. ?exclude= leaves out the
+   * challenge being edited.
    */
   async unitAha(unitId: number, exclude?: number) {
     const [unit] = await this.q(
@@ -91,16 +94,28 @@ export class WeeklyChallengeExercisesService {
         ORDER BY l.position NULLS LAST, l.id, m.position NULLS LAST, m.id, ${ordered ? 'x.position NULLS LAST, ' : ''}x.id`, BigInt(unitId),
     );
     const used = await this.usage(rows.map((r) => Number(r.id)), exclude);
-    const week = upcomingWeek();
-    const [taken] = await this.q(
-      `SELECT id, title, status FROM weekly_challenges
+    // The weeks that can be picked (upcoming first), each with the grade's challenge in it, if any (any status).
+    const weeks: Array<{ start: Date; end: Date }> = [];
+    for (let i = 0, at = new Date(); i < WEEKS_AHEAD; i++) {
+      const w = upcomingWeek(at);
+      weeks.push(w);
+      at = new Date(w.start.getTime() + 3600_000);
+    }
+    const taken = await this.q(
+      `SELECT id, title, status, week_start_date, week_end_date FROM weekly_challenges
         WHERE category_id = $1 AND week_start_date < $3::timestamp AND week_end_date > $2::timestamp AND ($4::bigint IS NULL OR id <> $4::bigint)
-        ORDER BY id LIMIT 1`,
-      unit.category_id, week.start.toISOString(), week.end.toISOString(), exclude ? BigInt(exclude) : null,
+        ORDER BY id`,
+      unit.category_id, weeks[0].start.toISOString(), weeks[weeks.length - 1].end.toISOString(), exclude ? BigInt(exclude) : null,
     );
+    const takenIn = (w: { start: Date; end: Date }) => {
+      const t = taken.find((r) => new Date(r.week_start_date) < w.end && new Date(r.week_end_date) > w.start);
+      return t ? { id: n(t.id), title: t.title, status: n(t.status) } : null;
+    };
+    const choices = weeks.map((w) => ({ start: w.start, end: w.end, taken: takenIn(w) }));
     return {
       unit: { id: n(unit.id), name: unit.name, gradeId: n(unit.category_id), gradeName: unit.grade_name ?? null },
-      upcomingWeek: { start: week.start, end: week.end, taken: taken ? { id: n(taken.id), title: taken.title, status: n(taken.status) } : null },
+      upcomingWeek: choices[0],
+      weeks: choices,
       exercises: rows.map((r) => ({
         id: n(r.id), name: r.name, questionType: n(r.question_type), question: r.question,
         lessonId: n(r.lesson_id), lessonName: r.lesson_name, microLessonId: n(r.micro_lesson_id), microLessonName: r.micro_lesson_name,

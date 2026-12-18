@@ -19,11 +19,16 @@ export type AhaExercise = {
   id: number; name: string; questionType: number | null; question: string | null;
   lessonId: number; lessonName: string; microLessonId: number; microLessonName: string;
 } & Quality;
+type Week = { start: string; end: string; taken: { id: number; title: string; status: number } | null };
 type UnitData = {
   unit: { id: number; name: string; gradeId: number; gradeName: string | null };
-  upcomingWeek: { start: string; end: string; taken: { id: number; title: string; status: number } | null };
+  upcomingWeek: Week;
+  /** The weeks that can be picked (upcoming first), each with the grade's challenge in it, if any. */
+  weeks: Week[];
   exercises: AhaExercise[];
 };
+const STATUS_WORD = ['Draft', 'Published', 'Closed'];
+const dayOf = (iso: string) => new Date(iso).toLocaleDateString(undefined, { timeZone: 'Europe/Bucharest', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 type UnitRow = { id: number; name: string; path: string; aha: number };
 
 /** Form values kept next to exerciseIds (not sent to the API: see onlyChanged in weeklyChallenges.tsx). */
@@ -80,13 +85,15 @@ function TypeCode({ questionType }: { questionType: number | null }) {
 }
 
 /**
- * The weekly challenge's one AHA exercise: the admin picks the Grade, then a Unit (only units with AHA exercises), then
- * one AHA exercise of the unit. The API takes the challenge's lesson, unit and the rest from the exercise, and sets the
- * week (the upcoming Monday to Sunday). An AHA exercise can be used again in another week ("Also in").
+ * The weekly challenge's one AHA exercise and its week: the admin picks the Grade, then a Unit (only units with AHA
+ * exercises), then one AHA exercise of the unit, and the week (Monday to Sunday, the upcoming one by default; weeks the
+ * grade already has a challenge in cannot be picked). The API takes the challenge's lesson, unit and the rest from the
+ * exercise and sets both dates from the week. An AHA exercise can be used again in another week ("Also in").
  */
 export function AhaExerciseSection({ record, editable, lockedNote }: { record?: Rec; editable: boolean; lockedNote?: string }) {
   const { setValue } = useFormContext();
   const selected = (useWatch({ name: EX.ids }) as number[] | undefined) ?? [];
+  const weekStart = useWatch({ name: 'weekStartDate' }) as string | undefined;
   const isNew = !record?.id;
   const { fieldState, formState } = useInput({
     source: EX.ids,
@@ -150,7 +157,20 @@ export function AhaExerciseSection({ record, editable, lockedNote }: { record?: 
 
   const pick = (id: number) => setValue(EX.ids, [id], { shouldDirty: true, shouldValidate: true, shouldTouch: true });
   const showError = (fieldState.isTouched || formState.isSubmitted) && fieldState.error?.message;
-  const taken = isNew ? data?.upcomingWeek.taken : null;
+  // The week: the saved one, else the first free week once the unit (and so the grade) is known.
+  const weeks = data?.weeks ?? [];
+  const saved = record?.weekStartDate ? new Date(String(record.weekStartDate)).toISOString() : null;
+  const options = saved && !weeks.some((w) => new Date(w.start).toISOString() === saved)
+    ? [{ start: saved, end: String(record!.weekEndDate), taken: null }, ...weeks]
+    : weeks;
+  const current = weekStart ? new Date(weekStart).toISOString() : '';
+  useEffect(() => {
+    if (!editable || current || !weeks.length) return;
+    const free = weeks.find((w) => !w.taken);
+    if (free) setValue('weekStartDate', new Date(free.start).toISOString(), { shouldDirty: true });
+  }, [editable, current, weeks, setValue]);
+  const chosen = options.find((w) => new Date(w.start).toISOString() === current);
+  const allTaken = weeks.length > 0 && weeks.every((w) => w.taken);
 
   return (
     <Section title="AHA exercise" subtitle="Pick the grade and unit, then one AHA exercise. The lesson is the exercise’s own." id="exercises">
@@ -179,10 +199,8 @@ export function AhaExerciseSection({ record, editable, lockedNote }: { record?: 
         </FormControl>
       </Stack>
       {grade && units && !units.length && <Typography variant="body2" color="text.secondary">No unit of this grade has an AHA exercise yet. Mark an exercise AHA in Lessons first.</Typography>}
-      {taken && (
-        <Alert severity="warning" sx={{ mb: 1.5 }}>
-          This grade already has a weekly challenge for the upcoming week (“{taken.title}”). Only one weekly challenge per grade and week is allowed.
-        </Alert>
+      {allTaken && (
+        <Alert severity="warning" sx={{ mb: 1.5 }}>This grade already has a weekly challenge in each of the next {weeks.length} weeks. Only one weekly challenge per grade and week is allowed.</Alert>
       )}
       {unit && !data && !error && <Stack direction="row" spacing={1} alignItems="center"><CircularProgress size={16} /><Typography variant="body2" color="text.secondary">Loading…</Typography></Stack>}
       {data && !data.exercises.length && <Typography variant="body2" color="text.secondary">This unit has no AHA exercise.</Typography>}
@@ -212,10 +230,26 @@ export function AhaExerciseSection({ record, editable, lockedNote }: { record?: 
         </Typography>
       )}
       {showError && <Typography sx={{ color: '#D32F2F', fontSize: 12, mt: 0.5 }}>{showError}</Typography>}
-      {isNew && data && (
-        <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
-          Week: {fmtDateTime(data.upcomingWeek.start)} → {fmtDateTime(data.upcomingWeek.end)} (the upcoming Monday to Sunday, set automatically).
-        </Typography>
+      {data && (
+        <FormControl size="small" fullWidth disabled={!editable} sx={{ mt: 2 }}>
+          <InputLabel id="wc-week">Week</InputLabel>
+          <Select labelId="wc-week" label="Week" value={chosen ? current : ''}
+            onChange={(e) => setValue('weekStartDate', String(e.target.value), { shouldDirty: true })}>
+            {options.map((w) => {
+              const iso = new Date(w.start).toISOString();
+              return (
+                <MenuItem key={iso} value={iso} disabled={!!w.taken}>
+                  {dayOf(w.start)} → {dayOf(w.end)}
+                  {w.taken ? ` · taken by “${w.taken.title}” (${STATUS_WORD[w.taken.status] ?? 'saved'})` : ''}
+                </MenuItem>
+              );
+            })}
+          </Select>
+          <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, ml: 1.75 }}>
+            {chosen ? `Monday 00:00 to Sunday 23:59, Romania time (${fmtDateTime(chosen.start)} → ${fmtDateTime(chosen.end)} in your time zone). ` : ''}
+            One weekly challenge per grade and week; a published or closed one keeps its week.
+          </Typography>
+        </FormControl>
       )}
     </Section>
   );
