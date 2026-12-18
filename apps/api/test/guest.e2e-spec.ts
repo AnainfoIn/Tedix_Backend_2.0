@@ -129,18 +129,14 @@ describeDb('Guest Flow (e2e)', () => {
     const key = item.content.options.find((o: any) => o.text === 'Yes').key;
     return as(token).post(`${base}/${sessionId}/exercises/${nextExerciseId}/answer`, { requestId: randomUUID(), answer: { optionKeys: [key] } });
   }
+  /**
+   * A live weekly challenge of grade 1 with three exercises of lesson 1, written straight to the table: the admin API now
+   * makes one-AHA-exercise challenges for the upcoming week only, and the app plays both shapes the same way.
+   */
   async function liveChallenge(title: string) {
-    const inMinutes = (m: number) => new Date(Date.now() + m * 60_000).toISOString();
-    const chain = { countryId: 1, categoryId: 1, subCategoryId: 1, courseId: 1, mainId: 1, unitId: 2, lessonId: 1 };
-    const r = await http()
-      .post('/admin/api/weekly_challenges')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ title, weekStartDate: inMinutes(1), weekEndDate: inMinutes(3 * 1440), ...chain, status: 0, exerciseIds: ex[1].slice(0, 3) });
-    expect([r.status, r.body.errors]).toEqual([201, undefined]);
-    const id = r.body.data.id as number;
-    await http().put(`/admin/api/weekly_challenges/${id}`).set('Authorization', `Bearer ${adminToken}`).send({ status: 1 }).expect(200);
-    await x(`UPDATE weekly_challenges SET week_start_date = ${now} - interval '1 minute' WHERE id = ${id}`);
-    return id;
+    const [{ id }] = await q<{ id: bigint }>(`INSERT INTO weekly_challenges (title, country_id, category_id, sub_category_id, course_id, main_id, unit_id, lesson_id, week_start_date, week_end_date, status, exercise_ids, created_at, updated_at)
+      VALUES ('${title}', 1, 1, 1, 1, 1, 2, 1, ${now} - interval '1 minute', ${now} + interval '3 days', 1, ARRAY[${ex[1].slice(0, 3).join(', ')}]::bigint[], ${now}, ${now}) RETURNING id`);
+    return Number(id);
   }
   /** Every row a guest owns, by table (only tables with rows). */
   async function rowsOf(id: bigint) {

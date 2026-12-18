@@ -1,9 +1,11 @@
 /**
  * Weekly Challenge rules:
- * - an admin publishes challenges (one or several a week), each with the exercises picked for it (weekly_challenges.exercise_ids,
- *   in that order) and a live window: week_start_date to week_end_date, 7 days at most, starting at any time. A published
- *   challenge cannot be edited, only closed. The app lists the published challenges live now, of the student's country and
- *   grade (the challenge's grade, weekly_challenges.category_id, is the grade of the student's profile); several can be live.
+ * - an admin publishes one challenge per grade and week, with one AHA exercise (weekly_challenges.exercise_ids; the same
+ *   exercise can be used again in another week). The week is set by the server: the upcoming Monday 00:00 to Sunday
+ *   23:59:59 (WEEKLY_ADMIN_TIME_ZONE). A draft, published or closed challenge blocks its grade's week. A published
+ *   challenge cannot be edited, only closed. The app lists the published challenges live now, of the student's country
+ *   and grade (the challenge's grade, weekly_challenges.category_id, is the grade of the student's profile). Challenges
+ *   saved before these rules (several exercises, any window of up to 7 days) keep working as they are.
  * - a student attempts a challenge once: starting it creates the one session, which can be resumed, never started again.
  * - 5 minutes of ACTIVE time per session, counted by the server (common/challenge-clock.ts): paused time never counts, and
  *   a session opened again without a pause call gets 60 s of the time away at most. The student can resume the session as
@@ -19,8 +21,6 @@
  */
 /** Active seconds per session (paused time never counts). */
 export const WEEKLY_TIME_LIMIT_SECONDS = 300;
-/** The longest live window an admin can give a challenge. */
-export const WEEKLY_MAX_WINDOW_DAYS = 7;
 /** Completed challenges per Shadow, in one calendar month. */
 export const WEEKLY_CHALLENGES_PER_SHADOW = 2;
 /** The month of the progress: India time, as Rails (Asia/Kolkata). */
@@ -49,3 +49,48 @@ export type EndedReason = keyof typeof ENDED;
 /** Rails competition_type in the XP events of Weekly Challenge answers. */
 export const COMPETITION_TYPE = 'weekly_challenge';
 export const WEEKLY_FLOW_VERSION = 2;
+
+/**
+ * The admin's week: one weekly challenge per grade and week, Monday 00:00 to Sunday 23:59:59 of this one time zone (all
+ * countries for now). The admin cannot pick the dates: a new challenge is always for the upcoming week.
+ */
+export const WEEKLY_ADMIN_TIME_ZONE = 'Europe/Bucharest';
+const DAY_MS = 86_400_000;
+const WEEKDAY: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+/** The wall clock of an instant in a time zone: year, month (1-12), day, weekday (0 = Sunday), hour, minute, second. */
+function wallClock(t: number, timeZone: string) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short', hour: 'numeric', minute: 'numeric', second: 'numeric',
+  }).formatToParts(new Date(t));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '0';
+  return { y: +get('year'), m: +get('month'), d: +get('day'), dow: WEEKDAY[get('weekday')] ?? 0, h: +get('hour'), min: +get('minute'), s: +get('second') };
+}
+
+/** The instant of a wall-clock time in a time zone (daylight saving included). */
+export function zonedInstant(y: number, m: number, d: number, h: number, min: number, s: number, timeZone: string): Date {
+  const wanted = Date.UTC(y, m - 1, d, h, min, s);
+  const offsetAt = (t: number) => {
+    const w = wallClock(t, timeZone);
+    return Date.UTC(w.y, w.m - 1, w.d, w.h, w.min, w.s) - t;
+  };
+  let t = wanted - offsetAt(wanted);
+  t = wanted - offsetAt(t);
+  return new Date(t);
+}
+
+/** Monday 00:00 to Sunday 23:59:59 (in the time zone) of the week that starts `weeksAhead` Mondays after the one of `at`. */
+function weekFrom(at: Date, weeksAhead: number, timeZone: string) {
+  const w = wallClock(at.getTime(), timeZone);
+  const monday = new Date(Date.UTC(w.y, w.m - 1, w.d) - ((w.dow + 6) % 7) * DAY_MS + weeksAhead * 7 * DAY_MS);
+  const sunday = new Date(monday.getTime() + 6 * DAY_MS);
+  return {
+    start: zonedInstant(monday.getUTCFullYear(), monday.getUTCMonth() + 1, monday.getUTCDate(), 0, 0, 0, timeZone),
+    end: zonedInstant(sunday.getUTCFullYear(), sunday.getUTCMonth() + 1, sunday.getUTCDate(), 23, 59, 59, timeZone),
+  };
+}
+
+/** The week a new weekly challenge gets: the next Monday to Sunday (from a Monday too, the following one). */
+export const upcomingWeek = (now = new Date(), timeZone = WEEKLY_ADMIN_TIME_ZONE) => weekFrom(now, 1, timeZone);
+/** The week an instant falls in (to find the grade's challenge of the same week). */
+export const weekOf = (at: Date, timeZone = WEEKLY_ADMIN_TIME_ZONE) => weekFrom(at, 0, timeZone);

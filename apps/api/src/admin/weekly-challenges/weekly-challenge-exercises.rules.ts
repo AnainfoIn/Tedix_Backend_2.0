@@ -1,23 +1,11 @@
 import { hasDbChange } from '../../common/db-changes';
 import type { HookContext, ValidateArgs } from '../records/hooks';
+import { checkOnePerGradeWeek } from './weekly-challenge-lifecycle';
 
 type Row = Record<string, any>;
 
 const DRAFT = 0;
 const PUBLISHED = 1;
-const CLOSED = 2;
-
-/**
- * The Challenge tick of an exercise (Lessons > micro lesson > exercise > Use as). Exercises saved
- * before the ticks were kept apart (admin_exercise_flags) read it from category_type and is_aha,
- * as the micro lesson page does. Any exercise type can be ticked.
- */
-export function isChallengeExercise(row: { has_flag?: unknown; flag_challenge?: unknown; category_type?: unknown; is_aha?: unknown }): boolean {
-  if (row.has_flag) return !!row.flag_challenge;
-  if (row.is_aha) return false;
-  const ct = Number(row.category_type);
-  return ct === 1 || ct === 2;
-}
 
 /** exerciseIds from a request: positive ids, duplicates dropped, order kept. Null when it is not a list of ids. */
 export function parseExerciseIds(value: unknown): number[] | null {
@@ -31,58 +19,59 @@ export function parseExerciseIds(value: unknown): number[] | null {
   return out;
 }
 
-const time = (v: unknown) => (v instanceof Date ? v : v ? new Date(String(v)) : null);
+/** The curriculum columns of a weekly challenge, taken from its exercise: form field → column. */
+const CHAIN: Array<[string, string]> = [
+  ['countryId', 'country_id'], ['categoryId', 'category_id'], ['subCategoryId', 'sub_category_id'], ['courseId', 'course_id'],
+  ['mainId', 'main_id'], ['unitId', 'unit_id'], ['lessonId', 'lesson_id'],
+];
 
 /**
- * Weekly challenge create / edit (records hook): the exercises chosen in the form (exerciseIds)
- * are checked and saved with the challenge, in the same write (weekly_challenges.exercise_ids).
- *  - every exercise must belong to the challenge's lesson;
- *  - they can change only while nobody played it and it is a Draft (or a closed / ended one
- *    that nobody played, which can be edited again like a draft);
- *  - a lesson change without new exercises is refused when exercises of the old lesson are kept.
- * Requests without exerciseIds keep working as before.
+ * Weekly challenge create / edit (records hook): the one AHA exercise chosen in the form (exerciseIds: [id]) is checked
+ * and saved with the challenge, in the same write (weekly_challenges.exercise_ids), and the challenge's country, grade,
+ * subject, master, main, unit and lesson are taken from it (the admin picks Grade, then Unit, then the exercise).
+ *  - exactly one exercise, and it must be an AHA exercise (exercises.is_aha); the same one can be used in other weeks;
+ *  - it is required on create; it can change only while nobody played the challenge and it is a Draft.
+ * Challenges saved before this rule (several exercises of one lesson) stay as they are and keep working.
  */
 async function checkExercises({ prisma }: HookContext, { data, values, input, current, add }: ValidateArgs): Promise<void> {
   const sent = 'exerciseIds' in input && input.exerciseIds !== undefined;
-  const lessonChanged = !!current && 'lessonId' in input && String(values.lessonId ?? '') !== String(current.lessonId ?? '');
-  if (!sent && !lessonChanged) return;
-
-  const ids = sent ? parseExerciseIds(input.exerciseIds) : null;
-  if (!(await hasDbChange(prisma, 'weeklyExercises'))) {
-    if (ids?.length) add('exerciseIds', 'Saving the exercises needs database change 010 (weekly_challenges.exercise_ids)');
+  if (!sent) {
+    if (!current) add('exerciseIds', 'Choose the AHA exercise');
     return;
   }
-
-  if (!sent) {
-    const [row] = await prisma.$queryRawUnsafe<Row[]>(`SELECT cardinality(exercise_ids)::int AS n FROM weekly_challenges WHERE id = $1`, BigInt(current!.id as number));
-    if (Number(row?.n) > 0) add('exerciseIds', 'The exercises are from the previous lesson: choose the exercises of the new lesson');
+  const ids = parseExerciseIds(input.exerciseIds);
+  if (!(await hasDbChange(prisma, 'weeklyExercises'))) {
+    if (ids?.length) add('exerciseIds', 'Saving the exercise needs database change 010 (weekly_challenges.exercise_ids)');
     return;
   }
   if (!ids) return add('exerciseIds', 'Exercises must be a list of exercise ids');
 
   if (current) {
     const played = await prisma.$queryRawUnsafe<Row[]>(`SELECT 1 FROM weekly_challenge_sessions WHERE weekly_challenge_id = $1 LIMIT 1`, BigInt(current.id as number));
-    if (played.length) return add('exerciseIds', 'Students already played this weekly challenge, so its exercises cannot change');
-    const end = time(current.weekEndDate);
-    const over = Number(current.status) === CLOSED || (!!end && end <= new Date());
-    if (Number(current.status) === PUBLISHED && Number(values.status) !== DRAFT && !over) {
-      return add('exerciseIds', 'Exercises can only be changed while the weekly challenge is a Draft');
-    }
+    if (played.length) return add('exerciseIds', 'Students already played this weekly challenge, so its exercise cannot change');
+    if (Number(current.status) !== DRAFT) return add('exerciseIds', 'The exercise can only be changed while the weekly challenge is a Draft');
   }
-  if (!ids.length) return add('exerciseIds', 'Pick at least one exercise');
+  if (ids.length !== 1) return add('exerciseIds', ids.length ? 'A weekly challenge has one AHA exercise: choose only one' : 'Choose the AHA exercise');
 
-  const lessonId = Number(values.lessonId);
-  if (!lessonId) return; // "Lesson must exist" is reported by the lesson field
-  const rows = await prisma.$queryRawUnsafe<Row[]>(
-    `SELECT x.id FROM exercises x JOIN bx_block_profile_micro_lessons m ON m.id = x.micro_lesson_id
-      WHERE x.id = ANY($1::bigint[]) AND m.lesson_id = $2`,
-    ids.map(String), BigInt(lessonId),
+  const [x] = await prisma.$queryRawUnsafe<Row[]>(
+    `SELECT x.id, x.is_aha, l.id AS lesson_id, l.unit_id, u.main_id, mn.course_id, c.category_id, c.sub_category_id, c.country_id
+       FROM exercises x
+       JOIN bx_block_profile_micro_lessons m ON m.id = x.micro_lesson_id
+       JOIN bx_block_profile_lessons l ON l.id = m.lesson_id
+       JOIN bx_block_profile_units u ON u.id = l.unit_id
+       JOIN bx_block_profile_mains mn ON mn.id = u.main_id
+       JOIN bx_block_profile_courses c ON c.id = mn.course_id
+      WHERE x.id = $1`,
+    BigInt(ids[0]),
   );
-  const missing = ids.length - rows.length;
-  if (missing) {
-    return add('exerciseIds', `${missing} of the picked exercises ${missing === 1 ? 'is' : 'are'} not in this lesson or no longer exist${missing === 1 ? 's' : ''}`);
-  }
+  if (!x) return add('exerciseIds', 'The chosen exercise no longer exists');
+  if (x.is_aha !== true) return add('exerciseIds', 'Only an AHA exercise can be used in a weekly challenge');
   data.exercise_ids = ids.map(String);
+  for (const [field, column] of CHAIN) {
+    const value = x[column] == null ? null : Number(x[column]);
+    data[column] = value;
+    values[field] = value;
+  }
 }
 
 /**
@@ -115,8 +104,8 @@ async function checkPublishable({ prisma }: HookContext, { values, input, curren
 }
 
 /**
- * Weekly challenge create / edit (records hook): the picked exercises (checkExercises), then
- * whether it can be published with them (checkPublishable).
+ * Weekly challenge create / edit (records hook): the AHA exercise (checkExercises), one challenge per grade and week
+ * (with the grade it gives), then whether it can be published (checkPublishable).
  */
 export async function validateWeeklyExercises(ctx: HookContext, args: ValidateArgs): Promise<void> {
   let failed = false;
@@ -125,5 +114,6 @@ export async function validateWeeklyExercises(ctx: HookContext, args: ValidateAr
     args.add(field, message);
   };
   await checkExercises(ctx, { ...args, add });
+  if (!failed) await checkOnePerGradeWeek(ctx, { ...args, add });
   if (!failed) await checkPublishable(ctx, args);
 }

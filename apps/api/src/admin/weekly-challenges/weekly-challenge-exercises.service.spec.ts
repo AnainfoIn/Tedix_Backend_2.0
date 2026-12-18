@@ -15,24 +15,33 @@ function fakePrisma(answers: Array<[string, unknown[]]>) {
 const service = (prisma: ReturnType<typeof fakePrisma>) => new WeeklyChallengeExercisesService(prisma as never);
 
 describe('WeeklyChallengeExercisesService', () => {
-  it('removes an exercise from an unplayed Draft', async () => {
-    const prisma = fakePrisma([['SELECT id, status FROM weekly_challenges', [{ id: 4n, status: 0 }]]]);
-    await expect(service(prisma).remove(4, 9)).resolves.toEqual({ id: 4, exerciseId: 9 });
-    expect(prisma.calls.some((c) => c.sql.includes('array_remove'))).toBe(true);
-  });
-
-  it('does not remove exercises once students played the challenge', async () => {
+  it('lists a unit\'s AHA exercises with the upcoming week and whether the grade already has a challenge then', async () => {
     const prisma = fakePrisma([
-      ['SELECT id, status FROM weekly_challenges', [{ id: 4n, status: 0 }]],
-      ['FROM weekly_challenge_sessions', [{ '?column?': 1 }]],
+      ['FROM bx_block_profile_units u', [{ id: 60n, name: 'Fractions', category_id: 30n, grade_name: 'Grade 5' }]],
+      ['x.is_aha IS TRUE', [
+        { id: 9n, name: 'AHA one', question_type: 1, question: 'q', has_question: true, needs_review: false, micro_lesson_id: 2n, micro_lesson_name: 'M', lesson_id: 7n, lesson_name: 'L' },
+      ]],
+      ['unnest(w.exercise_ids) AS e(exercise_id)', [{ exercise_id: 9n, id: 3n, title: 'Earlier', status: 2, week_start_date: '2026-11-30', week_end_date: '2026-12-06' }]],
+      ['WHERE category_id = $1', [{ id: 6n, title: 'Taken', status: 0 }]],
     ]);
-    await expect(service(prisma).remove(4, 9)).rejects.toThrow(/already played/);
-    expect(prisma.calls.some((c) => c.sql.includes('array_remove'))).toBe(false);
+    const r = await service(prisma).unitAha(60, 4);
+    expect(r.unit).toEqual({ id: 60, name: 'Fractions', gradeId: 30, gradeName: 'Grade 5' });
+    expect(r.exercises.map((x) => [x.id, x.lessonName, x.hasQuestion, x.usedIn.map((u: Record<string, unknown>) => u.id)])).toEqual([[9, 'L', true, [3]]]);
+    expect(r.upcomingWeek.taken).toEqual({ id: 6, title: 'Taken', status: 0 });
+    expect(r.upcomingWeek.start.getUTCDay()).toBe(0); // Monday 00:00 Romania time is Sunday evening UTC
+    const taken = prisma.calls.find((c) => c.sql.includes('WHERE category_id = $1'))!;
+    expect(taken.args[0]).toBe(30n);
+    expect(taken.args[3]).toBe(4n);
   });
 
-  it('does not remove exercises from a published challenge', async () => {
-    const prisma = fakePrisma([['SELECT id, status FROM weekly_challenges', [{ id: 4n, status: 1 }]]]);
-    await expect(service(prisma).remove(4, 9)).rejects.toThrow(/only be removed while the weekly challenge is a Draft/);
+  it('lists a grade\'s units that have AHA exercises, with their place in the curriculum', async () => {
+    const prisma = fakePrisma([['x.is_aha IS TRUE\n        WHERE c.category_id', [{ id: 60n, name: 'Fractions', main_name: 'Numbers', master_name: 'Math 5', subject_name: 'Math', aha: 2 }]]]);
+    await expect(service(prisma).ahaUnits(30)).resolves.toEqual([{ id: 60, name: 'Fractions', path: 'Math › Math 5 › Numbers', aha: 2 }]);
+    expect(prisma.calls.at(-1)!.args).toEqual([30n]);
+  });
+
+  it('answers 404 for an unknown unit', async () => {
+    await expect(service(fakePrisma([])).unitAha(99)).rejects.toThrow(/Unit not found/);
   });
 
   it('lists the saved exercises with question, review and the other challenges using them', async () => {

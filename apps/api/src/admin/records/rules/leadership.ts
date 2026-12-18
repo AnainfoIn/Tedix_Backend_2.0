@@ -3,7 +3,7 @@ import { registerHooks } from '../hooks';
 import { imageSize } from './image-size';
 import { lifecycleHooks } from './lifecycle';
 import { validateWeeklyExercises } from '../../weekly-challenges/weekly-challenge-exercises.rules';
-import { afterWeeklySave, refuseDeletePublished, validateWeeklyLock } from '../../weekly-challenges/weekly-challenge-lifecycle';
+import { afterWeeklySave, assignWeek, refuseDeletePublished, validateWeeklyLock } from '../../weekly-challenges/weekly-challenge-lifecycle';
 import { afterCampaignSave, closeEarly, validateCampaignPlan, validateCampaignSponsors } from '../../campaigns/campaign-lifecycle';
 
 const PROMO_COLUMNS = [
@@ -101,15 +101,17 @@ const weeklyLifecycle = lifecycleHooks({
   table: 'weekly_challenges',
   start: 'weekStartDate',
   end: 'weekEndDate',
-  locked: ['title', 'categoryId', 'subCategoryId', 'courseId', 'mainId', 'unitId', 'lessonId', 'countryId', 'weekStartDate'],
+  locked: ['title'],
   activity: [{ table: 'weekly_challenge_sessions', column: 'weekly_challenge_id' }],
 });
 
 registerHooks('weekly_challenges', {
   ...weeklyLifecycle,
   async validate(ctx, args) {
+    // The week is the server's: the upcoming Monday to Sunday, set before the shared date checks.
+    assignWeek(args);
     await weeklyLifecycle.validate?.(ctx, args);
-    // Stricter than the other competitions: 7 days at most, locked once published (close only), closed is final.
+    // Stricter than the other competitions: locked once published (close only), closed is final.
     validateWeeklyLock(ctx, args);
     await validateWeeklyExercises(ctx, args);
   },
