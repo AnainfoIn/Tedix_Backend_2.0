@@ -31,30 +31,36 @@ const endedReason = z.enum(ENDED_REASONS).nullable().meta({
 const status = z.enum(['started', 'completed', 'timeout', 'exited']).meta({ description: 'Rails arena_sessions.status (see endedReason)' });
 
 export const accessSchema = z.object({
-  canEnter: z.boolean().meta({ description: 'The student can enter a new competition of this arena now', example: true }),
-  reason: z.enum(['SUBSCRIBED', 'FREE_ENTRY', 'FREE_ENTRIES_USED', 'SUBSCRIPTION_REQUIRED']).meta({
+  canEnter: z.boolean().meta({ description: 'The student can start a new attempt of a competition of this arena now (for attempt 1: the entry too)', example: true }),
+  reason: z.enum(['SUBSCRIBED', 'FREE_ENTRY', 'FREE_ENTRIES_USED', 'SUBSCRIPTION_REQUIRED', 'SHADOWS_REQUIRED', 'PROFILE_REQUIRED']).meta({
     description:
-      '`SUBSCRIBED`: a Paid or Learning subscription is active (unlimited entries); `FREE_ENTRY`: Periodic Arena, the next entry uses one of the 3 free entries; ' +
-      '`FREE_ENTRIES_USED`: Periodic Arena, the 3 free entries are used, a subscription is needed; `SUBSCRIPTION_REQUIRED`: Special Arena, a subscription is needed. Show the paywall for the last two',
+      'Checked in this order. `PROFILE_REQUIRED`: first name, last name, city or school missing (`profile.missing`): show the profile form; ' +
+      '`SUBSCRIBED`: Premium (Paid, or Learning: 1000 XP), and for Special Arena 5 Shadows: unlimited entries; `FREE_ENTRY`: Periodic Arena, the next competition uses one of the 3 free ones; ' +
+      '`FREE_ENTRIES_USED`: Periodic Arena, the 3 free competitions are used, Premium is needed; `SUBSCRIPTION_REQUIRED`: Special Arena, Premium is needed; ' +
+      '`SHADOWS_REQUIRED`: Special Arena, Premium but fewer than 5 Shadows. Show the paywall for FREE_ENTRIES_USED and SUBSCRIPTION_REQUIRED',
     example: 'FREE_ENTRY',
   }),
   subscription: z.object({
-    active: z.boolean().meta({ description: 'Paid OR Learning subscription (both count the same)', example: false }),
-    paid: z.boolean().meta({ description: 'Paid subscription (accounts.payment_premium)', example: false }),
-    learning: z.boolean().meta({ description: 'Learning subscription: 1000 XP or more AND 5 Shadows or more', example: false }),
+    active: z.boolean().meta({ description: 'Premium: Paid OR Learning (both count the same)', example: false }),
+    paid: z.boolean().meta({ description: 'Paid Premium (accounts.payment_premium)', example: false }),
+    learning: z.boolean().meta({ description: 'Learning Premium: 1000 XP or more', example: false }),
     learningProgress: z.object({
       xp: z.number().int().meta({ example: 640 }),
       xpNeeded: z.number().int().meta({ example: 1000 }),
-      shadows: z.number().int().meta({ example: 3 }),
-      shadowsNeeded: z.number().int().meta({ example: 5 }),
+      shadows: z.number().int().meta({ description: 'Unlocked Shadows', example: 3 }),
+      shadowsNeeded: z.number().int().meta({ description: 'Shadows needed besides Premium: 5 for Special Arena, 0 for Periodic Arena', example: 0 }),
     }),
   }),
   freeEntries: z.object({
-    limit: z.number().int().meta({ description: 'Free entries per account for life: 3 for Periodic Arena, 0 for Special Arena', example: 3 }),
+    limit: z.number().int().meta({ description: 'Free competitions per account for life: 3 for Periodic Arena (one per competition, whatever the attempts), 0 for Special Arena', example: 3 }),
     used: z.number().int().meta({ example: 1 }),
     left: z.number().int().meta({ example: 2 }),
   }),
   usesFreeEntry: z.boolean().meta({ description: 'Entering a competition now uses a free entry', example: true }),
+  profile: z.object({
+    complete: z.boolean().meta({ description: 'First name, last name, city and school are all set: needed for both arenas', example: true }),
+    missing: z.array(z.enum(['firstName', 'lastName', 'city', 'school'])).meta({ example: [] }),
+  }),
 });
 
 export const sponsorSchema = z.object({
