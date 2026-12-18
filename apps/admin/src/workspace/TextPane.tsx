@@ -7,6 +7,7 @@ import { checkLatex } from '../latex/insertContent';
 import { LatexEditor } from './LatexEditor';
 import { Code, MICRO_LESSON, shortCode, ToneChip } from './workspaceUi';
 import { indexTranslations, Language, saveTranslation, Status, STATUS_LABEL, STATUS_TONE, summarize, translateLesson, Workspace } from './types';
+import { fmtDateTime } from '../resources/leadership/shared';
 
 type Rec = Record<string, any>;
 
@@ -236,7 +237,7 @@ function TranslatedText({ ws, record, language, original, canEdit, onSaved }: Pa
       )}
       {textT?.updatedBy && (
         <Typography variant="caption" color="text.secondary">
-          {textT.status === 'auto' ? 'Translated by AI, requested by' : `${STATUS_LABEL[textT.status]} by`} {textT.updatedBy} · {new Date(textT.updatedAt).toLocaleString()}
+          {textT.status === 'auto' ? 'Translated by AI, requested by' : `${STATUS_LABEL[textT.status]} by`} {textT.updatedBy} · {fmtDateTime(textT.updatedAt)}
         </Typography>
       )}
 

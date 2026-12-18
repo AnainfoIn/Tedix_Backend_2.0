@@ -240,7 +240,7 @@ export class CampaignArenaService {
   async access(kind: ArenaKind, accountId: bigint, db: Db = this.prisma) {
     const arena = ARENAS[kind];
     const [a] = await db.$queryRaw<Row[]>`
-      SELECT COALESCE(a.payment_premium, false) AS paid, COALESCE(a.learning_premium, false) AS learning, COALESCE(a.total_xp, 0)::int AS total_xp,
+      SELECT COALESCE(a.payment_premium, false) AS paid, COALESCE(a.total_xp, 0)::int AS total_xp,
         COALESCE(a.freemium_arena_attempts_count, 0)::int AS free_used,
         (SELECT COUNT(*)::int FROM account_shadows sh WHERE sh.account_id = a.id) AS shadows,
         COALESCE(NULLIF(btrim(p.first_name), ''), NULLIF(btrim(a.first_name), '')) IS NOT NULL AS has_first_name,
@@ -253,7 +253,7 @@ export class CampaignArenaService {
     if (!a) throw new AppError(401, 'SESSION_REVOKED');
     const has: Record<ProfileField, boolean> = { firstName: !!a.has_first_name, lastName: !!a.has_last_name, city: !!a.has_city, school: !!a.has_school };
     return accessOf(arena, {
-      paymentPremium: !!a.paid, learningPremium: !!a.learning, totalXp: a.total_xp, shadows: a.shadows, freeEntriesUsed: a.free_used,
+      paymentPremium: !!a.paid, totalXp: a.total_xp, shadows: a.shadows, freeEntriesUsed: a.free_used,
       profileMissing: PROFILE_FIELDS.filter((f) => !has[f]),
     });
   }

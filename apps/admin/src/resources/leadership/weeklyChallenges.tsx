@@ -104,7 +104,7 @@ export function WeeklyChallengeList() {
 function WeekSection({ record, fixed }: { record?: Rec; fixed: boolean }) {
   if (!record?.id || !fixed) return null;
   return (
-    <Section title="Week" subtitle={`Monday to Sunday. Shown in your time zone (${TIME_ZONE}).`}>
+    <Section title="Week" subtitle={`Monday to Sunday. Shown in ${TIME_ZONE}.`}>
       <Typography variant="body2">{fmtDateTime(record[FROM])} → {fmtDateTime(record[TO])}</Typography>
     </Section>
   );
@@ -281,7 +281,7 @@ function Details() {
         }
       />
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 2, alignItems: 'start' }}>
-        <Section title="Week" subtitle={`Shown in your time zone (${TIME_ZONE}).`}>
+        <Section title="Week" subtitle={`Shown in ${TIME_ZONE}.`}>
           <Facts items={[
             ['Start', fmtDateTime(r[FROM])],
             ['End', fmtDateTime(r[TO])],

@@ -9,6 +9,7 @@ import {
 } from 'react-admin';
 import { Link } from 'react-router-dom';
 import { ChipList, Facts, IMAGE_RULE, ImagePicker, ImageRule, ImageView, Muted, Rec, Section, StateBadge, campaignLocks, campaignState, fetchAll, fmtDate, fmtDateTime, imageSizeCheck, sponsorState, todayIso } from './shared';
+import { dayIso } from '../../time';
 
 // ------------------------------------------------------------------ constants (from the Rails model)
 
@@ -47,9 +48,7 @@ const SPONSOR_FIELDS = [
 
 function StatusTabs() {
   const { filterValues, setFilters } = useListContext();
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  const yesterday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const yesterday = dayIso(new Date(), -1);
   const today = todayIso();
   const views: Array<[string, string, Rec]> = [
     ['all', 'All', {}],
@@ -415,7 +414,7 @@ export function SponsorShow() {
 
 function daysLeft(to: unknown) {
   if (!to) return null;
-  const days = Math.ceil((new Date(`${String(to).slice(0, 10)}T23:59:59`).getTime() - Date.now()) / 86400000);
+  const days = Math.ceil((Date.parse(`${String(to).slice(0, 10)}T23:59:59+05:30`) - Date.now()) / 86400000);
   return days < 0 ? `ended ${-days} day${days === -1 ? '' : 's'} ago` : `${days} day${days === 1 ? '' : 's'} left`;
 }
 

@@ -4,6 +4,15 @@ What the Tedix app calls. Separate from the admin API (`/admin/api`): its own to
 format and Swagger groups ("App - Auth", "App - Signup", "App - Master Data" at `/docs`). Swagger has
 every field, rule, answer and error code; this page is the overview.
 
+## Dates and times: India time
+
+The whole application uses **one time zone, India (`Asia/Kolkata`, IST, UTC+05:30, no summer time)**, as Rails
+(`config.time_zone`): the API (`APP_TIME_ZONE`, `apps/api/src/common/time-zone.ts`), the admin (`apps/admin/src/time.ts`: it
+shows and takes India time whatever the admin's computer is set to) and every day, week and month the API counts: Weekly
+Challenge weeks (Monday 00:00 to Sunday 23:59:59) and monthly progress, Puzzle Mix days, Training Arena daily XP, campaign
+start days, sign-in streaks, admin date filters, analytics. Times in the API are instants: ISO strings in UTC
+(`2026-12-20T18:30:00.000Z` is Monday 21 Dec 00:00 IST); the app shows them in India time.
+
 ## Setup
 
 | Setting | |
@@ -329,14 +338,14 @@ Rules:
 - A completed run gives **one** Shadow when at least one of its lessons has not given one that day **and** has a correct answer
   in the run. The claim uses up **every** lesson of the run for that day (not those with `planned: 0`).
 - It is always the next Shadow in album order: the next day the same lesson gives the next one, not the same one again.
-- The **day** is the one the run was **completed**, in **Romania time** (`PUZZLE_DAY_TIME_ZONE`), however late it is claimed. A run
+- The **day** is the one the run was **completed**, in **India time** (`PUZZLE_DAY_TIME_ZONE` = `Asia/Kolkata`, the application's one time zone), however late it is claimed. A run
   completed on Monday and claimed on Tuesday uses Monday; Tuesday's Shadow is still there.
 - A run of lessons already used can be played as often as wanted: XP, no Shadow.
 - Every Shadow already unlocked: 50 XP instead, at most **once a day per student** (Puzzle Mix claims).
 - Training Arena (per unit) and Weekly Challenge Shadows have their own rules and do not use a lesson up.
 
 `session.shadow`: `earned` (completed), `unlocked` (this run gave it), `canClaim`, `lessonUnlocked` (every lesson of the run is
-used that day), `lessonsUsedToday`, `availableAt` (the next midnight in Romania when they are all used today, else `null`) and
+used that day), `lessonsUsedToday`, `availableAt` (the next midnight India time when they are all used today, else `null`) and
 `blockedReason`. A refused claim has the same reason in `errors.reason`:
 
 | `blockedReason` | Claim answers | When |
@@ -486,8 +495,8 @@ Rules:
 
 - **Profile.** Both arenas need the **first name, last name, city and school** in the profile, checked for every new attempt
   (`403 PROFILE_REQUIRED`, `errors.missing`).
-- **Entry.** **Premium** is the **Paid Premium** (`payment_premium`) or the **Learning Premium** (1000 XP or more: `total_xp`,
-  or Rails' `learning_premium`); both count the same. Periodic Arena: **3 free competitions per account for life**
+- **Entry.** **Premium** is the **Paid Premium** (`payment_premium`) or the **Learning Premium** (`total_xp` 1000 or more,
+  as Rails sets `learning_premium`); both count the same. Periodic Arena: **3 free competitions per account for life**
   (`accounts.freemium_arena_attempts_count`, as Rails; one per campaign entered, taken with attempt 1, whatever the attempts),
   then Premium; a Premium student never uses a free entry. Special Arena: Premium **and 5 unlocked Shadows** (every unlocked
   Shadow counts, whichever flow gave it; the 50 XP given instead of one do not), **no free entry**. Resuming never costs anything.

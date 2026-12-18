@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { FieldErrors, throwIfErrors } from '../../common/validation-error';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService, UploadedFile } from '../../storage/storage.service';
+import { sqlDayEnd, sqlDayStart } from '../../common/time-zone';
 
 /**
  * Port of the ActiveAdmin "Notifications" page (app/admin/notifications.rb) and
@@ -102,8 +103,10 @@ export class NotificationsService {
     for (const [field, column] of [['scheduleTime', 'schedule_time'], ['createdAt', 'created_at']]) {
       const from = query.filters[`${field}_gte`];
       const to = query.filters[`${field}_lte`];
-      if (typeof from === 'string' && /^\d{4}-\d{2}-\d{2}/.test(from)) conds.push(`n.${column} >= ${add(from)}::timestamp`);
-      if (typeof to === 'string' && /^\d{4}-\d{2}-\d{2}/.test(to)) conds.push(`n.${column} < ${add(to.slice(0, 10))}::date + 1`);
+      // Whole days, India time (the columns hold UTC wall clock, as Rails); a full date-time is taken as it is.
+      if (typeof from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(from)) conds.push(`n.${column} >= ${sqlDayStart(add(from))}`);
+      else if (typeof from === 'string' && /^\d{4}-\d{2}-\d{2}/.test(from)) conds.push(`n.${column} >= ${add(from)}::timestamp`);
+      if (typeof to === 'string' && /^\d{4}-\d{2}-\d{2}/.test(to)) conds.push(`n.${column} < ${sqlDayEnd(add(to.slice(0, 10)))}`);
     }
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const sortable: Record<string, string> = { id: 'n.id', status: 'n.status', createdAt: 'n.created_at', scheduleTime: 'n.schedule_time' };

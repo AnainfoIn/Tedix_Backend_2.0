@@ -19,6 +19,7 @@ import {
   CAMPAIGN_STATUS, ChipList, Facts, Muted, Option, Rec, Section, StateBadge, TIME_ZONE, campaignLocks, campaignState, fetchAll,
   fetchForEach, fmtDate, fmtDateTime, sponsorState, startOfToday, toOptions, todayIso, uniq,
 } from './shared';
+import { dayIso, istDateTime } from '../../time';
 
 // ------------------------------------------------------------------ constants (from the Rails models)
 
@@ -81,11 +82,8 @@ function useAll(resource: string, filter: Rec = {}, enabled = true) {
 function StateTabs() {
   const { filterValues, setFilters } = useListContext();
   const today = todayIso();
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  const tomorrow = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  d.setDate(d.getDate() - 2);
-  const yesterday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const tomorrow = dayIso(new Date(), 1);
+  const yesterday = dayIso(new Date(), -1);
   const views: Array<[string, string, Rec]> = [
     ['all', 'All', {}],
     ['draft', 'Draft', { status: 0 }],
@@ -292,8 +290,8 @@ function LockBanner({ record }: { record?: Rec }) {
     return (
       <Alert severity="warning" sx={{ mb: 2 }}>
         <AlertTitle>This campaign is live</AlertTitle>
-        Students are taking part, so where, who and what it covers are locked. You can extend the end date, change rewards,
-        update the notes or close it early.
+        It went live at its start time, so nothing can be changed any more: you can only close it early (it then ends at once,
+        and the winners and rewards are calculated).
       </Alert>
     );
   }
@@ -323,15 +321,14 @@ function ScheduleSection({ record, live, ended }: { record?: Rec; live: boolean;
     if (!value) return undefined;
     const end = new Date(String(value));
     if (all.fromDate && end <= new Date(String(all.fromDate))) return 'The end must be after the start';
-    if (live && record?.toDate && end < new Date(String(record.toDate))) return `A live campaign can only be extended (currently ends ${fmtDateTime(record.toDate)})`;
     if (isNew && end <= new Date()) return 'The end must be in the future';
     return undefined;
   };
   return (
-    <Section title="Schedule" subtitle={`Times are in your time zone (${TIME_ZONE}).`}>
+    <Section title="Schedule" subtitle={`Times are ${TIME_ZONE}.`}>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 0, sm: 2 }}>
-        <DateTimeInput source="fromDate" label="Start" validate={[required(), startCheck]} disabled={live || ended} helperText={live ? 'Fixed once live' : 'Today or later'} fullWidth />
-        <DateTimeInput source="toDate" label="End" validate={[required(), endCheck]} disabled={ended} helperText={live ? 'Can only be extended' : 'After the start'} fullWidth />
+        <DateTimeInput {...istDateTime} source="fromDate" label="Start" validate={[required(), startCheck]} disabled={live || ended} helperText={live ? 'Fixed once live' : 'Today or later'} fullWidth />
+        <DateTimeInput {...istDateTime} source="toDate" label="End" validate={[required(), endCheck]} disabled={live || ended} helperText={live ? 'Fixed once live: close the campaign to end it now' : 'After the start'} fullWidth />
       </Stack>
       <DurationNote />
     </Section>
@@ -383,8 +380,8 @@ function SponsorsSection({ record, locked }: { record?: Rec; locked: boolean }) 
 /** Why a sponsor may not fit the campaign: inactive, or a contract that does not cover its dates. */
 export function sponsorWarning(s: Rec, from: unknown, to: unknown): string | null {
   if (!s.status) return `${s.name} is inactive.`;
-  const start = from ? String(new Date(String(from)).toISOString()).slice(0, 10) : null;
-  const end = to ? String(new Date(String(to)).toISOString()).slice(0, 10) : null;
+  const start = from ? dayIso(new Date(String(from))) : null;
+  const end = to ? dayIso(new Date(String(to))) : null;
   const cFrom = s.fromDateOfContract ? String(s.fromDateOfContract).slice(0, 10) : null;
   const cTo = s.toDateOfContract ? String(s.toDateOfContract).slice(0, 10) : null;
   if (cTo && end && cTo < end) return `${s.name}'s contract ends on ${fmtDate(cTo)}, before the campaign ends (${fmtDate(end)}).`;
@@ -713,14 +710,14 @@ function RewardsSection({ ended, live }: { ended: boolean; live: boolean }) {
     <Section
       title="Rewards"
       subtitle="One reward for each of the 4 types is needed to publish. Winners are calculated from the leaderboard when the campaign closes."
-      action={!ended && fields.length < REWARD_TYPES.length ? (
+      action={!live && !ended && fields.length < REWARD_TYPES.length ? (
         <MuiButton size="small" variant="outlined" startIcon={<AddIcon />} sx={{ whiteSpace: 'nowrap', flexShrink: 0 }} onClick={() => append({ rewardType: nextType, prizeType: 1, winnerCount: 1, xpAmount: null, rewardGiftId: null })}>
           Add reward
         </MuiButton>
       ) : undefined}
     >
       {ended && <Alert severity="info" sx={{ mb: 1 }}>Rewards cannot change once the campaign is closed or has ended.</Alert>}
-      {live && !ended && <Alert severity="warning" variant="outlined" sx={{ mb: 1 }}>The campaign is live: reward changes apply to the winners calculated at the end.</Alert>}
+      {live && !ended && <Alert severity="info" sx={{ mb: 1 }}>The campaign is live: its rewards are fixed. They are given to the winners calculated at the end.</Alert>}
       {!fields.length && <Typography variant="body2" color="text.secondary">No rewards yet. You can save a Draft without rewards and add them later.</Typography>}
       <Stack spacing={1}>
         {fields.map((field, i) => {
@@ -728,15 +725,15 @@ function RewardsSection({ ended, live }: { ended: boolean; live: boolean }) {
           return (
             <Box key={field.id} sx={{ border: 1, borderColor: 'divider', borderRadius: 2, p: 1.5, pb: 0 }}>
               <Stack direction={{ xs: 'column', md: 'row' }} spacing={{ xs: 0, md: 2 }} alignItems={{ md: 'flex-start' }}>
-                <SelectInput source={`rewards.${i}.rewardType`} label="Reward type" choices={REWARD_TYPES} validate={[required(), uniqueType]} disabled={ended} helperText={REWARD_TYPES.find((t) => t.id === Number(row.rewardType))?.hint ?? ' '} sx={{ minWidth: 200 }} />
-                <SelectInput source={`rewards.${i}.prizeType`} label="Prize" choices={PRIZE_TYPES} validate={required()} disabled={ended} helperText=" " sx={{ minWidth: 150 }} />
+                <SelectInput source={`rewards.${i}.rewardType`} label="Reward type" choices={REWARD_TYPES} validate={[required(), uniqueType]} disabled={live || ended} helperText={REWARD_TYPES.find((t) => t.id === Number(row.rewardType))?.hint ?? ' '} sx={{ minWidth: 200 }} />
+                <SelectInput source={`rewards.${i}.prizeType`} label="Prize" choices={PRIZE_TYPES} validate={required()} disabled={live || ended} helperText=" " sx={{ minWidth: 150 }} />
                 {Number(row.prizeType) === 0 ? (
-                  <SelectInput source={`rewards.${i}.rewardGiftId`} label="Gift" choices={giftChoices} validate={required()} disabled={ended} helperText={gifts === null ? 'Loading…' : ' '} sx={{ minWidth: 180 }} />
+                  <SelectInput source={`rewards.${i}.rewardGiftId`} label="Gift" choices={giftChoices} validate={required()} disabled={live || ended} helperText={gifts === null ? 'Loading…' : ' '} sx={{ minWidth: 180 }} />
                 ) : (
-                  <NumberInput source={`rewards.${i}.xpAmount`} label="XP amount" min={1} step={1} validate={[required(), minValue(1)]} disabled={ended} helperText=" " sx={{ minWidth: 120 }} />
+                  <NumberInput source={`rewards.${i}.xpAmount`} label="XP amount" min={1} step={1} validate={[required(), minValue(1)]} disabled={live || ended} helperText=" " sx={{ minWidth: 120 }} />
                 )}
-                <NumberInput source={`rewards.${i}.winnerCount`} label="Winners (top ranks)" min={1} max={10} step={1} validate={[required(), minValue(1), integer]} disabled={ended} helperText="1–10" sx={{ minWidth: 140 }} />
-                {!ended && (
+                <NumberInput source={`rewards.${i}.winnerCount`} label="Winners (top ranks)" min={1} max={10} step={1} validate={[required(), minValue(1), integer]} disabled={live || ended} helperText="1–10" sx={{ minWidth: 140 }} />
+                {!live && !ended && (
                   <Tooltip title="Remove this reward">
                     <IconButton aria-label="Remove reward" onClick={() => remove(i)} sx={{ mt: 1 }}><DeleteOutlineIcon /></IconButton>
                   </Tooltip>
@@ -781,10 +778,10 @@ function PublishSection({ record, live, ended }: { record?: Rec; live: boolean; 
   );
 }
 
-function NotesSection() {
+function NotesSection({ locked }: { locked: boolean }) {
   return (
-    <Section title="Internal notes" subtitle="Only admins see these notes. They can be changed at any time.">
-      <TextInput source="observationNotes" label="Observation / notes" multiline minRows={3} validate={(v: unknown) => (String(v ?? '').length > 1000 ? 'At most 1000 characters' : undefined)} fullWidth />
+    <Section title="Internal notes" subtitle={locked ? 'Only admins see these notes. Fixed once the campaign is live.' : 'Only admins see these notes. They can be changed until the campaign goes live.'}>
+      <TextInput source="observationNotes" label="Observation / notes" disabled={locked} multiline minRows={3} validate={(v: unknown) => (String(v ?? '').length > 1000 ? 'At most 1000 characters' : undefined)} fullWidth />
     </Section>
   );
 }
@@ -802,7 +799,7 @@ function CampaignFormBody({ record }: { record?: Rec }) {
       <WhereSection record={record} locked={locked} />
       <RewardsSection live={live} ended={ended} />
       <PublishSection record={record} live={live} ended={ended} />
-      <NotesSection />
+      <NotesSection locked={locked} />
     </Box>
   );
 }
@@ -1107,7 +1104,7 @@ function CampaignDetails() {
 
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 2, alignItems: 'start' }}>
         <Box>
-          <Section title="Schedule" subtitle={`Shown in your time zone (${TIME_ZONE}).`}>
+          <Section title="Schedule" subtitle={`Shown in ${TIME_ZONE}.`}>
             <Facts items={[
               ['Start', fmtDateTime(r.fromDate)],
               ['End', fmtDateTime(r.toDate)],

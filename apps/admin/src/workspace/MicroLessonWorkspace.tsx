@@ -20,6 +20,7 @@ import { Code, MICRO_LESSON, shortCode, ToneChip } from './workspaceUi';
 import {
   Language, loadWorkspace, prefetchWorkspace, statusOf, summarize, Tone, TONES, Workspace,
 } from './types';
+import { fmtDateTime } from '../resources/leadership/shared';
 
 type Rec = Record<string, any>;
 export { Code, MICRO_LESSON, shortCode, ToneChip };
@@ -325,7 +326,7 @@ function WorkspaceBody({ tabs = false, onEditDetails, onChanged }: { tabs?: bool
               </Stack>
             )}
           </Detail>
-          <Detail label="Updated">{record.updatedAt ? new Date(record.updatedAt).toLocaleString() : '—'}</Detail>
+          <Detail label="Updated">{record.updatedAt ? fmtDateTime(record.updatedAt) : '—'}</Detail>
         </Stack>
       </Paper>
 

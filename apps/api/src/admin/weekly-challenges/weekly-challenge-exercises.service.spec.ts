@@ -28,8 +28,8 @@ describe('WeeklyChallengeExercisesService', () => {
     expect(r.unit).toEqual({ id: 60, name: 'Fractions', gradeId: 30, gradeName: 'Grade 5' });
     expect(r.exercises.map((x) => [x.id, x.lessonName, x.hasQuestion, x.usedIn.map((u: Record<string, unknown>) => u.id)])).toEqual([[9, 'L', true, [3]]]);
     expect(r.weeks).toHaveLength(8);
-    // Monday 00:00 Romania time is Sunday evening UTC; a week is 7 days less a second (± the summer time hour).
-    expect(r.weeks.every((w) => w.start.getUTCDay() === 0 && Math.abs(w.end.getTime() - w.start.getTime() - (7 * 86400000 - 1000)) <= 3600_000)).toBe(true);
+    // Monday 00:00 India time is Sunday 18:30 UTC; a week is 7 days less a second (no summer time in India).
+    expect(r.weeks.every((w) => w.start.toISOString().endsWith('T18:30:00.000Z') && w.start.getUTCDay() === 0 && w.end.getTime() - w.start.getTime() === 7 * 86400000 - 1000)).toBe(true);
     expect(r.weeks.map((w) => w.start.getTime())).toEqual([...r.weeks.map((w) => w.start.getTime())].sort());
     expect(r.weeks.filter((w) => w.taken).map((w) => w.taken)).toEqual([{ id: 6, title: 'Taken', status: 0 }]);
     expect(r.upcomingWeek).toBe(r.weeks[0]);

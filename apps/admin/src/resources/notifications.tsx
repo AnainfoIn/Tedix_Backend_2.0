@@ -40,6 +40,7 @@ import {
   useRecordContext,
 } from 'react-admin';
 import { apiFetch } from '../api';
+import { istDateTime } from '../time';
 
 /**
  * Notifications (old ActiveAdmin "Notifications" page): one notification can go out as in-app,
@@ -259,14 +260,14 @@ function ScheduleInputs() {
   return (
     <>
       <SelectInput source="scheduleType" label="Schedule type" choices={SCHEDULE_CHOICES} validate={required()} helperText="Choose when and how often this notification should be sent" />
-      {type === 'once' && <DateTimeInput source="scheduleTime" label="Schedule Time" helperText="When to send the notification" />}
-      {recurring && <DateTimeInput source="scheduleTime" label="Time of Day" helperText="The time of day to send (the date part is ignored)" />}
+      {type === 'once' && <DateTimeInput {...istDateTime} source="scheduleTime" label="Schedule Time" helperText="When to send the notification" />}
+      {recurring && <DateTimeInput {...istDateTime} source="scheduleTime" label="Time of Day" helperText="The time of day to send (the date part is ignored)" />}
       {(type === 'daily' || type === 'monthly') && (
         <NumberInput source="recurrenceInterval" label="Recurrence Interval" min={1} helperText="How often to repeat (1 = every day/month, 2 = every 2 days/months)" />
       )}
       {type === 'weekly' && <CheckboxGroupInput source="recurrenceWeekday" label="Days of Week" choices={WEEKDAYS} helperText="Select which days of the week to send" />}
       {type === 'monthly' && <NumberInput source="recurrenceDayOfMonth" label="Day of Month" min={1} max={31} helperText="Which day of the month to send (1-31)" />}
-      {recurring && <DateTimeInput source="endTime" label="End Time (Optional)" helperText="When to stop sending recurring notifications (leave blank for indefinite)" />}
+      {recurring && <DateTimeInput {...istDateTime} source="endTime" label="End Time (Optional)" helperText="When to stop sending recurring notifications (leave blank for indefinite)" />}
     </>
   );
 }

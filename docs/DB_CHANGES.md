@@ -854,7 +854,7 @@ or deleted; Rails ignores all of it.
 
 | Object | Purpose |
 | --- | --- |
-| `puzzle_mix_session_lessons` | The lessons of a run, one row each: position (curriculum order), `planned_questions`, and, once its Shadow is claimed, `shadow_day` (date, Romania time) and `shadow_reward` (`shadow`, or `xp` when every Shadow was unlocked: it limits the 50 XP to once a day). Deleted with its session |
+| `puzzle_mix_session_lessons` | The lessons of a run, one row each: position (curriculum order), `planned_questions`, and, once its Shadow is claimed, `shadow_day` (date, India time) and `shadow_reward` (`shadow`, or `xp` when every Shadow was unlocked: it limits the 50 XP to once a day). Deleted with its session |
 | `index_puzzle_mix_session_lessons_one_shadow_a_day` | Unique (account, lesson, `shadow_day`): the database itself refuses a second Shadow of a lesson on one day |
 | `index_puzzle_mix_session_lessons_on_account_and_day`, `..._on_lesson` | The daily XP check; the admin's "is this lesson used" check |
 | `puzzle_mix_session_items.lesson_id` | The lesson of each question. Empty on older rows: the session's lesson |
@@ -862,7 +862,7 @@ or deleted; Rails ignores all of it.
 | `index_puzzle_mix_sessions_one_open_run` | Replaced: one open 2.0 run per student and selection (was: per lesson) |
 
 `puzzle_mix_sessions.lesson_id` stays required: the first lesson with a question in the run. Every existing run, Rails' included,
-gets one row in the new table; a Shadow it gave counts for the Romanian day it was completed.
+gets one row in the new table; a Shadow it gave counts for the day (India time) it was completed.
 
 ### Order of steps
 

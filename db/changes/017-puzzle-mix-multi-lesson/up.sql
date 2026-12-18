@@ -3,7 +3,7 @@
 -- @requires 007 (content_versions), 008 (puzzle_mix_session_items), 011 (paused_at, one open run per lesson)
 --
 -- puzzle_mix_session_lessons: the lessons of a run (1 to 5, one row each, in curriculum order), how many questions
---   each has in it, and shadow_day: the day (Romania time, Europe/Bucharest) the run's Shadow used this lesson up;
+--   each has in it, and shadow_day: the day (India time, Asia/Kolkata, the application's time zone) the run's Shadow used this lesson up;
 --   empty until a Shadow is claimed. Its partial unique index is the rule itself: one Shadow per student, lesson and day.
 -- puzzle_mix_session_items.lesson_id: the lesson of each question (empty on runs made before: the session's lesson).
 -- puzzle_mix_sessions.lesson_set: the lesson ids of the run, ascending ("41,42,43"), to find the open run of a selection.
@@ -67,7 +67,7 @@ SELECT s.id, s.account_id, s.lesson_id, 1,
 FROM (
   SELECT x.*, row_number() OVER (PARTITION BY x.account_id, x.lesson_id, x.day, COALESCE(x.shadow_unlocked, false) ORDER BY x.id) AS nth
   FROM (SELECT id, account_id, lesson_id, shadow_unlocked,
-               ((COALESCE(completed_at, updated_at) AT TIME ZONE 'UTC') AT TIME ZONE 'Europe/Bucharest')::date AS day
+               ((COALESCE(completed_at, updated_at) AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata')::date AS day
         FROM puzzle_mix_sessions) x
 ) s;
 

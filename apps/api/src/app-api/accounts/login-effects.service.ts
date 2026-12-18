@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { AccountRow, startOfTodayUtc } from './accounts.repository';
+import { AccountRow, startOfToday } from './accounts.repository';
+import { dayOf, daysBetween } from '../../common/time-zone';
 
 type Db = Prisma.TransactionClient;
 
@@ -9,23 +10,24 @@ const STREAK_GOAL_DAYS: Record<string, number> = { easy: 2, dedicated: 4, super_
 const INACTIVITY_LIMIT_DAYS = 7;
 const INACTIVITY_EVENT_KEY = 'week_of_inactivity';
 const LEARNING_PREMIUM_XP = 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 
 /**
  * What Rails does at every sign-in (BxBlockLogin services), ported so both backends behave the same:
  * avatar health, the "week of inactivity" XP penalty, streak days and medals, then the sign-in
- * counters. Runs in the sign-in transaction with the account row locked. Days are counted in UTC.
+ * counters. Runs in the sign-in transaction with the account row locked. Days are counted in India time, as Rails
+ * (config.time_zone = 'Asia/Kolkata': Date.current).
  */
 @Injectable()
 export class LoginEffectsService {
   private readonly logger = new Logger('AppLoginEffects');
 
   async apply(tx: Db, account: AccountRow): Promise<void> {
-    const today = startOfTodayUtc();
+    const now = new Date();
+    const today = startOfToday();
     const last = account.last_sign_in_at;
-    const daysAway = last ? Math.max(0, Math.round((today.getTime() - Date.UTC(last.getUTCFullYear(), last.getUTCMonth(), last.getUTCDate())) / DAY_MS)) : null;
+    const daysAway = last ? Math.max(0, daysBetween(last, now)) : null;
     const [profile] = await tx.$queryRaw<{ id: bigint; daily_goal: string | null; streak_goal: string | null }[]>`
       SELECT id, daily_goal, streak_goal FROM bx_block_profile_profiles WHERE account_id = ${account.id} ORDER BY id LIMIT 1`;
 
@@ -45,7 +47,7 @@ export class LoginEffectsService {
     let dates = (account.streak_active_dates ?? []).map((d) => (d instanceof Date ? isoDay(d) : String(d).slice(0, 10)));
     let medals = account.medals ?? 0;
     if (daysAway !== null && daysAway > 1) dates = [];
-    const todayIso = isoDay(today);
+    const todayIso = dayOf(now);
     if (!dates.includes(todayIso)) dates.push(todayIso);
     const goalDays = profile?.daily_goal && profile.streak_goal ? STREAK_GOAL_DAYS[profile.streak_goal] : undefined;
     if (goalDays) {

@@ -28,8 +28,8 @@
  *   campaign credits its best score, whatever the number of attempts.
  * Entry (both arenas, checked for every new attempt):
  * - the profile: first name, last name, city and school are required (PROFILE_REQUIRED, with what is missing).
- * - Premium is the Paid Premium (accounts.payment_premium) or the Learning Premium (1000 XP or more: total_xp, or Rails'
- *   accounts.learning_premium); both count the same.
+ * - Premium is the Paid Premium (accounts.payment_premium) or the Learning Premium (total_xp 1000 or more, as Rails sets
+ *   accounts.learning_premium on every update); both count the same.
  * - Periodic Arena: 3 free competitions per account for life (accounts.freemium_arena_attempts_count: one per competition,
  *   taken with attempt 1, whatever the attempts after it); after them Premium. A Premium student never uses a free entry.
  * - Special Arena: Premium AND 5 unlocked Shadows or more; no free entry.
@@ -145,8 +145,6 @@ export type ProfileField = (typeof PROFILE_FIELDS)[number];
 
 export interface AccountAccess {
   paymentPremium: boolean;
-  /** Rails' accounts.learning_premium (set at 1000 XP); total_xp counts too. */
-  learningPremium?: boolean;
   totalXp: number;
   shadows: number;
   freeEntriesUsed: number;
@@ -179,7 +177,7 @@ export interface AccessState {
 
 /** The entry rules of an arena for a student (pure). */
 export function accessOf(arena: ArenaInfo, a: AccountAccess): AccessState {
-  const learning = a.totalXp >= LEARNING_SUBSCRIPTION_XP || !!a.learningPremium;
+  const learning = a.totalXp >= LEARNING_SUBSCRIPTION_XP;
   const active = a.paymentPremium || learning;
   const limit = arena.freeEntries;
   const used = Math.max(0, a.freeEntriesUsed);

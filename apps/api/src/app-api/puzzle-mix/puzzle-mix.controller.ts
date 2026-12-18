@@ -35,7 +35,7 @@ const ACTION = exerciseActionErrors(NOT_READY, EXERCISE_ERRORS.notCurrent);
 
 /**
  * Puzzle Mix: the Challenge exercises of 1 to 5 lessons of a unit, asked one after another until 5 are answered
- * correctly; then a Shadow is claimed (each lesson once a day, Romania time). No time limit (count-up clock in the app; the server counts the time).
+ * correctly; then a Shadow is claimed (each lesson once a day, India time). No time limit (count-up clock in the app; the server counts the time).
  * Its session, pause, exit and exercise routes have the same names, payloads and answers as the Lesson flow and
  * Training Arena (common/exercise-session.*); its own: the lesson list, `targetCorrect`, the Shadow, `current`.
  *
@@ -167,7 +167,7 @@ export class PuzzleMixController {
     summary: 'Claim the Shadow',
     description:
       'After a completed run: unlocks the next Shadow (or gives 50 XP when every Shadow is already unlocked), as Rails. ' +
-      'Each lesson once a day: the day the run was completed, Romania time, however late it is claimed. A claim uses up every lesson of the run for that day; a run needs one lesson still unused, with a correct answer in it. ' +
+      'Each lesson once a day: the day the run was completed, India time, however late it is claimed. A claim uses up every lesson of the run for that day; a run needs one lesson still unused, with a correct answer in it. ' +
       'Refused with `errors.reason` (the same as `session.shadow.blockedReason`): `session`, `lesson_today` (`errors.shadowAvailableAt`: when the lessons can give one again), `no_correct_answer`, `daily_xp` (the 50 XP: once a day per student).',
   })
   @ApiData(200, 'Unlocked', shadowSchema, EX.shadow)

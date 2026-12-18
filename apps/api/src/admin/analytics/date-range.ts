@@ -1,6 +1,8 @@
+import { dayOf } from '../../common/time-zone';
+
 /**
  * Port of Ga4::DateRange: the period every GA4 analytics page shows, from `preset`, `from`, `to`.
- * Dates are ISO strings (YYYY-MM-DD) in UTC, like Rails' Date.current on a UTC app.
+ * Dates are ISO strings (YYYY-MM-DD); today is India time, like Rails' Date.current (config.time_zone = 'Asia/Kolkata').
  */
 export const PRESETS: Record<string, string> = {
   last_7_days: 'Last 7 days',
@@ -21,7 +23,7 @@ const DAY = 86_400_000;
 export const toDate = (iso: string) => new Date(`${iso}T00:00:00Z`);
 export const iso = (d: Date) => d.toISOString().slice(0, 10);
 export const addDays = (s: string, n: number) => iso(new Date(toDate(s).getTime() + n * DAY));
-export const today = () => iso(new Date());
+export const today = () => dayOf(new Date()); // India time, as Rails' Date.current
 const pad = (n: number, w = 2) => String(n).padStart(w, '0');
 
 /** Monday of the ISO week of a date. */

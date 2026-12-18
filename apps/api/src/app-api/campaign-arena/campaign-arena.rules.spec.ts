@@ -1,9 +1,9 @@
 import { accessOf, ARENAS, profileMessage } from './campaign-arena.rules';
 import { arenaCredit, arenaRemaining } from './campaign-arena.sessions';
 
-type Account = { paymentPremium: boolean; learningPremium: boolean; totalXp: number; shadows: number; freeEntriesUsed: number; profileMissing: Array<'firstName' | 'lastName' | 'city' | 'school'> };
+type Account = { paymentPremium: boolean; totalXp: number; shadows: number; freeEntriesUsed: number; profileMissing: Array<'firstName' | 'lastName' | 'city' | 'school'> };
 const account = (o: Partial<Account> = {}): Account => ({
-  paymentPremium: false, learningPremium: false, totalXp: 0, shadows: 0, freeEntriesUsed: 0, profileMissing: [], ...o,
+  paymentPremium: false, totalXp: 0, shadows: 0, freeEntriesUsed: 0, profileMissing: [], ...o,
 });
 
 describe('Periodic / Special Arena entry', () => {
@@ -15,7 +15,7 @@ describe('Periodic / Special Arena entry', () => {
   });
 
   it('Paid and Learning Premium (1000 XP, no Shadows needed) count the same; a Premium student never uses a free entry', () => {
-    for (const premium of [{ paymentPremium: true }, { totalXp: 1000 }, { learningPremium: true }]) {
+    for (const premium of [{ paymentPremium: true }, { totalXp: 1000 }]) {
       const periodic = accessOf(ARENAS.periodic, account({ ...premium, freeEntriesUsed: 3 }));
       expect(periodic).toMatchObject({ canEnter: true, reason: 'SUBSCRIBED', usesFreeEntry: false, subscription: { active: true } });
     }

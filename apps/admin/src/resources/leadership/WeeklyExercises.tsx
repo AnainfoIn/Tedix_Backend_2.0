@@ -9,6 +9,7 @@ import { ApiError, apiFetch } from '../../api';
 import { loadCurriculum, Named, useCountry } from '../../curriculum/api';
 import { typeOf } from '../../workspace/exerciseModel';
 import { Rec, Section, fmtDateTime } from './shared';
+import { APP_TIME_ZONE } from '../../time';
 
 /** Another weekly challenge (Draft, Published or Closed) an exercise is in: the "Also in" hint. */
 export type Usage = { id: number; title: string; status: number; weekStartDate: string | null; weekEndDate: string | null };
@@ -28,7 +29,7 @@ type UnitData = {
   exercises: AhaExercise[];
 };
 const STATUS_WORD = ['Draft', 'Published', 'Closed'];
-const dayOf = (iso: string) => new Date(iso).toLocaleDateString(undefined, { timeZone: 'Europe/Bucharest', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const dayOf = (iso: string) => new Date(iso).toLocaleDateString(undefined, { timeZone: APP_TIME_ZONE, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 type UnitRow = { id: number; name: string; path: string; aha: number };
 
 /** Form values kept next to exerciseIds (not sent to the API: see onlyChanged in weeklyChallenges.tsx). */
@@ -246,7 +247,7 @@ export function AhaExerciseSection({ record, editable, lockedNote }: { record?: 
             })}
           </Select>
           <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, ml: 1.75 }}>
-            {chosen ? `Monday 00:00 to Sunday 23:59, Romania time (${fmtDateTime(chosen.start)} → ${fmtDateTime(chosen.end)} in your time zone). ` : ''}
+            {chosen ? `Monday 00:00 to Sunday 23:59, India time (${fmtDateTime(chosen.start)} → ${fmtDateTime(chosen.end)}). ` : ''}
             One weekly challenge per grade and week; a published or closed one keeps its week.
           </Typography>
         </FormControl>

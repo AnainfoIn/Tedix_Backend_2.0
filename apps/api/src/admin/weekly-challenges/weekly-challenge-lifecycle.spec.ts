@@ -16,18 +16,18 @@ const start = new Date(Date.now() + 3600_000);
 const base = { id: 4, title: 'Week', weekStartDate: start, weekEndDate: new Date(start.getTime() + 6 * day), lessonId: 7, status: 1 };
 
 describe('weekly challenge admin lock', () => {
-  it('gives a new challenge the upcoming Monday 00:00 to Sunday 23:59:59, Romania time', () => {
-    // Thursday 18 Dec 2026, 10:00 UTC → Monday 21 Dec 00:00 (UTC+2) to Sunday 27 Dec 23:59:59.
+  it('gives a new challenge the upcoming Monday 00:00 to Sunday 23:59:59, India time', () => {
+    // Friday 18 Dec 2026, 10:00 UTC → Monday 21 Dec 00:00 IST (UTC+05:30) to Sunday 27 Dec 23:59:59 IST.
     const week = upcomingWeek(new Date('2026-12-18T10:00:00Z'));
-    expect(week.start.toISOString()).toBe('2026-12-20T22:00:00.000Z');
-    expect(week.end.toISOString()).toBe('2026-12-27T21:59:59.000Z');
-    // On a Monday (Romania time), it is the following Monday, never the week already running.
-    expect(upcomingWeek(new Date('2026-12-20T22:30:00Z')).start.toISOString()).toBe('2026-12-27T22:00:00.000Z');
-    // Summer time (UTC+3), and a week across the change back to winter time (Sunday 25 Oct 2026).
-    expect(upcomingWeek(new Date('2026-07-01T12:00:00Z')).start.toISOString()).toBe('2026-07-05T21:00:00.000Z');
-    const across = upcomingWeek(new Date('2026-10-15T12:00:00Z'));
-    expect([across.start.toISOString(), across.end.toISOString()]).toEqual(['2026-10-18T21:00:00.000Z', '2026-10-25T21:59:59.000Z']);
-    expect(weekOf(new Date('2026-12-24T12:00:00Z')).start.toISOString()).toBe('2026-12-20T22:00:00.000Z');
+    expect(week.start.toISOString()).toBe('2026-12-20T18:30:00.000Z');
+    expect(week.end.toISOString()).toBe('2026-12-27T18:29:59.000Z');
+    // On a Monday (India time: Sunday 19:00 UTC is Monday 00:30 IST), it is the following Monday, never the week running.
+    expect(upcomingWeek(new Date('2026-12-20T19:00:00Z')).start.toISOString()).toBe('2026-12-27T18:30:00.000Z');
+    // Sunday 18:00 UTC is still Sunday 23:30 IST: the next day's week.
+    expect(upcomingWeek(new Date('2026-12-20T18:00:00Z')).start.toISOString()).toBe('2026-12-20T18:30:00.000Z');
+    // India has no summer time: the same hours all year.
+    expect(upcomingWeek(new Date('2026-07-01T12:00:00Z')).start.toISOString()).toBe('2026-07-05T18:30:00.000Z');
+    expect(weekOf(new Date('2026-12-24T12:00:00Z')).start.toISOString()).toBe('2026-12-20T18:30:00.000Z');
   });
 
   it('sets the week Monday to Sunday: the upcoming one by default, or the week picked if it has not started', () => {
@@ -40,18 +40,18 @@ describe('weekly challenge admin lock', () => {
       return { data, values, errors };
     };
     const fresh = week({});
-    expect(fresh.data).toEqual({ week_start_date: '2026-12-20T22:00:00.000Z', week_end_date: '2026-12-27T21:59:59.000Z' });
-    expect(fresh.values.weekStartDate).toEqual(new Date('2026-12-20T22:00:00Z'));
+    expect(fresh.data).toEqual({ week_start_date: '2026-12-20T18:30:00.000Z', week_end_date: '2026-12-27T18:29:59.000Z' });
+    expect(fresh.values.weekStartDate).toEqual(new Date('2026-12-20T18:30:00Z'));
     // Any day of a later week gives that week's Monday to Sunday.
-    expect(week({ weekStartDate: '2027-01-07' }).data).toEqual({ week_start_date: '2027-01-03T22:00:00.000Z', week_end_date: '2027-01-10T21:59:59.000Z' });
+    expect(week({ weekStartDate: '2027-01-07' }).data).toEqual({ week_start_date: '2027-01-03T18:30:00.000Z', week_end_date: '2027-01-10T18:29:59.000Z' });
     // Not the week running now, not a past one; the end is never sent.
     expect(week({ weekStartDate: '2026-12-16' }).errors.weekStartDate[0]).toMatch(/not started yet/);
     expect(week({ weekEndDate: '2026-12-30' }).errors.weekEndDate[0]).toMatch(/set from the week/);
     // Before it goes live a scheduled one can move to another week; live or closed, it cannot.
-    const scheduled = { id: 4, status: 1, weekStartDate: new Date('2026-12-20T22:00:00Z'), weekEndDate: new Date('2026-12-27T21:59:59Z') };
-    expect(week({ weekStartDate: '2026-12-29' }, scheduled).data.week_start_date).toBe('2026-12-27T22:00:00.000Z');
+    const scheduled = { id: 4, status: 1, weekStartDate: new Date('2026-12-20T18:30:00Z'), weekEndDate: new Date('2026-12-27T18:29:59Z') };
+    expect(week({ weekStartDate: '2026-12-29' }, scheduled).data.week_start_date).toBe('2026-12-27T18:30:00.000Z');
     expect(week({ weekStartDate: '2026-12-21T00:00:00Z' }, scheduled)).toEqual({ data: {}, values: {}, errors: {} }); // same week
-    const live = { ...scheduled, weekStartDate: new Date('2026-12-13T22:00:00Z'), weekEndDate: new Date('2026-12-20T21:59:59Z') };
+    const live = { ...scheduled, weekStartDate: new Date('2026-12-13T18:30:00Z'), weekEndDate: new Date('2026-12-20T18:29:59Z') };
     expect(week({ weekStartDate: '2026-12-29' }, live).errors.weekStartDate[0]).toMatch(/live or closed/);
     expect(week({ weekStartDate: '2026-12-29' }, { ...scheduled, status: 2 }).errors.weekStartDate[0]).toMatch(/live or closed/);
     expect([isFixed(scheduled, now), isFixed(live, now), isFixed({ ...scheduled, status: 0 }, now)]).toEqual([false, true, false]);

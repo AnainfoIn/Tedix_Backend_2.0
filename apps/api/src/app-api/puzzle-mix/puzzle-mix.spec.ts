@@ -86,8 +86,8 @@ describe('the questions of a run', () => {
   it('Rails time format', () => expect(formatTime(192)).toBe('3m 12s'));
 });
 
-/** The calendar day of a moment in Romania ("2026-12-16"), and the midnight that ends it: what the service asks Postgres. */
-const dayIn = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Bucharest', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+/** The calendar day of a moment in India ("2026-12-16"), and the midnight that ends it: what the service asks Postgres. */
+const dayIn = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 const endOf = (day: string) => {
   let t = Date.parse(`${day}T00:00:00Z`);
   while (dayIn(new Date(t)) <= day) t += 1_800_000;
@@ -129,7 +129,7 @@ class FakeDb {
     }
     if (t.startsWith('SELECT name FROM bx_block_profile_lessons')) return [{ name: `L${v[0]}` }];
     if (t.startsWith('SELECT d.day::text AS day')) {
-      const day = dayIn(session(v[v.findIndex((x: unknown) => x !== 'Europe/Bucharest')] ?? 0)?.completed_at ?? this.now);
+      const day = dayIn(session(v[v.findIndex((x: unknown) => x !== 'Asia/Kolkata')] ?? 0)?.completed_at ?? this.now);
       return [{ day, next_at: endOf(day), running: this.now < endOf(day) }];
     }
     if (t.startsWith('SELECT l.lesson_id FROM puzzle_mix_session_lessons l')) {
@@ -495,7 +495,7 @@ describe('Puzzle Mix flow (service, fake database)', () => {
     ({ session } = await startRun(service, 7n, 42n, false));
     const done = await win(session.sessionId);
     expect(done.session).toMatchObject({ status: 'completed', shadow: { unlocked: false, lessonUnlocked: true, canClaim: false } });
-    await expect(service.claimShadow(7n, BigInt(session.sessionId))).rejects.toMatchObject({ code: 'SHADOW_ALREADY_UNLOCKED', errors: { reason: ['lesson_today'], shadowAvailableAt: ['2026-12-16T22:00:00.000Z'] } });
+    await expect(service.claimShadow(7n, BigInt(session.sessionId))).rejects.toMatchObject({ code: 'SHADOW_ALREADY_UNLOCKED', errors: { reason: ['lesson_today'], shadowAvailableAt: ['2026-12-16T18:30:00.000Z'] } });
     expect(db.accountShadows).toHaveLength(1);
   });
 
@@ -649,7 +649,7 @@ describe('several lessons in one run (service, fake database)', () => {
     const r = await service.lessons(7n, 7);
     expect(r).toMatchObject({ maxLessons: 5, activeSessions: [{ sessionId: b.session.sessionId, lessonIds: [42, 43] }, { sessionId: a.session.sessionId, lessonIds: [42] }] });
     expect(r.lessons.map((l) => [l.id, l.available, l.selectable, l.shadowUsedToday, l.shadowAvailableAt, l.activeSessionId])).toEqual([
-      [41, true, true, true, '2026-12-16T22:00:00.000Z', null],
+      [41, true, true, true, '2026-12-16T18:30:00.000Z', null],
       [42, true, true, false, null, a.session.sessionId],
       [43, true, true, false, null, null],
       [44, false, true, false, null, null],
@@ -660,11 +660,11 @@ describe('several lessons in one run (service, fake database)', () => {
 
   it('the daily Shadow, as the plan\'s example: used lessons, an unused one, 4 correct, the next day, past midnight', async () => {
     const { play, claim, start, answer, service, rid, item, db } = mix();
-    db.now = new Date('2026-12-14T14:00:00Z'); // Monday 16:00 in Romania
+    db.now = new Date('2026-12-14T10:30:00Z'); // Monday 16:00 in India
     expect(await claim((await play([41, 42])).sessionId)).toMatchObject({ reward: 'shadow' });
     const second = await play([41]);
     expect(second.shadow).toEqual({
-      earned: true, unlocked: false, canClaim: false, lessonUnlocked: true, blockedReason: 'lesson_today', lessonsUsedToday: [41], availableAt: '2026-12-14T22:00:00.000Z',
+      earned: true, unlocked: false, canClaim: false, lessonUnlocked: true, blockedReason: 'lesson_today', lessonsUsedToday: [41], availableAt: '2026-12-14T18:30:00.000Z',
     });
     await expect(claim(second.sessionId)).rejects.toMatchObject({ code: 'SHADOW_ALREADY_UNLOCKED' });
     const third = await play([42, 43]);
@@ -685,9 +685,9 @@ describe('several lessons in one run (service, fake database)', () => {
     db.now = new Date('2026-12-15T06:00:00Z');
     expect(await claim((await play([41])).sessionId)).toMatchObject({ reward: 'shadow', shadow: { id: 303 } });
     // Started Tuesday 23:50, completed Wednesday 00:10: Wednesday's.
-    db.now = new Date('2026-12-15T21:50:00Z');
+    db.now = new Date('2026-12-15T18:20:00Z');
     const night = (await start([44])).session;
-    db.now = new Date('2026-12-15T22:10:00Z');
+    db.now = new Date('2026-12-15T18:40:00Z');
     for (const p of [1, 2, 3, 4, 5]) await answer(night.sessionId, p, true);
     await claim(night.sessionId);
     expect(db.lessons.filter((l) => l.shadow_day).at(-1)).toMatchObject({ lesson_id: 44n, shadow_day: '2026-12-16' });
@@ -749,7 +749,7 @@ describe('several lessons in one run (service, fake database)', () => {
     db.shadows = [];
     expect(await claim((await play([41])).sessionId)).toMatchObject({ reward: 'xp', xpAwarded: 50 });
     const other = await play([42]);
-    expect(other.shadow).toMatchObject({ canClaim: false, blockedReason: 'daily_xp', lessonUnlocked: false, availableAt: '2026-12-16T22:00:00.000Z' });
+    expect(other.shadow).toMatchObject({ canClaim: false, blockedReason: 'daily_xp', lessonUnlocked: false, availableAt: '2026-12-16T18:30:00.000Z' });
     const xp = db.totalXp;
     await expect(claim(other.sessionId)).rejects.toMatchObject({ code: 'SHADOW_ALREADY_UNLOCKED', errors: { reason: ['daily_xp'] } });
     expect(db.totalXp).toBe(xp);

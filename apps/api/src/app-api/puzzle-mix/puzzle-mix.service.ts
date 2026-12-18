@@ -72,7 +72,7 @@ interface LessonRow {
   name: string | null;
   planned_questions: number;
 }
-/** The day a run's Shadow counts for (Romania), as a date, when that day ends, and whether it has not ended yet. */
+/** The day a run's Shadow counts for (India time), as a date, when that day ends, and whether it has not ended yet. */
 interface DayRow {
   day: string;
   next_at: Date;

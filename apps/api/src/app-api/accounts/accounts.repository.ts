@@ -1,3 +1,4 @@
+import { startOfDay } from '../../common/time-zone';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomBytes } from 'crypto';
@@ -121,7 +122,7 @@ export class AccountsRepository {
   isDisabled(account: AccountRow): boolean {
     if ((account.status ?? STATUS_REGULAR) !== STATUS_REGULAR) return true;
     if (account.is_blacklisted) return true;
-    if (account.suspend_until && account.suspend_until.getTime() >= startOfTodayUtc().getTime()) return true;
+    if (account.suspend_until && account.suspend_until.getTime() >= startOfToday().getTime()) return true;
     return false;
   }
 
@@ -204,7 +205,7 @@ export class AccountsRepository {
   }
 }
 
-export function startOfTodayUtc(): Date {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+/** 00:00 India time today (the application's day, as Rails' Date.current). */
+export function startOfToday(): Date {
+  return startOfDay(new Date());
 }

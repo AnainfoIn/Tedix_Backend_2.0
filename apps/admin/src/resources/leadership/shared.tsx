@@ -20,6 +20,7 @@ import {
 import { Link } from 'react-router-dom';
 import { dataProvider } from '../../dataProvider';
 import { C } from '../../theme';
+import { APP_TIME_ZONE, APP_TIME_ZONE_LABEL, dayIso, startOfDayIst } from '../../time';
 
 export type Rec = Record<string, any>;
 export type Option = { id: number; name: string; [key: string]: any };
@@ -56,31 +57,26 @@ export const toOptions = (rows: Rec[], label = 'name'): Option[] =>
 
 // ------------------------------------------------------------------ dates
 
-export const TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+/** Shown next to times: every date and time of the admin is India time (src/time.ts). */
+export const TIME_ZONE = APP_TIME_ZONE_LABEL;
 
 export function fmtDate(value: unknown): string {
   if (!value) return '—';
-  const d = new Date(String(value).length === 10 ? `${value}T00:00:00` : String(value));
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const d = new Date(String(value).length === 10 ? `${value}T00:00:00Z` : String(value));
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: String(value).length === 10 ? 'UTC' : APP_TIME_ZONE });
 }
 
 export function fmtDateTime(value: unknown): string {
   if (!value) return '—';
   const d = new Date(String(value));
-  return Number.isNaN(d.getTime()) ? '—' : `${fmtDate(value)}, ${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+  return Number.isNaN(d.getTime()) ? '—' : `${fmtDate(value)}, ${d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: APP_TIME_ZONE })}`;
 }
 
-export const startOfToday = () => {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d;
-};
+/** 00:00 today, India time. */
+export const startOfToday = () => startOfDayIst();
 
-/** "YYYY-MM-DD" of today in the browser's time zone. */
-export const todayIso = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
+/** "YYYY-MM-DD" of today, India time. */
+export const todayIso = () => dayIso();
 
 // ------------------------------------------------------------------ states
 
@@ -261,11 +257,7 @@ export function QuickViews({ views }: { views: Array<{ key: string; label: strin
 
 /** Lifecycle quick views over status + dates (day precision; each row's badge is exact). */
 export function lifecycleViews(from: string, to: string) {
-  const iso = (offset: number) => {
-    const d = new Date();
-    d.setDate(d.getDate() + offset);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  };
+  const iso = (offset: number) => dayIso(new Date(), offset);
   const blank = { status: undefined, [`${from}_gte`]: undefined, [`${from}_lte`]: undefined, [`${to}_gte`]: undefined, [`${to}_lte`]: undefined };
   return [
     { key: 'all', label: 'All', filter: { ...blank } },

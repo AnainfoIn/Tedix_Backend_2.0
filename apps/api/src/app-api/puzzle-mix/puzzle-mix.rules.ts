@@ -1,3 +1,4 @@
+import { APP_TIME_ZONE } from '../../common/time-zone';
 import { RAILS_ATTEMPT_STATUS } from '../common/competition-run';
 import { PlannedQuestion, planQuestions as planShared } from '../common/question-plan';
 import { ExerciseContent } from '../lesson/exercise-content';
@@ -10,7 +11,7 @@ import { ExerciseContent } from '../lesson/exercise-content';
  *   Asked back to back, until 5 are answered correctly (Rails PuzzleMixSession: finalized as completed at
  *   correct_count >= 5). A correct answer after retries counts; each question counts once.
  * - a completed run gives one Shadow when one of its lessons is still unused that day and has a correct answer. Claiming
- *   uses up every lesson of the run for that day. The day is the one the run was completed, in Romania (PUZZLE_DAY_TIME_ZONE).
+ *   uses up every lesson of the run for that day. The day is the one the run was completed, India time (PUZZLE_DAY_TIME_ZONE).
  *   When every Shadow is already unlocked the claim gives 50 XP, once a day per student (Puzzle Mix claims only).
  * - the 5 is never lowered. A lesson where 10 cannot be made is not an error: start and GET puzzle-mix/lessons
  *   give its `availability` (CHALLENGE_EXERCISES_NOT_AVAILABLE, NOT_ENOUGH_EXERCISES).
@@ -21,8 +22,8 @@ export const PUZZLE_TARGET_CORRECT = 5;
 export const PUZZLE_QUESTION_COUNT = 10;
 /** Lessons in one run, so each has at least 2 of the 10 questions. */
 export const PUZZLE_MAX_LESSONS = 5;
-/** Where a day starts for the daily Shadow (midnight in Romania; change 017 uses the same for the runs made before). */
-export const PUZZLE_DAY_TIME_ZONE = 'Europe/Bucharest';
+/** Where a day starts for the daily Shadow (midnight India time, the application's time zone; change 017 uses the same for the runs made before). */
+export const PUZZLE_DAY_TIME_ZONE = APP_TIME_ZONE;
 
 /** puzzle_mix_sessions.status, as the Rails enum. Puzzle Mix has no time limit, so 2.0 never writes timeout. */
 export const PUZZLE_STATUS = { started: 0, completed: 1, timeout: 2, exited: 3 } as const;

@@ -1,3 +1,4 @@
+import { APP_TIME_ZONE } from '../../common/time-zone';
 import { RAILS_ATTEMPT_STATUS } from '../common/competition-run';
 /**
  * Training Arena rules (one run in progress per unit; several units can each have one):
@@ -21,7 +22,7 @@ export const TRAINING_TARGET_CORRECT = 10;
 export const TRAINING_TIME_LIMIT_SECONDS = 300;
 /** Rails CampaignsController TRAINING_ENTRY_XP_DAILY_LIMIT: joining XP twice a day at most (Rails day: Asia/Kolkata). */
 export const TRAINING_ENTRY_XP_DAILY_LIMIT = 2;
-export const RAILS_TIME_ZONE = 'Asia/Kolkata';
+export const RAILS_TIME_ZONE = APP_TIME_ZONE;
 
 /** arena_sessions.arena_type, as the Rails enum: Training Arena only ever uses training. */
 export const ARENA_TYPE_TRAINING = 0;

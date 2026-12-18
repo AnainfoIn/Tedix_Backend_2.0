@@ -333,7 +333,7 @@ describeDb('Periodic and Special Arena (e2e)', () => {
       const [a] = await q(`SELECT freemium_arena_attempts_count AS n FROM accounts WHERE id = ${accountIds[who]}`);
       expect(a.n).toBe(who === 'cid' ? 3 : 0);
     }
-    await x(`UPDATE accounts SET total_xp = 0, learning_premium = false WHERE id = ${accountIds.cid}`);
+    await x(`UPDATE accounts SET total_xp = 0 WHERE id = ${accountIds.cid}`);
   });
 
   it('Special: Premium AND 5 Shadows (no free entry); Paid and Learning Premium count the same', async () => {

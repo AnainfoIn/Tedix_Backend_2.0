@@ -343,9 +343,11 @@ describeDb('app API (e2e)', () => {
     const email = 'ion@tedix.test';
     await signUpVerified(email, 'Tedix2026');
     const id = Number((await one<{ id: bigint }>(`SELECT id FROM accounts WHERE email = '${email}'`)).id);
-    // Ten days away with 50 XP: the -100 penalty is capped at 50, health becomes "healthy", the streak restarts.
+    // Ten days away (India days) with 50 XP: the -100 penalty is capped at 50, health becomes "healthy", the streak restarts.
+    // Stored as Rails stores it: UTC wall clock, whatever the session time zone.
     await prisma.$executeRawUnsafe(
-      `UPDATE accounts SET last_sign_in_at = now() - interval '10 days', total_xp = 50, streak_active_dates = ARRAY[(now() - interval '10 days')::date] WHERE id = ${id}`,
+      `UPDATE accounts SET last_sign_in_at = (now() AT TIME ZONE 'UTC') - interval '10 days', total_xp = 50,
+         streak_active_dates = ARRAY[((now() AT TIME ZONE 'Asia/Kolkata') - interval '10 days')::date] WHERE id = ${id}`,
     );
     const remembered = (await api().post('/api/v1/auth/login').send({ email: ' ION@tedix.test', password: 'Tedix2026', rememberMe: true }).expect(200)).body.data;
     expect(remembered.rememberMe).toBe(true);

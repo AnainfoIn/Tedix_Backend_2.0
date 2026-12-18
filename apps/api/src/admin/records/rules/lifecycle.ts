@@ -1,3 +1,4 @@
+import { startOfDay } from '../../../common/time-zone';
 import { baseError } from '../../../common/validation-error';
 import { ResourceHooks, ValidateArgs } from '../hooks';
 
@@ -62,7 +63,7 @@ export function lifecycleHooks(o: LifecycleOptions): ResourceHooks {
       const status = Number(values.status);
 
       if (start && changed(o.start)) {
-        const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+        const today = startOfDay(now); // 00:00 India time
         if (start < (o.startByDay ? today : now)) add(o.start, `${label(o.start)} must be today or a future date`);
       }
       if (end && (changed(o.end) || changed(o.start))) {

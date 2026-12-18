@@ -6,7 +6,7 @@ import type { HookContext, ValidateArgs } from '../records/hooks';
 
 /**
  * Weekly challenge lifecycle, as campaigns (records/rules/lifecycle.ts with frozenWhenLive), checked with it:
- * - the week is always Monday 00:00 to Sunday 23:59:59 (WEEKLY_ADMIN_TIME_ZONE): the admin picks a week that has not started
+ * - the week is always Monday 00:00 to Sunday 23:59:59, India time (APP_TIME_ZONE): the admin picks a week that has not started
  *   (the upcoming one by default), the server sets both dates (assignWeek);
  * - Draft: never shown. Published: scheduled, it goes live by itself when its week starts and ends by itself when the week
  *   ends (the app shows a published challenge only inside its week). Until it goes live everything can be edited: name,
