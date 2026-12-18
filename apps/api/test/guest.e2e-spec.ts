@@ -261,6 +261,17 @@ describeDb('Guest Flow (e2e)', () => {
     expect(start.status).toBe(422);
   });
 
+  it('GET /me and /me/unit work for a guest (isGuest, its unit), never start the 3 minutes; changing the unit needs an account', async () => {
+    const g = await newGuest();
+    const me = await as(g.access).get('/me');
+    expect([me.status, me.body.data?.isGuest, me.body.data?.grade?.id]).toEqual([200, true, 1]);
+    expect(me.headers['x-guest-remaining-seconds']).toBe('180');
+    const unit = await as(g.access).get('/me/unit');
+    expect([unit.status, unit.body.data?.unit?.id]).toEqual([200, 2]);
+    expect((await guestRow(g.id)).window_started_at).toBeNull();
+    expect((await http().put('/api/v1/me/unit').set('Authorization', `Bearer ${g.access}`).send({ unitId: 2 })).body.code).toBe('ACCOUNT_REQUIRED');
+  });
+
   it('AHA: 50 XP once; the 3 minutes start once, on the server clock; other sections need an account', async () => {
     const g = await newGuest();
     expect((await as(g.access).post('/guest/aha-completed')).body.data).toEqual({ credited: true, alreadyCredited: false, xpAwarded: 50, totalXp: 50 });

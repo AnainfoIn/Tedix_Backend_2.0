@@ -143,7 +143,7 @@ screen) → email opens `{APP_WEB_URL}/CreateNewPassword?token=pr_...` → `POST
 
 ## After sign-in: profile, unit and curriculum
 
-1. `GET /me`: the student (identity, role, language, country, grade, city, school, avatar, XP, goals, sign-in
+1. `GET /me`: the student (`isGuest`: false; true for a guest, see "Guest Flow") (identity, role, language, country, grade, city, school, avatar, XP, goals, sign-in
    times, onboarding flags) and `unit`. No `displayName`: use `userName` (the server still fills the
    Rails `display_name` column for Rails leaderboards and notifications).
 2. `GET /me/unit`: the current unit. The saved one, from any grade of the student's country (`unit.grade` =
@@ -959,8 +959,10 @@ Rules:
   Mathematics first. `content.match` says which (`preferred`, `grade_math`, `grade_any`, `nearest_grade`, `any_country`).
   `503 GUEST_NOT_AVAILABLE` only when no unit has a playable lesson at all.
 - **What a guest can use**: Lessons, Puzzle Mix, Training Arena and Weekly Challenge, with the normal calls and the guest's
-  tokens. Every other route answers `403 ACCOUNT_REQUIRED` (show Create account / Log in). Each guest answer has the header
-  `X-Guest-Remaining-Seconds`.
+  tokens, plus `GET /me` (`isGuest: true`, a placeholder email: do not show it), `GET /me/unit`, the curriculum and
+  `POST /shares`. Every other route answers `403 ACCOUNT_REQUIRED` (show Create account / Log in); Periodic and Special Arena,
+  the Collection, `PUT /me/unit` and the account screens need an account. Each guest answer has the header
+  `X-Guest-Remaining-Seconds`; CORS exposes it to the web app (`Access-Control-Expose-Headers`).
 - **The 3 minutes** run on the server clock (refresh, other tabs and the device clock never change them). They start with
   `timer/start`, or with the first learning action if that call never came. Afterwards: reads and `pause` still work, everything
   else answers `403 GUEST_WINDOW_ENDED` (an answer already on its way gets 5 seconds; a start never does). Activity time is the
