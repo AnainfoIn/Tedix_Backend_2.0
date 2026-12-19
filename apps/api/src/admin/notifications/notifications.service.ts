@@ -435,11 +435,12 @@ export class NotificationsService {
       account_ids: accountIds,
       status,
       schedule_type: scheduleType,
-      schedule_time: scheduleTime,
+      // UTC wall clock as text (as Rails): a Date parameter would be shifted by the database session's time zone.
+      schedule_time: scheduleTime ? (scheduleTime as Date).toISOString() : null,
       recurrence_interval: recurrenceInterval,
       recurrence_weekday: JSON.stringify(weekdays),
       recurrence_day_of_month: recurrenceDay,
-      end_time: endTime,
+      end_time: endTime ? (endTime as Date).toISOString() : null,
     };
     const casts: Row = { targeting_settings: 'jsonb', account_ids: 'int4[]', recurrence_weekday: 'jsonb', schedule_time: 'timestamp', end_time: 'timestamp', recurrence_interval: 'int4', recurrence_day_of_month: 'int4' };
     const keys = Object.keys(columns);
