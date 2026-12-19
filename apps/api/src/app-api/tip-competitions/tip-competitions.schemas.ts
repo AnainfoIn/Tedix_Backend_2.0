@@ -6,8 +6,10 @@ const id = (name: string) => z.coerce.number({ error: `${name} must be a number`
 export const competitionParam = z.object({ competitionId: id('competitionId') });
 
 export const listQuery = z.object({
-  filter: z.enum(['all', 'live', 'past', 'mine'], { error: 'filter must be all, live, past or mine' }).default('all').meta({
-    description: '`all` (default): live ones first (ending soonest), then past ones (latest first). `live`: open for submissions. `past`: submissions over (in review or results). `mine`: the ones the user submitted to',
+  filter: z.enum(['all', 'live', 'voting', 'past', 'mine'], { error: 'filter must be all, live, voting, past or mine' }).default('all').meta({
+    description:
+      '`all` (default): live ones first (ending soonest), then those open for voting, then past ones (latest first). `live`: open for submissions. ' +
+      '`voting`: open for voting now. `past`: submissions over (waiting, voting, counting, in review or results). `mine`: the ones the user submitted to',
   }),
   page: z.coerce.number().int().min(1, 'page starts at 1').default(1),
   perPage: z.coerce.number().int().min(1).max(50, 'perPage is at most 50').default(10),
@@ -26,6 +28,26 @@ export const submitSchema = z.object({
     .min(1, 'Describe your entry')
     .max(DESCRIPTION_MAX, `The description must be at most ${DESCRIPTION_MAX} characters`)
     .meta({ description: `What the entry shows (1–${DESCRIPTION_MAX} characters)`, example: 'My trick for remembering the multiplication table of 9.' }),
+});
+
+/** Replacing the entry (voting competitions): a new `file`; the description only when it changes. */
+export const replaceSchema = z.object({
+  description: z
+    .string()
+    .trim()
+    .min(1, 'Describe your entry')
+    .max(DESCRIPTION_MAX, `The description must be at most ${DESCRIPTION_MAX} characters`)
+    .optional()
+    .meta({ description: 'Leave out to keep the current description' }),
+});
+
+export const votesSchema = z.object({
+  submissionIds: z
+    .array(z.number({ error: 'submissionIds must be entry ids' }).int('submissionIds must be entry ids').positive('submissionIds must be entry ids'), {
+      error: 'submissionIds must be a list of entry ids',
+    })
+    .max(10, 'Pick exactly 3 entries')
+    .meta({ description: 'Exactly 3 other entries of this competition (every other entry when there are fewer than 3). Replaces the user\'s earlier votes', example: [41, 57, 63] }),
 });
 
 const required = (label: string, max = 100) => z.string({ error: `Enter the ${label}` }).trim().min(1, `Enter the ${label}`).max(max, `The ${label} must be at most ${max} characters`);
@@ -57,8 +79,22 @@ export const mySubmissionSchema = z.object({
   id: z.number().int(),
   description: z.string(),
   media: media.nullable(),
-  submittedAt: z.string().meta({ format: 'date-time' }),
+  submittedAt: z.string().meta({ format: 'date-time', description: 'The first upload (the tie-break of a voting ranking)' }),
+  uploads: z.number().int().meta({ description: 'Uploads used (voting competitions: 1 to 3; old ones: 1)', example: 1 }),
+  uploadsLeft: z.number().int().meta({ description: 'Replacements still possible (3 uploads in all; 0 for old competitions)', example: 2 }),
+  canReplace: z.boolean().meta({ description: 'PUT .../submission is possible now' }),
+  replaceBlockedReason: z.enum(['old_competition', 'not_open', 'no_uploads_left', 'has_votes']).nullable(),
 });
+
+export const myVotesSchema = z
+  .object({
+    submissionIds: z.array(z.number().int()).meta({ description: 'The entries the user voted for (empty: not voted yet)', example: [41, 57, 63] }),
+    required: z.number().int().meta({ description: 'How many entries a vote has: 3, or every other entry when there are fewer', example: 3 }),
+    canVote: z.boolean().meta({ description: 'Voting is open now (PUT .../votes)' }),
+    votingStartsAt: z.string().nullable().meta({ format: 'date-time' }),
+    votingEndsAt: z.string().nullable().meta({ format: 'date-time' }),
+  })
+  .meta({ description: 'Voting competitions only (null for old ones)' });
 
 const prize = z.object({
   type: z.enum(['gift', 'xp']),
@@ -77,6 +113,12 @@ export const myResultSchema = z
     }),
     canClaim: z.boolean().meta({ description: 'A gift waiting for the address: POST .../reward/claim' }),
     trackingNumber: z.string().nullable(),
+    place: z.number().int().nullable().meta({ description: 'Voting competitions: the entry\'s place by votes (1 = most votes; equal votes: the earlier entry)', example: 2 }),
+    votes: z.number().int().nullable().meta({ description: 'Voting competitions: the votes the entry got', example: 27 }),
+    opened: z.boolean().meta({ description: 'The user opened the prize in the app (POST .../reward/open)' }),
+    parentConsent: z.enum(['not_requested', 'pending', 'accepted', 'declined']).nullable().meta({
+      description: 'A gift: whether a parent agreed (it is shipped only after `accepted`; ask with PUT /me/parent-consent). null for XP',
+    }),
   })
   .meta({ description: 'Only once the results are final (state results) and the user submitted; otherwise null' });
 
@@ -86,12 +128,25 @@ const competitionFields = {
   description: z.string().nullable().meta({ description: 'What the students are asked to do' }),
   contentType: z.enum(['text', 'video', 'image']),
   state,
+  mode: z.enum(['review', 'voting']).meta({ description: '`voting`: students vote after submissions (every new competition); `review`: an old competition, the admin chose the winners' }),
+  phase: z.enum(['submission', 'waiting', 'voting', 'counting', 'review', 'results']).meta({
+    description:
+      'Voting competitions: `submission` → `waiting` (until voting opens) → `voting` → `counting` (the admin gives the prizes) → `results`. ' +
+      'Old ones: `submission` → `review` → `results`. `state` keeps the old values (live, in_review, results) for both',
+    example: 'submission',
+  }),
   startsAt: z.string().meta({ format: 'date-time' }),
   endsAt: z.string().meta({ format: 'date-time', description: 'When submissions end; for one an admin ended early, the moment it was ended' }),
+  votingStartsAt: z.string().nullable().meta({ format: 'date-time', description: 'Voting competitions: when voting opens' }),
+  votingEndsAt: z.string().nullable().meta({ format: 'date-time', description: 'Voting competitions: when voting ends' }),
   remainingSeconds: z.number().int().meta({ description: 'Seconds left to submit (0 once not live), by the server clock', example: 86000 }),
+  phaseEndsAt: z.string().nullable().meta({ format: 'date-time', description: 'When the current phase ends (submission, waiting, voting); null otherwise' }),
+  phaseRemainingSeconds: z.number().int().meta({ description: 'Seconds until phaseEndsAt (0 when nothing is timed)', example: 186300 }),
   participants: z.number().int().meta({ description: 'Entries sent so far' }),
   submitted: z.boolean().meta({ description: 'The user sent an entry' }),
   canSubmit: z.boolean().meta({ description: 'Live and not submitted yet' }),
+  canVote: z.boolean().meta({ description: 'Voting is open now' }),
+  myVotesCount: z.number().int().meta({ description: 'Entries the user voted for (0 to 3)' }),
 };
 
 export const listSchema = z.object({
@@ -108,14 +163,22 @@ export const detailSchema = z.object({
     file: media.nullable().meta({ description: 'For contentType image or video' }),
   }),
   mySubmission: mySubmissionSchema.nullable(),
+  myVotes: myVotesSchema.nullable(),
   myResult: myResultSchema.nullable(),
   othersVisible: z.boolean().meta({ description: 'Other students\' entries can be listed (after submitting, or once submissions are over)' }),
 });
 
 export const submissionsSchema = z.object({
   submissions: z.array(
-    z.object({ id: z.number().int(), ...author, description: z.string(), media: media.nullable(), submittedAt: z.string().meta({ format: 'date-time' }) }),
-  ),
+    z.object({
+      id: z.number().int(),
+      ...author,
+      description: z.string(),
+      media: media.nullable(),
+      submittedAt: z.string().meta({ format: 'date-time' }),
+      votedByMe: z.boolean().meta({ description: 'Voting competitions: one of the user\'s votes' }),
+    }),
+  ).meta({ description: 'The author (userName, favoriteColor) is sent for the app to use if needed; the voting screen does not show it' }),
   page: z.number().int(),
   perPage: z.number().int(),
   total: z.number().int(),
@@ -124,10 +187,34 @@ export const submissionsSchema = z.object({
 export const resultsSchema = z.object({
   competitionId: z.number().int(),
   state,
+  mode: z.enum(['review', 'voting']),
+  phase: z.enum(['submission', 'waiting', 'voting', 'counting', 'review', 'results']),
   final: z.boolean().meta({ description: 'false until an admin finalizes: no ranking is shown before (it may still change)' }),
   participants: z.number().int(),
   winners: z
-    .array(z.object({ rank: z.number().int(), ...author, isMe: z.boolean(), prize, submission: z.object({ description: z.string(), media: media.nullable() }) }))
-    .meta({ description: 'The rewarded entries by rank (empty until final)' }),
+    .array(
+      z.object({
+        rank: z.number().int(),
+        ...author,
+        isMe: z.boolean(),
+        prize,
+        votes: z.number().int().nullable().meta({ description: 'Voting competitions: its votes' }),
+        place: z.number().int().nullable().meta({ description: 'Voting competitions: its place by votes' }),
+        submission: z.object({ description: z.string(), media: media.nullable() }),
+      }),
+    )
+    .meta({ description: 'The rewarded entries by the admin\'s rank (empty until final)' }),
+  ranking: z
+    .array(
+      z.object({
+        place: z.number().int(),
+        votes: z.number().int(),
+        ...author,
+        isMe: z.boolean(),
+        prize: prize.nullable(),
+        submission: z.object({ description: z.string(), media: media.nullable() }),
+      }),
+    )
+    .meta({ description: 'Voting competitions, once final: the entries by votes (equal votes: the earlier entry first), top 50; empty for old ones' }),
   me: myResultSchema.nullable(),
 });

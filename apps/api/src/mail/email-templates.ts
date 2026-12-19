@@ -46,6 +46,12 @@ export const EMAILS = {
     preheader: 'One tap to make this your Tedix sign-in email.',
     buttonLabel: 'Confirm email',
   },
+  'parent-consent': {
+    kind: 'link',
+    subject: 'Please confirm your child\'s Tedix prize',
+    preheader: 'Your child won a prize on Tedix: confirm so we can send it to you.',
+    buttonLabel: 'Review and confirm',
+  },
   'email-changed': {
     kind: 'notice',
     subject: 'Your Tedix sign-in email was changed',

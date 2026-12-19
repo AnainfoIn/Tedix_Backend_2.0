@@ -6,6 +6,8 @@ import { LoginEffectsService } from './accounts/login-effects.service';
 import { SessionService } from './accounts/session.service';
 import { AuthController } from './auth/auth.controller';
 import { AuthService } from './auth/auth.service';
+import { ParentConsentController } from './parent-consent/parent-consent.controller';
+import { ParentConsentService } from './parent-consent/parent-consent.service';
 import { TipCompetitionsController } from './tip-competitions/tip-competitions.controller';
 import { TipCompetitionsService } from './tip-competitions/tip-competitions.service';
 import { GoogleAuthService } from './auth/google-auth.service';
@@ -68,7 +70,7 @@ import { GuestService } from './guest/guest.service';
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, SharingController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, SharingController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -76,6 +78,7 @@ import { GuestService } from './guest/guest.service';
     SessionService,
     AuthService,
     TipCompetitionsService,
+    ParentConsentService,
     GoogleAuthService,
     GoogleIdTokenService,
     GoogleKeysService,

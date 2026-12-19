@@ -28,6 +28,7 @@ export const APP_TAGS = {
   sponsors: 'App - Sponsors',
   info: 'App - Info',
   guest: 'App - Guest',
+  parentConsent: 'App - Parent Consent',
 } as const;
 
 /** An app API controller: /api/v1/<path>, its Swagger group and the app error format. */

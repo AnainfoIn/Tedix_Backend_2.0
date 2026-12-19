@@ -43,6 +43,9 @@ const CHECKS: Record<string, string> = {
   guestFlow: `SELECT to_regclass('app_guest_accounts') IS NOT NULL AS ok`,
   arenaAttempts: `SELECT (SELECT COUNT(*) = 3 FROM information_schema.columns WHERE table_schema = current_schema()
     AND (table_name, column_name) IN (('arena_sessions', 'attempt_number'), ('campaign_leaderboards', 'league'), ('campaigns', 'results_version'))) AS ok`,
+  // 022: tip_votes (+ tip_competitions.voting_*, tip_submissions.upload_count, reward allocations opened_at) and parent_consents:
+  // TIP voting and the parent's consent for physical prizes
+  tipVoting: `SELECT to_regclass('tip_votes') IS NOT NULL AND to_regclass('parent_consents') IS NOT NULL AS ok`,
 };
 
 export type DbChange = keyof typeof CHECKS;

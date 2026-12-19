@@ -1,11 +1,14 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { hasDbChange } from '../../common/db-changes';
 import { baseError, throwIfErrors } from '../../common/validation-error';
+import { ConsentStatus, consentStatusOf, shipBlockedByConsent } from '../../app-api/parent-consent/parent-consent.rules';
+import { rankByVotes } from '../../app-api/tip-competitions/tip-competitions.rules';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
 import {
-  COMPETITION, CompetitionState, PRIZE, REWARD, claimStepBlockedReason, closeBlockedReason, editBlockedReason, finalizeBlockedReason, parsePrize, reorder,
-  rewardLockedReason, stageOf,
+  COMPETITION, CompetitionState, PRIZE, REWARD, claimStepBlockedReason, closeBlockedReason, editBlockedReason, finalizeBlockedReason, isVotingCompetition, parsePrize,
+  reorder, rewardLockedReason, stageOf,
 } from './tip-rewards.rules';
 
 const SUBMISSION_CLASS = 'BxBlockEducationalGamification::TipSubmission';
@@ -52,6 +55,8 @@ const REWARD_COLUMNS = `id, tip_submission_id AS "tipSubmissionId", account_id A
  * The TIP competition reward flow in one place: review submissions, assign / change / remove / reorder
  * rewards, finalize (credits XP), then ship and deliver claimed gifts. Each write locks the competition
  * row first, so double clicks and two admins at once cannot assign twice, finalize twice or break ranks.
+ * Voting competitions (db change 022): the same flow once voting ends, the entries ranked by votes (equal votes: the
+ * earlier entry first; the suggested order of the prizes); a gift is shipped only after a parent's consent.
  */
 @Injectable()
 export class TipRewardsService {
@@ -66,10 +71,13 @@ export class TipRewardsService {
     // One past its end is closed now (Rails' auto-close job does it every few minutes): rewards can be assigned at once.
     if (stageOf(await this.competition(this.prisma, competitionId)) === 'ended') await this.prisma.$transaction((tx) => this.lockCompetition(tx, competitionId));
     const competition = await this.competition(this.prisma, competitionId);
+    const v = await hasDbChange(this.prisma, 'tipVoting');
     const submissions = await this.prisma.$queryRawUnsafe<
-      Array<{ id: bigint; accountId: bigint; email: string | null; userName: string | null; description: string | null; submittedAt: Date | null }>
+      Array<{ id: bigint; accountId: bigint; email: string | null; userName: string | null; description: string | null; submittedAt: Date | null; createdAt: Date; uploads: number; votes: number }>
     >(
-      `SELECT s.id, s.account_id AS "accountId", a.email, p.user_name AS "userName", s.description, s.submitted_at AS "submittedAt"
+      `SELECT s.id, s.account_id AS "accountId", a.email, p.user_name AS "userName", s.description, s.submitted_at AS "submittedAt", s.created_at AS "createdAt",
+              ${v ? 's.upload_count' : '1'}::int AS uploads,
+              ${v ? '(SELECT COUNT(*)::int FROM tip_votes tv WHERE tv.tip_submission_id = s.id)' : '0'} AS votes
          FROM tip_submissions s
          LEFT JOIN accounts a ON a.id = s.account_id
          LEFT JOIN bx_block_profile_profiles p ON p.account_id = s.account_id
@@ -87,6 +95,13 @@ export class TipRewardsService {
     const rewardBySubmission = new Map(rewards.map((r) => [r.tipSubmissionId.toString(), r]));
     const stage = stageOf(competition);
     const editReason = editBlockedReason(competition);
+    const voting = isVotingCompetition(competition);
+    // The ranking by votes: the order the entries are shown in (and prizes suggested) once submissions are over. Votes
+    // are shown to the admin from voting on (students see them only in the results).
+    const places = new Map(
+      rankByVotes(submissions.map((s) => ({ id: s.id, votes: s.votes, submittedAt: s.submittedAt ?? s.createdAt }))).map((r) => [r.id.toString(), r.place]),
+    );
+    const consents = await this.consents(rewards.filter((r) => r.prizeType === PRIZE.gift).map((r) => r.accountId));
 
     const rewardOut = (r: RewardRow) => ({
       id: Number(r.id),
@@ -104,13 +119,17 @@ export class TipRewardsService {
           fullName: r.fullName, email: r.email, phone: r.phone, addressLine1: r.addressLine1, addressLine2: r.addressLine2,
           city: r.city, country: r.country, postalCode: r.postalCode, trackingNumber: r.trackingNumber,
           claimedAt: r.claimedAt, shippedAt: r.shippedAt, deliveredAt: r.deliveredAt,
-          shipBlockedReason: claimStepBlockedReason('ship', r, stage === 'finalized'),
+          parentConsent: voting ? consents.get(r.accountId.toString()) ?? 'not_requested' : null,
+          shipBlockedReason: claimStepBlockedReason('ship', r, stage === 'finalized') ?? (voting ? shipBlockedByConsent(consents.get(r.accountId.toString()) ?? 'not_requested') : null),
           deliverBlockedReason: claimStepBlockedReason('deliver', r, stage === 'finalized'),
         }
         : null,
     });
 
-    const subOut = submissions.map((s) => {
+    const ordered = voting && !['scheduled_or_open', 'draft'].includes(stage)
+      ? [...submissions].sort((a, b) => places.get(a.id.toString())! - places.get(b.id.toString())!)
+      : submissions;
+    const subOut = ordered.map((s) => {
       const files = media.get(s.id.toString()) ?? {};
       const reward = rewardBySubmission.get(s.id.toString());
       return {
@@ -123,8 +142,14 @@ export class TipRewardsService {
         image: files.image ?? null,
         video: files.video ?? null,
         rewardId: reward ? Number(reward.id) : null,
+        uploads: s.uploads,
+        votes: voting ? s.votes : null,
+        place: voting ? places.get(s.id.toString()) ?? null : null,
       };
     });
+    const voters = voting && v
+      ? Number((await this.prisma.$queryRawUnsafe<Array<{ n: number }>>('SELECT COUNT(DISTINCT account_id)::int AS n FROM tip_votes WHERE tip_competition_id = $1', competitionId))[0]?.n ?? 0)
+      : 0;
     const xpTotal = rewards.filter((r) => r.prizeType === PRIZE.xp && r.status === REWARD.pending).reduce((sum, r) => sum + (r.xpAmount ?? 0), 0);
     return {
       data: {
@@ -135,6 +160,10 @@ export class TipRewardsService {
           startDate: competition.startDate,
           endDate: competition.endDate,
           rewardsFinalized: !!competition.rewardsFinalized,
+          mode: voting ? 'voting' : 'review',
+          votingStartDate: competition.votingStartDate ?? null,
+          votingEndDate: competition.votingEndDate ?? null,
+          votingAvailable: v,
           stage,
           editBlockedReason: editReason,
           finalizeBlockedReason: finalizeBlockedReason(competition),
@@ -149,6 +178,9 @@ export class TipRewardsService {
           gifts: rewards.filter((r) => r.prizeType === PRIZE.gift).length,
           xpRewards: rewards.filter((r) => r.prizeType === PRIZE.xp).length,
           xpToCredit: xpTotal,
+          votes: submissions.reduce((sum, s) => sum + s.votes, 0),
+          voters,
+          giftsWaitingForParent: voting ? rewards.filter((r) => r.prizeType === PRIZE.gift && consents.get(r.accountId.toString()) !== 'accepted').length : 0,
         },
       },
     };
@@ -282,6 +314,16 @@ export class TipRewardsService {
       const competition = await this.competition(tx, competitionId, true);
       const reason = closeBlockedReason(competition);
       if (reason) baseError(reason);
+      const stage = stageOf(competition);
+      if (stage === 'waiting' || stage === 'voting') {
+        // Voting competitions after their submissions: End now ends the voting (not started yet: there is none).
+        await tx.$executeRawUnsafe(
+          `UPDATE tip_competitions SET status = ${COMPETITION.closed}, voting_start_date = LEAST(voting_start_date, (now() AT TIME ZONE 'UTC')),
+             voting_end_date = LEAST(voting_end_date, (now() AT TIME ZONE 'UTC')), updated_at = now() WHERE id = $1`,
+          competitionId,
+        );
+        return;
+      }
       await tx.$executeRawUnsafe(
         `UPDATE tip_competitions SET status = ${COMPETITION.closed}, end_date = LEAST(end_date, (now() AT TIME ZONE 'UTC')), updated_at = now() WHERE id = $1`,
         competitionId,
@@ -300,6 +342,11 @@ export class TipRewardsService {
       if (!reward) throw new NotFoundException('Reward not found in this competition');
       const reason = claimStepBlockedReason(step, reward, !!competition.rewardsFinalized && Number(competition.status) === 2);
       if (reason) baseError(reason);
+      // A physical prize of a voting competition is sent only after a parent agreed (old competitions: as before).
+      if (step === 'ship' && isVotingCompetition(competition)) {
+        const consent = shipBlockedByConsent((await this.consents([reward.accountId], tx)).get(reward.accountId.toString()) ?? 'not_requested');
+        if (consent) baseError(consent);
+      }
       if (step === 'ship') {
         await tx.$executeRawUnsafe(
           `UPDATE tip_competition_reward_allocations SET status = ${REWARD.shipped}, tracking_number = $1, shipped_at = now(), updated_at = now() WHERE id = $2`,
@@ -315,9 +362,23 @@ export class TipRewardsService {
 
   // ------------------------------------------------------------------ helpers
 
+  /** The parent consent of each student (not_requested before db change 022). */
+  private async consents(accountIds: bigint[], db: Tx | PrismaService = this.prisma): Promise<Map<string, ConsentStatus>> {
+    const out = new Map<string, ConsentStatus>();
+    if (!accountIds.length || !(await hasDbChange(this.prisma, 'tipVoting'))) return out;
+    const rows = await db.$queryRawUnsafe<Array<{ accountId: bigint; status: string; tokenExpiresAt: Date | null }>>(
+      'SELECT account_id AS "accountId", status, token_expires_at AS "tokenExpiresAt" FROM parent_consents WHERE account_id = ANY($1::bigint[])',
+      [...new Set(accountIds.map(String))],
+    );
+    for (const r of rows) out.set(r.accountId.toString(), consentStatusOf(r));
+    return out;
+  }
+
   private async competition(db: Tx | PrismaService, id: bigint, lock = false): Promise<CompetitionRow> {
+    const v = await hasDbChange(this.prisma, 'tipVoting');
     const [row] = await db.$queryRawUnsafe<CompetitionRow[]>(
-      `SELECT id, title, status, start_date AS "startDate", end_date AS "endDate", rewards_finalized AS "rewardsFinalized"
+      `SELECT id, title, status, start_date AS "startDate", end_date AS "endDate", rewards_finalized AS "rewardsFinalized",
+              ${v ? 'voting_start_date AS "votingStartDate", voting_end_date AS "votingEndDate"' : 'NULL::timestamp AS "votingStartDate", NULL::timestamp AS "votingEndDate"'}
          FROM tip_competitions WHERE id = $1 ${lock ? 'FOR UPDATE' : ''}`,
       id,
     );

@@ -61,6 +61,7 @@ templates and images into `dist` (`nest-cli.json` assets).
 | --- | --- | --- | --- |
 | Verify your email address | `verify-email` | waving bear | 24 hours |
 | Reset your Tedix password | `reset-password` | bear with notepad | 30 minutes |
+| Please confirm your child's Tedix prize (to the parent) | `parent-consent` | bear with notepad | 14 days |
 
 ### Test emails (local only)
 
@@ -818,7 +819,8 @@ Only hashes of refresh, verification and reset tokens are stored.
 Creative competitions an admin runs (Admin > TIP Competitions): students read the brief (text, an image or a video)
 and send **one entry** (an image or a video, with a description) **while the competition is live**. After it ends the
 admin rewards and ranks the entries, then finalizes; only then do students see the results and claim gifts. No session
-and no clock: the entry is one call. No DB changes.
+and no clock: the entry is one call. Competitions with a **voting window** (DB change 022, see "TIP voting" below) add
+replacing the entry, student voting and a ranking by votes; competitions without one work exactly as described here.
 
 | Call | What it does |
 |---|---|
@@ -848,6 +850,61 @@ Rules:
   XP: `credited`).
 - **Others' entries** are hidden while live until the student sends their own (no copying); after the end everyone can
   see them. The old app showed them to everyone at any time.
+
+### TIP voting (DB change 022)
+
+A competition with a voting window (the admin sets it on new competitions: it starts at or after the end of submissions)
+runs **submissions → voting → prizes → results**, one after another. Competitions without a window ("old" ones, all those
+created before 022) keep the review flow above. Every competition answer carries:
+
+| Field | Meaning |
+|---|---|
+| `mode` | `voting` or `review` (old) |
+| `phase` | Voting: `submission`, `waiting` (submissions over, voting not started), `voting`, `counting` (voting over, prizes being given), `results`. Old: `submission`, `review`, `results` |
+| `votingStartsAt`, `votingEndsAt` | The window (`null` on old ones) |
+| `phaseEndsAt`, `phaseRemainingSeconds` | The countdown of the current phase (`null` / 0 when nothing is timed) |
+| `canVote`, `myVotesCount` | Whether the student can vote now, and how many entries they picked |
+
+The phase follows the dates, also after Rails' job closes the competition at the end of submissions.
+
+| Call | What it does |
+|---|---|
+| `GET /tip-competitions?filter=...\|voting` | `voting`: competitions in their voting phase (they come right after the live ones in `all`). Guests can list and open competitions too |
+| `POST /tip-competitions/{id}/submission` | As above; a voting competition also needs a complete profile (first and last name, city, school): `403 PROFILE_REQUIRED` with `errors.missing` |
+| `PUT /tip-competitions/{id}/submission` (multipart: `file`, `description?`) | Replaces the entry's file (and description when sent): 3 uploads in all, only during submissions and before the entry's first vote. `mySubmission.uploads`, `uploadsLeft`, `canReplace`, `replaceBlockedReason`. Refused: `409 SUBMISSION_LOCKED`, `errors.reason` `old_competition`, `not_open`, `has_votes`, `no_uploads_left` |
+| `GET /tip-competitions/{id}/submissions` | From voting on, every entry but the student's own, visible to everyone (no entry needed), in an order of its own for each student, with `votedByMe`. The author's details are in the answer; the app does not show them while voting. No vote counts until the results |
+| `PUT /tip-competitions/{id}/votes` `{ "submissionIds": [a, b, c] }` | Exactly 3 other entries (all of them when there are fewer than 3), never the student's own. Replaces the student's earlier votes: they can be changed until voting ends. Answers `myVotes` (`submissionIds`, `required`, `canVote`). Any registered student can vote. Not in voting: `409 VOTING_NOT_OPEN`; a wrong set: `422` with `errors.submissionIds` |
+| `GET /tip-competitions/{id}/results` | After finalize, also `ranking`: every entry (top 50) with `place`, `votes`, author, `isMe`, `prize` (or `null`), the entry; `winners` carry `votes` and `place` too |
+| `POST /tip-competitions/{id}/reward/open` | The student opened their prize chest (`myResult.opened`) |
+
+`myResult` adds `place`, `votes`, `opened` and, for a gift, `parentConsent`.
+
+Rules:
+
+- **Ranking**: most votes first; equal votes, the earlier entry (its first upload) first.
+- **Prizes**: after voting ends the admin gives gifts or XP on the competition page, with the entries in vote order (same
+  steps as the review flow: assign, order, finalize). There is no fixed number of winners. Results are shown only after
+  finalize.
+- **End now**: during submissions it ends them (the voting window stays as planned); during waiting or voting it ends the
+  voting at once (the votes so far count).
+- **Physical prizes need a parent**: a gift of a voting competition is shipped only after a parent accepted (see "Parent
+  consent"). The student can claim the address before; the admin's Ship waits. Old competitions ship as before.
+
+### Parent consent (physical prizes)
+
+One consent per student account (DB change 022). The student enters a parent's email and phone; the parent gets an email
+with a link valid 14 days to the app's `APP_PARENT_CONSENT_PATH` page (default `/ParentConsent?token=`), and accepts or
+declines there without signing in. Accepting sets the profile's `parent_verified` (as Rails). Email only: no SMS.
+
+| Call | What it does |
+|---|---|
+| `GET /me/parent-consent` | `status` (`not_requested`, `pending`, `accepted`, `declined`), `parentEmail`, `parentPhone`, `requestedAt`, `decidedAt` |
+| `PUT /me/parent-consent` `{ parentEmail, parentPhone }` | Sends (or sends again) the email: `status: pending`, `emailSent`, `resendAvailableInSeconds`. Not the student's own email (`422`). An accepted consent for the same email is kept. Limits: 1 a minute, 5 a day per student (`429 RATE_LIMITED`) |
+| `POST /parent-consent/view` `{ token }` | The parent's page: `childFirstName`, `status`, `expiresAt`, `canDecide`, what is kept and why. `400 TOKEN_INVALID` / `TOKEN_EXPIRED` |
+| `POST /parent-consent/decide` `{ token, decision: accept \| decline }` | Answers once: the same answer again returns the same result; the other one `409 PARENT_CONSENT_DECIDED`. Expired: `400 TOKEN_EXPIRED` (the student sends a new one) |
+
+On Dev (`APP_EXPOSE_VERIFICATION_TOKEN=true`) the `PUT` answer also has `consentToken`, so the parent page can be tested
+without the email.
 
 ## About Us, Terms & Conditions and Contact Us
 
@@ -989,7 +1046,7 @@ Rules:
 
 Sign-in: 10 per 15 minutes for an email from one IP, 50 per IP. Sign-up: 20 per hour per IP (each screen).
 Verification / reset emails: 1 per minute and 5 per hour per address (each kind), 20 per hour per IP.
-Link checks: 30 per 15 minutes per IP. Google sign-in: 30 per 15 minutes per IP. Account editing: see "Edit account". Guest start and discard: 120 per hour per IP.
+Link checks (also the parent's consent page): 30 per 15 minutes per IP. Parent consent emails: 1 a minute and 5 a day per student. Google sign-in: 30 per 15 minutes per IP. Account editing: see "Edit account". Guest start and discard: 120 per hour per IP.
 Counters are in memory (one server).
 
 ## Changes for the app (frontend)
@@ -1010,6 +1067,7 @@ Counters are in memory (one server).
 - Periodic Arena and Special Arena, 3 attempts (see "Periodic Arena and Special Arena"): the screen from `GET /{arena}/campaigns` `sections` ("Up next" = `liveNotAttempted` + `upcoming`, "My arenas" = `liveAttempted`, "My results" = `closed` and `GET /{arena}/results`); the next attempt is started with `{ "attemptNumber": attempts.next }`; the league from `league`, or `session.league` right after an attempt; `nextSeconds` to warn near the end; the gift claim. `canStart` is now true again after attempt 1. "New questions" is true for Templates only.
 - Periodic Arena and Special Arena (new, see "Periodic Arena and Special Arena"): the paywall from `/{arena}/access` (or `402 PAYMENT_REQUIRED`), the campaign list with the countdown to upcoming ones and their sponsors, start (`ALREADY_ATTEMPTED`, `CAMPAIGN_NOT_AVAILABLE`, `NO_QUESTIONS`), the 20 questions from the API (no more external `exeURL` question service, `campaign_type` MAINSTAGE / SPECIALARENA), `result: time_up` / `campaign_ended`, a countdown from `remainingSeconds` that does not stop on pause (the 300-second client timer goes), and the leaderboard. The paywall: Premium is Paid, or Learning (1000 XP); Special Arena also needs 5 Shadows (`SHADOWS_REQUIRED`); both arenas need a complete profile (`PROFILE_REQUIRED`); the leaderboard opens after the end (`LEADERBOARD_NOT_READY`). Sponsors from `GET /sponsors`. Rails `campaigns/*` arena routes are replaced.
 - TIP Competitions (new, see "TIP Competitions"): list, detail, one entry as multipart (`file`, `description`), others' entries after sending one (`TIP_ENTRIES_HIDDEN`), results only once `final`, the gift claim. Handle `TIP_COMPETITION_NOT_OPEN` (`errors.reason`) and `ALREADY_SUBMITTED`. Rails `tip_competitions`, `tip_competitions/leaderboards`, `tip_competitions/{id}/leaderboard`, `tip_submissions` and `reward_allocations/{type}/{id}/claim` (for TIP rewards) are replaced (the leaderboard is now `results`, empty until finalized).
+- TIP voting and parent consent (new, see "TIP voting" and "Parent consent"): drive the screens from `mode` and `phase` with the `phaseEndsAt` countdown; replace the entry with `PUT .../submission` while `canReplace` (show `uploadsLeft`); vote with `PUT .../votes` (exactly `myVotes.required` entries, changeable until voting ends; `votedByMe` on the entries); show `ranking` (place and votes) in the results; call `reward/open` when the prize chest is opened; for a gift, ask for a parent's email and phone (`PUT /me/parent-consent`) and show `myResult.parentConsent`; the new page `/ParentConsent?token=` calls `parent-consent/view`, then `decide`. Do not show authors' names while voting.
 - About Us, Terms & Conditions and Contact Us (new, see that section): `GET /pages/about-us` and `GET /pages/terms` with `?languageId=` (the student's language; show a note when `fallback` is true, and render `content` as rich text), `POST /contact` with `name` and `message` (the form's Email shows the account email read-only and is not sent: the answer goes there; handle `DUPLICATE_MESSAGE` and `RATE_LIMITED`). Rails `bx_block_about_us/about_uses` (all languages at once), `terms_and_conditions` and `bx_block_contact_us/contacts` are replaced.
 - Edit account (new, see "Edit account"): the form saves with `PATCH /me` (send the fields; `null` clears), the login email with `POST /me/email-change` and the new page `/ConfirmEmailChange?token=` (verify, then confirm; then sign in again), the password with `POST /me/password` (store the new tokens it returns), Delete account with `POST /me/delete` (password, or Google for Google accounts; handle `SUBSCRIPTION_ACTIVE` and `PRIZE_IN_DELIVERY`). Show `pendingEmailChange` from `GET /me` with a Cancel button. Rails `account_block/accounts` update, `change_email_address`, `change_password`, `destroy` and `bx_block_profile/profiles/update_user_profile` are replaced; the change-password screen must ask for the current password.
 - Guest Flow (new, see "Guest Flow"): Explore > the static AHA exercise (checked in the app, then `POST /guest/aha-completed`) > `POST /guest/start` with a stored `deviceId` > `POST /guest/timer/start` when the landing screen has loaded. Show the countdown from `X-Guest-Remaining-Seconds` / `GET /guest/me`; on `GUEST_WINDOW_ENDED` or `ACCOUNT_REQUIRED` show Create account / Log in. Send `guestToken` with sign-up, login and Google; handle `ACCOUNT_ALREADY_EXISTS` (then `loginExisting: true`). On logout or a failed guest refresh, forget the guest session.

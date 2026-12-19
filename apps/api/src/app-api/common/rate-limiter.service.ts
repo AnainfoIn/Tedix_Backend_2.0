@@ -30,6 +30,9 @@ export const RATE_RULES = {
   /** Email change links: one per minute and three per hour for an account. */
   emailChangeCooldown: { name: 'email-change:cooldown', limit: 1, windowSeconds: 60 },
   emailChangePerAccount: { name: 'email-change:account', limit: 3, windowSeconds: 60 * 60 },
+  /** Parent consent emails: one per minute and five per day for an account. */
+  parentConsentCooldown: { name: 'parent-consent:cooldown', limit: 1, windowSeconds: 60 },
+  parentConsentPerAccount: { name: 'parent-consent:account', limit: 5, windowSeconds: 24 * 60 * 60 },
   /** Profile saves: 30 per 15 minutes for an account. */
   profileUpdatePerAccount: { name: 'profile-update:account', limit: 30, windowSeconds: 15 * 60 },
   /** Guest starts and discards: generous, a whole class can share one school IP. */

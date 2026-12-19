@@ -1,0 +1,8 @@
+Hello!
+{{name}} won a prize on Tedix
+
+{{name}} learns maths on Tedix and won a physical prize in a competition. We can send it only after a parent agrees.
+
+See which details we keep and confirm (or decline): {{buttonUrl}}
+
+This link expires in {{validFor}}. If you are not {{name}}'s parent, ignore this email: nothing is sent.
