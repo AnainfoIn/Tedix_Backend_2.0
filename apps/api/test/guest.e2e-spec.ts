@@ -138,10 +138,11 @@ describeDb('Guest Flow (e2e)', () => {
       VALUES ('${title}', 1, 1, 1, 1, 1, 2, 1, ${now} - interval '1 minute', ${now} + interval '3 days', 1, ARRAY[${ex[1].slice(0, 3).join(', ')}]::bigint[], ${now}, ${now}) RETURNING id`);
     return Number(id);
   }
-  /** Every row a guest owns, by table (only tables with rows). */
+  /** Every row a guest owns, by table (only tables with rows; tables of db changes not applied yet are skipped). */
   async function rowsOf(id: bigint) {
     const out: Record<string, number> = {};
     for (const t of GUEST_OWNED_TABLES) {
+      if (!(await q<{ ok: boolean }>('SELECT to_regclass($1) IS NOT NULL AS ok', t.table))[0].ok) continue;
       const [{ n }] = await q<{ n: number }>(
         `SELECT COUNT(*)::int AS n FROM ${t.from} WHERE ${t.owner} = ANY($1::bigint[])${t.also ? ` OR (${t.also})` : ''}`,
         [id],
