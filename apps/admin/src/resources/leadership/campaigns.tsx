@@ -51,8 +51,6 @@ const CAMPAIGN_FIELDS = [
   'name', 'arenaType', 'fromDate', 'toDate', 'status', 'sponsorIds', 'audience', 'countryIds', 'cityIds', 'schoolIds',
   'lessonSelectionMode', 'gradeIds', 'subjectIds', 'masterIds', 'mainIds', 'unitIds', 'lessonIds', 'observationNotes',
 ];
-/** Rails LOCKED_ATTRIBUTES: fixed once the campaign is live. */
-const LOCKED = new Set(['name', 'arenaType', 'sponsorIds', 'lessonSelectionMode', 'countryIds', 'cityIds', 'schoolIds', 'gradeIds', 'subjectIds', 'masterIds', 'mainIds', 'unitIds', 'lessonIds', 'audience', 'fromDate']);
 const REWARD_FIELDS = ['rewardType', 'prizeType', 'rewardGiftId', 'xpAmount', 'winnerCount'];
 
 const typeName = (id: unknown) => REWARD_TYPES.find((t) => t.id === Number(id))?.name ?? `Type ${id}`;

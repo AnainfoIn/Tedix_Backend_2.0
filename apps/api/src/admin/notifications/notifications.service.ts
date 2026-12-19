@@ -19,7 +19,6 @@ const PUSH = 'BxBlockNotifications::AdminPushNotification';
 const EMAIL = 'BxBlockNotifications::AdminEmailNotification';
 
 export const SCHEDULE_TYPES = ['now', 'once', 'daily', 'weekly', 'monthly'];
-const SCHEDULE_LABELS: Record<string, string> = { now: 'Run Now', once: 'Schedule Once', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' };
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 /** targeting_settings keys, the panel field that edits each, and the label in summaries. */

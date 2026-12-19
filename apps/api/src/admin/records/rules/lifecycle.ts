@@ -35,7 +35,6 @@ export interface LifecycleOptions {
   ignore?: string[];
 }
 
-const DRAFT = 0;
 const PUBLISHED = 1;
 const CLOSED = 2;
 

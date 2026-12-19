@@ -14,8 +14,8 @@ import StrikethroughSIcon from '@mui/icons-material/StrikethroughS';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import {
-  AutocompleteInput, CreateButton, DeleteWithConfirmButton, ExportButton, FilterButton, SaveButton, TextInput, Toolbar, TopToolbar,
-  ValidationError, maxLength, required, useInput, useListContext, useRecordContext,
+  AutocompleteInput, CreateButton, DeleteWithConfirmButton, ExportButton, FilterButton, SaveButton, Toolbar, TopToolbar,
+  ValidationError, useInput, useListContext, useRecordContext,
 } from 'react-admin';
 import { Link } from 'react-router-dom';
 import { dataProvider } from '../../dataProvider';

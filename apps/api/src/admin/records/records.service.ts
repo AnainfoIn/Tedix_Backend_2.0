@@ -24,7 +24,6 @@ const FILE_TYPES = new Set(['image', 'file']);
 /** Join-table values that validate() hands to create/update (not columns of the table). */
 const THROUGH = Symbol('through');
 const isFile = (f: FieldDef) => FILE_TYPES.has(f.type);
-const isStored = (f: FieldDef) => !f.expr && !isFile(f) && !f.through;
 const quote = (identifier: string) => `"${identifier.replace(/"/g, '""')}"`;
 const attachmentName = (f: FieldDef) => f.attachment ?? columnOf(f);
 

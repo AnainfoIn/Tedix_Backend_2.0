@@ -48,8 +48,6 @@ export const PERIODIC_FREE_ENTRIES = 3;
 export const LEARNING_SUBSCRIPTION_XP = 1000;
 /** Special Arena: unlocked Shadows needed, with Premium. */
 export const SPECIAL_ARENA_SHADOWS = 5;
-/** @deprecated the Learning Premium no longer needs Shadows; Special Arena does: SPECIAL_ARENA_SHADOWS. */
-export const LEARNING_SUBSCRIPTION_SHADOWS = SPECIAL_ARENA_SHADOWS;
 export const CAMPAIGN_FLOW_VERSION = 2;
 
 /** campaigns.status, as the Rails enum. */

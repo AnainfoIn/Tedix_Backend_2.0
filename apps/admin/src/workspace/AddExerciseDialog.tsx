@@ -7,9 +7,6 @@ import { categoryTypeOf, DEFAULT_FLAGS, DVar, FLAG_LABELS, TYPES, withFlag } fro
 import { Shown, X } from './exerciseUi';
 import { analysePaste, createExercise, ImportItem, ImportMode, ImportPreview, ImportQuestion, PasteAnalysis, previewImport, saveImport } from './types';
 
-/** Types whose pasted plain sums ("2+3=5") are read as a Template with new numbers each time (Part A). Other types get variables in the editor. */
-const TEMPLATE_TYPES = [2, 7, 10];
-
 const PLACEHOLDER: Record<number, string> = {
   1: '1/2 = 0.5\n1/4 = 0.25',
   2: 'Cat face 7 × 8? Answer: 56\nCapitala Frantei? a) Paris b) Lyon. Answer: Paris',

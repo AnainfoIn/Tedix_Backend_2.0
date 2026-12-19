@@ -18,7 +18,7 @@ import { TextPane } from './TextPane';
 import { TranslateDialog } from './TranslateDialog';
 import { Code, MICRO_LESSON, shortCode, ToneChip } from './workspaceUi';
 import {
-  Language, loadWorkspace, prefetchWorkspace, statusOf, summarize, Tone, TONES, Workspace,
+  Language, loadWorkspace, prefetchWorkspace, statusOf, summarize, TONES, Workspace,
 } from './types';
 import { fmtDateTime } from '../resources/leadership/shared';
 
