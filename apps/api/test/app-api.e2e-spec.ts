@@ -122,6 +122,16 @@ describeDb('app API (e2e)', () => {
     await prisma.$executeRawUnsafe(`INSERT INTO bx_block_profile_lessons (name, unit_id, course_id, category_id, sub_category_id, main_id, country_id, start_date, end_date, created_at, updated_at)
       VALUES ('Linear equations', ${unit}, ${course}, ${ids.grade9}, 1, 1, ${ids.RO}, now(), now(), ${now}, ${now})`);
     ids.unit = unit;
+    // The default unit needs a playable lesson: a micro lesson with an exercise that has a question.
+    const lesson = Number((await one<{ id: bigint }>('SELECT id FROM bx_block_profile_lessons')).id);
+    await prisma.$executeRawUnsafe(`INSERT INTO bx_block_profile_micro_lessons (name, lesson_id, course_id, category_id, sub_category_id, main_id, unit_id, micro_lesson_type, country_id, created_at, updated_at)
+      VALUES ('Solving', ${lesson}, ${course}, ${ids.grade9}, 1, 1, ${unit}, 1, ${ids.RO}, ${now}, ${now})`);
+    const micro = Number((await one<{ id: bigint }>('SELECT id FROM bx_block_profile_micro_lessons')).id);
+    await prisma.$executeRawUnsafe(`INSERT INTO bx_block_assessmenttest_assessments (name, lesson_id, micro_lesson_id, category_type, category_id, sub_category_id, course_id, main_id, unit_id, country_id, created_at, updated_at)
+      VALUES ('E1', ${lesson}, ${micro}, 2, ${ids.grade9}, 1, ${course}, 1, ${unit}, ${ids.RO}, ${now}, ${now})`);
+    const exercise = Number((await one<{ id: bigint }>('SELECT id FROM bx_block_assessmenttest_assessments')).id);
+    await prisma.$executeRawUnsafe(`INSERT INTO bx_block_assessmenttest_questionbanks (assessment_id, question, solution, hint, question_type, questionbank_type, created_at, updated_at)
+      VALUES (${exercise}, 'x + 1 = 2?', 'x = 1', 'Subtract 1', 2, 'regular', ${now}, ${now})`);
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication();
@@ -497,7 +507,8 @@ describeDb('app API (e2e)', () => {
   it('documents the app API in its own groups with bodies, answers and the token lock', () => {
     const document = tidyDocument(SwaggerModule.createDocument(app, new DocumentBuilder().addBearerAuth(undefined, 'app').addBearerAuth(undefined, 'admin').build()));
     const tags = (document.tags ?? []).map((t) => t.name);
-    expect(tags.slice(0, 3)).toEqual(['App - Auth', 'App - Master Data', 'App - Signup']);
+    // tidyDocument sorts the groups by name; the app groups are all there.
+    expect(tags).toEqual(expect.arrayContaining(['App - Auth', 'App - Master Data', 'App - Signup']));
     const op = (path: string, method: 'get' | 'post') => (document.paths[path] as Record<string, { tags: string[]; security: unknown[]; requestBody?: { content: Record<string, { schema: { required?: string[] } }> }; responses: Record<string, unknown> }>)[method];
     expect(op('/api/v1/signup/start', 'post').tags).toEqual(['App - Signup']);
     expect(op('/api/v1/signup/start', 'post').requestBody!.content['application/json'].schema.required).toEqual(['email', 'password', 'passwordConfirmation']);

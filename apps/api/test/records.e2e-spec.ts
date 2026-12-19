@@ -388,7 +388,7 @@ describeDb('generic admin resources (e2e)', () => {
     const text = await api().post('/micro_lessons', { ...tree, name: 'Fractions', microLessonType: 1 });
     expect(text.body.errors).toEqual({ description: ["Content (Text) can't be blank"] });
     const video = await api().post('/micro_lessons', { ...tree, name: 'Fractions', microLessonType: 0 });
-    expect(video.body.errors).toEqual({ summaryVideo: ['Content (Video) must be attached'] });
+    expect(video.body.errors).toEqual({ summaryVideo: ['Video must be attached'] });
     const ml = await api().post('/micro_lessons', { ...tree, name: '  <b>Fractions</b>  ', microLessonType: 1, description: '<p onclick="x()">Hi <script>alert(1)</script><a href="y">there</a></p>' });
     expect(ml.status).toBe(201);
     expect(ml.body.data).toMatchObject({ name: '<b>Fractions</b>', description: '<p>Hi there</p>', position: 1, path: 'Romania/Grade 5/Math/Algebra/Basics/Unit 1/L1' });
@@ -494,12 +494,12 @@ describeDb('generic admin resources (e2e)', () => {
     expect(await category()).toBe(1);
     const badCategory = await api().put(`/workspace/exercises/${sid}`, withCategory(3));
     expect(badCategory.status).toBe(400);
-    expect(badCategory.body.problems).toContain('Tick Exercise, Challenge or both');
+    expect(badCategory.body.problems).toContain('Invalid Exercise / Challenge value');
     expect((await api().put(`/workspace/exercises/${sid}`, withCategory(0))).status).toBe(200);
     expect(await category()).toBe(0);
-    // An AHA exercise is neither a challenge nor an exercise: saved as 0 whatever is sent.
+    // AHA is a tick of its own (is_aha): it no longer clears the Exercise / Challenge ticks.
     expect((await api().put(`/workspace/exercises/${sid}`, { ...withCategory(2), isAha: true })).status).toBe(200);
-    expect(await category()).toBe(0);
+    expect(await category()).toBe(2);
     expect((await api().put(`/workspace/exercises/${sid}`, withCategory(2))).status).toBe(200);
     expect(await category()).toBe(2);
     // "Add exercise" dialog: creates the exercise (hierarchy from the micro lesson, last in the list), no question yet.
@@ -519,7 +519,7 @@ describeDb('generic admin resources (e2e)', () => {
     expect((await prisma.$queryRawUnsafe<Record<string, any>[]>(`SELECT category_type FROM bx_block_assessmenttest_assessments WHERE id = ${challenge.body.data.id}`))[0].category_type).toBe(1);
     expect((await api().post('/workspace/exercises', { microLessonId: mlId, name: 'Bad category', categoryType: 'x' })).status).toBe(400);
     const aha = await api().post('/workspace/exercises', { microLessonId: mlId, name: 'Aha one', isAha: true, categoryType: 2 });
-    expect((await prisma.$queryRawUnsafe<Record<string, any>[]>(`SELECT category_type, is_aha FROM bx_block_assessmenttest_assessments WHERE id = ${aha.body.data.id}`))[0]).toEqual({ category_type: 0, is_aha: true });
+    expect((await prisma.$queryRawUnsafe<Record<string, any>[]>(`SELECT category_type, is_aha FROM bx_block_assessmenttest_assessments WHERE id = ${aha.body.data.id}`))[0]).toEqual({ category_type: 2, is_aha: true });
     expect((await api().del(`/workspace/exercises/${aha.body.data.id}`)).status).toBe(200);
     expect((await api().del(`/workspace/exercises/${challenge.body.data.id}`)).status).toBe(200);
     const wsAdded = (await api().get(`/workspace/micro_lessons/${mlId}`)).body.data;
