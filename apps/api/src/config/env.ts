@@ -26,6 +26,8 @@ export interface AppEnv {
     resetPasswordPath: string;
     /** The page that confirms a login email change (APP_EMAIL_CHANGE_PATH). */
     emailChangePath: string;
+    /** The page a parent opens from the consent email (APP_PARENT_CONSENT_PATH). */
+    parentConsentPath: string;
     /**
      * Google sign-in: the OAuth Web client ID (GOOGLE_CLIENT_ID), the only audience accepted in Google
      * ID tokens. Not a secret. Without it the Google endpoints answer 503.
@@ -84,6 +86,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
       verifyEmailPath: appPath(source.APP_VERIFY_EMAIL_PATH, '/EmailLogin'),
       resetPasswordPath: appPath(source.APP_RESET_PASSWORD_PATH, '/CreateNewPassword'),
       emailChangePath: appPath(source.APP_EMAIL_CHANGE_PATH, '/ConfirmEmailChange'),
+      parentConsentPath: appPath(source.APP_PARENT_CONSENT_PATH, '/ParentConsent'),
       googleClientId: googleClientId(source),
     },
     mail: {

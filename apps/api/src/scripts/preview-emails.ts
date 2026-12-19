@@ -19,6 +19,7 @@ const samples: Record<EmailName, { path: string; validFor: string }> = {
   'verify-email': { path: '/EmailLogin?token=ev_preview', validFor: '24 hours' },
   'reset-password': { path: '/CreateNewPassword?token=pr_preview', validFor: '30 minutes' },
   'confirm-email-change': { path: '/ConfirmEmailChange?token=ec_preview', validFor: '24 hours' },
+  'parent-consent': { path: '/ParentConsent?token=pc_preview', validFor: '14 days' },
   'email-changed': { path: '', validFor: '' },
   'password-changed': { path: '', validFor: '' },
   'account-deleted': { path: '', validFor: '' },

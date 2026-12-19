@@ -1,3 +1,4 @@
+import { hasDbChange } from '../../../common/db-changes';
 import { baseError } from '../../../common/validation-error';
 import { registerHooks } from '../hooks';
 import { imageSize } from './image-size';
@@ -169,6 +170,27 @@ function validateTipFrozen({ values, input, files, current, add }: { values: Rec
   return true;
 }
 
+/**
+ * The voting window of a TIP competition (db change 022): required on new competitions, it starts at or after the end of
+ * the submissions and ends after it starts. Old competitions (no window) keep the admin review; a window, once set, stays.
+ */
+export function validateVotingWindow(values: Record<string, unknown>, current: Record<string, unknown> | null, add: (f: string, m: string) => void) {
+  const at = (v: unknown) => (v == null || v === '' ? null : new Date(String(v)));
+  const pick = (k: string) => (k in values ? values[k] : current?.[k]);
+  const start = at(pick('votingStartDate'));
+  const end = at(pick('votingEndDate'));
+  const submissionsEnd = at(pick('endDate'));
+  const hadWindow = !!(current?.votingStartDate || current?.votingEndDate);
+  if (!current || hadWindow) {
+    if (!start) add('votingStartDate', current ? "Voting start can't be removed once set" : "Voting starts can't be blank");
+    if (!end) add('votingEndDate', current ? "Voting end can't be removed once set" : "Voting ends can't be blank");
+  } else if (!!start !== !!end) {
+    add(start ? 'votingEndDate' : 'votingStartDate', 'Set both the voting start and end, or neither');
+  }
+  if (start && submissionsEnd && start < submissionsEnd) add('votingStartDate', 'Voting must start at or after the end date (when submissions close)');
+  if (start && end && end <= start) add('votingEndDate', 'Voting must end after it starts');
+}
+
 registerHooks('tip_competitions', {
   async validate(ctx, args) {
     // Frozen (live or over): every change is refused above; the softer Rails rules (extend the end...) do not apply.
@@ -189,6 +211,7 @@ registerHooks('tip_competitions', {
       const start = current.startDate ? new Date(current.startDate as string) : null;
       if (Number(current.status) === 1 && start && start <= new Date()) add('contentFile', 'Content file cannot be changed once the TIP competition is visible to students');
     }
+    if (await hasDbChange(ctx.prisma, 'tipVoting')) validateVotingWindow(values, current, add);
   },
   beforeDelete: tipLifecycle.beforeDelete,
 });

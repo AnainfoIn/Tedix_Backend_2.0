@@ -184,7 +184,7 @@ export const LEADERSHIP: ResourceDef[] = [
     search: ['title'],
     representation: 'title',
     defaultSort: { field: 'id', order: 'DESC' },
-    note: 'Choosing the winners ("Finalize rewards") moves over with the TIP reward claims.',
+    note: 'Choosing the winners ("Finalize rewards") moves over with the TIP reward claims. New competitions are ranked by the students\' votes in the voting window.',
     fields: [
       { name: 'title', label: 'Name', type: 'string', required: true, min: 2, max: 100, unique: {}, filter: true },
       { name: 'contentType', type: 'enum', choices: indexEnum('text', 'video', 'image'), required: true, filter: true },
@@ -193,6 +193,9 @@ export const LEADERSHIP: ResourceDef[] = [
       { name: 'status', type: 'enum', choices: STATUS_CHOICES, required: true, defaultValue: 0, filter: true },
       { name: 'startDate', type: 'datetime', required: true, filter: true },
       { name: 'endDate', type: 'datetime', required: true, filter: true },
+      // The voting window (db change 022; skipped until then). Empty on old competitions: reviewed by the admin, no vote.
+      { name: 'votingStartDate', label: 'Voting starts', type: 'datetime', list: false, hint: 'Students vote for their 3 favourite entries. Starts at or after the end date.' },
+      { name: 'votingEndDate', label: 'Voting ends', type: 'datetime', list: false },
       { name: 'description', type: 'text', required: true, max: 1000 },
       { name: 'rewardsFinalized', type: 'boolean', form: false },
       ...timestamps(),

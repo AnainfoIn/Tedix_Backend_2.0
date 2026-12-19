@@ -68,13 +68,24 @@ describeDb('TIP competitions (e2e)', () => {
   const orphanBlobs = async () =>
     (await q<{ n: number }>('SELECT COUNT(*)::int AS n FROM active_storage_blobs b WHERE NOT EXISTS (SELECT 1 FROM active_storage_attachments a WHERE a.blob_id = b.id)'))[0].n;
 
-  /** Creates a Draft (text content) through the admin API; `publish` publishes it; `live` moves its start to the past. */
+  /**
+   * Creates a Draft (text content) through the admin API; `publish` publishes it; `live` moves its start to the past.
+   * These are old competitions (reviewed by the admin, no vote): the voting window the form requires since db change
+   * 022 is removed, as on competitions created before it (tip-voting.e2e-spec.ts covers the voting ones). The suite
+   * also passes on a database without 022.
+   */
   async function competition(title: string, opts: { publish?: boolean; live?: boolean; endMinutes?: number } = {}) {
+    const end = opts.endMinutes ?? 2 * 1440;
     const r = await admin.post('/tip_competitions', {
-      title, description: `About ${title}`, contentType: 0, contentText: '<p>Show us</p>', startDate: inMinutes(2), endDate: inMinutes(opts.endMinutes ?? 2 * 1440), status: 0,
+      title, description: `About ${title}`, contentType: 0, contentText: '<p>Show us</p>', startDate: inMinutes(2), endDate: inMinutes(end), status: 0,
+      votingStartDate: inMinutes(end), votingEndDate: inMinutes(end + 1440),
     });
     expect([r.status, r.body.errors]).toEqual([201, undefined]);
     const id = r.body.data.id as number;
+    // Before 022 the window fields are ignored (no columns): the same old competition.
+    if ((await q<{ ok: boolean }>("SELECT to_regclass('tip_votes') IS NOT NULL AS ok"))[0].ok) {
+      await x(`UPDATE tip_competitions SET voting_start_date = NULL, voting_end_date = NULL WHERE id = ${id}`);
+    }
     if (opts.publish || opts.live) expect((await admin.put(`/tip_competitions/${id}`, { status: 1 })).status).toBe(200);
     if (opts.live) await x(`UPDATE tip_competitions SET start_date = (now() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id = ${id}`);
     return id;

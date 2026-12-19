@@ -17,11 +17,28 @@ export interface CompetitionState {
   startDate?: Date | string | null;
   endDate: Date | string | null;
   rewardsFinalized: boolean | null;
+  /** The voting window (db change 022). Both empty: an old competition, reviewed without a vote. */
+  votingStartDate?: Date | string | null;
+  votingEndDate?: Date | string | null;
 }
 
-export type Stage = 'draft' | 'scheduled_or_open' | 'ended' | 'review' | 'finalized';
+/**
+ * Old competitions: draft → scheduled_or_open → ended (past its end, not closed yet) → review → finalized.
+ * Voting competitions add, after the submissions, `waiting` (until voting opens) and `voting`; review starts when voting
+ * ends (whatever the status: Rails' auto-close may close it when submissions end). Prizes are given in review.
+ */
+export type Stage = 'draft' | 'scheduled_or_open' | 'waiting' | 'voting' | 'ended' | 'review' | 'finalized';
+
+export const isVotingCompetition = (c: CompetitionState) => !!(c.votingStartDate && c.votingEndDate);
 
 export function stageOf(c: CompetitionState, now = new Date()): Stage {
+  if (isVotingCompetition(c) && Number(c.status) !== 0 && !c.rewardsFinalized) {
+    const submissionsOpen = Number(c.status) === COMPETITION.published && c.endDate && new Date(c.endDate) > now;
+    if (!submissionsOpen && c.endDate && new Date(c.endDate) <= now) {
+      if (now < new Date(c.votingStartDate!)) return 'waiting';
+      if (now < new Date(c.votingEndDate!)) return 'voting';
+    }
+  }
   if (Number(c.status) === COMPETITION.closed) return c.rewardsFinalized ? 'finalized' : 'review';
   if (Number(c.status) === COMPETITION.published) return c.endDate && new Date(c.endDate) <= now ? 'ended' : 'scheduled_or_open';
   return 'draft';
@@ -36,6 +53,9 @@ export function editBlockedReason(c: CompetitionState, now = new Date()): string
       return 'Rewards are finalized: they can no longer be assigned, changed, removed or reordered.';
     case 'ended':
       return 'The competition has ended but is not closed yet. Close it to start assigning rewards.';
+    case 'waiting':
+    case 'voting':
+      return 'Prizes can be given once voting ends.';
     default:
       return 'Rewards can be assigned once the competition is closed.';
   }
@@ -53,7 +73,7 @@ export function isLive(c: CompetitionState, now = new Date()): boolean {
  */
 export function closeBlockedReason(c: CompetitionState, now = new Date()): string | null {
   const stage = stageOf(c, now);
-  if (stage === 'ended' || isLive(c, now)) return null;
+  if (stage === 'ended' || stage === 'waiting' || stage === 'voting' || isLive(c, now)) return null;
   if (stage === 'review' || stage === 'finalized') return 'The competition is already closed.';
   if (stage === 'scheduled_or_open') return 'The competition has not started yet: edit it or set it back to Draft instead.';
   return 'Only a published competition can be ended.';
@@ -63,6 +83,7 @@ export function closeBlockedReason(c: CompetitionState, now = new Date()): strin
 export function finalizeBlockedReason(c: CompetitionState, now = new Date()): string | null {
   const stage = stageOf(c, now);
   if (stage === 'finalized') return 'Rewards are already finalized.';
+  if (stage === 'waiting' || stage === 'voting') return 'Rewards can be finalized once voting ends.';
   if (stage !== 'review') return 'Rewards can be finalized once the competition is closed.';
   return null;
 }

@@ -6,6 +6,18 @@
  * student sends ONE submission: an image or a video with a description. After the window (or when an admin
  * ends it early) the admin reviews the submissions, rewards some (a gift or XP), orders them, and finalizes:
  * only then do students see the results, XP is credited and gifts can be claimed.
+ *
+ * Competitions with a voting window (db change 022; every new one) add, between the submissions and the admin's
+ * review, a vote of all registered users:
+ * - submission: one entry per student, uploaded at most 3 times in all (the first and 2 replacements), never once it
+ *   has a vote (voting starts after submissions end, so in practice: until submissions end);
+ * - waiting: submissions are over, voting has not started;
+ * - voting: every registered user picks 3 entries (fewer when there are fewer other entries), never their own, and can
+ *   change the 3 until voting ends;
+ * - counting: voting is over; the admin assigns the prizes (the existing reward allocations), helped by the ranking;
+ * - results: finalized. The ranking is by votes; equal votes: the earlier entry (first upload) is ranked higher.
+ * Old competitions (no voting window) keep the review flow above unchanged. The phase of a voting competition comes
+ * from its dates (Rails' auto-close may set it Closed when submissions end; voting still goes on).
  */
 
 /** tip_competitions.status */
@@ -22,6 +34,9 @@ export interface CompetitionTimes {
   startDate: Date;
   endDate: Date;
   rewardsFinalized: boolean | null;
+  /** The voting window (db change 022). Both empty: an old competition, reviewed by an admin. */
+  votingStartDate?: Date | null;
+  votingEndDate?: Date | null;
 }
 
 /**
@@ -102,4 +117,84 @@ export function mediaOf(file: SubmittedFile | undefined): { kind?: 'image' | 'vi
     return { kind: 'video' };
   }
   return { error: 'Upload an image (JPEG, PNG) or a video (MP4, MOV, WebM)' };
+}
+
+// ------------------------------------------------------------------ voting (db change 022)
+
+/** Uploads of one entry in all: the first one and 2 replacements. */
+export const MAX_UPLOADS = 3;
+/** Entries each voter picks (fewer when the competition has fewer other entries). */
+export const VOTES_PER_VOTER = 3;
+
+export type TipMode = 'review' | 'voting';
+/**
+ * The phase shown to the app: voting competitions `submission`, `waiting`, `voting`, `counting`, `results`; old ones
+ * `submission`, `review`, `results` (their state live / in_review / results).
+ */
+export type TipPhase = 'submission' | 'waiting' | 'voting' | 'counting' | 'review' | 'results';
+
+export const modeOf = (c: CompetitionTimes): TipMode => (c.votingStartDate && c.votingEndDate ? 'voting' : 'review');
+
+/** The phase of a competition the student can see (call tipStateOf first: hidden ones have none). */
+export function phaseOf(c: CompetitionTimes, now = new Date()): TipPhase {
+  const state = tipStateOf(c, now);
+  if (modeOf(c) === 'review') return state === 'live' ? 'submission' : state === 'results' ? 'results' : 'review';
+  if (c.rewardsFinalized) return 'results';
+  if (state === 'live') return 'submission';
+  if (now < c.votingStartDate!) return 'waiting';
+  if (now < c.votingEndDate!) return 'voting';
+  return 'counting';
+}
+
+/** When the current phase ends (the countdown of the app); null when nothing is timed (counting, review, results). */
+export function phaseEndsAt(c: CompetitionTimes, phase: TipPhase): Date | null {
+  if (phase === 'submission') return c.endDate;
+  if (phase === 'waiting') return c.votingStartDate ?? null;
+  if (phase === 'voting') return c.votingEndDate ?? null;
+  return null;
+}
+
+/** Why an entry cannot be replaced now; null when it can. */
+export function replaceBlockedReason(
+  c: CompetitionTimes,
+  entry: { uploadCount: number; votes: number },
+  now = new Date(),
+): 'old_competition' | 'not_open' | 'no_uploads_left' | 'has_votes' | null {
+  if (modeOf(c) !== 'voting') return 'old_competition';
+  if (submitBlockedReason(c, now)) return 'not_open';
+  if (entry.votes > 0) return 'has_votes';
+  if (entry.uploadCount >= MAX_UPLOADS) return 'no_uploads_left';
+  return null;
+}
+
+/** How many entries a voter picks: 3, or every other entry when there are fewer. */
+export const votesRequired = (otherEntries: number) => Math.min(VOTES_PER_VOTER, Math.max(0, otherEntries));
+
+/**
+ * The checked vote set, or why it is refused. `ids`: as sent; `eligible`: the competition's entries the voter may pick
+ * (not their own); `required`: votesRequired().
+ */
+export function checkVoteSet(ids: number[], eligible: Set<number>, required: number): { ids: number[]; error?: string } {
+  const unique = [...new Set(ids)];
+  if (unique.length !== ids.length) return { ids: unique, error: 'Pick each entry only once' };
+  if (!required) return { ids: unique, error: 'There are no other entries to vote for in this competition' };
+  if (unique.length !== required) {
+    return { ids: unique, error: required === VOTES_PER_VOTER ? 'Pick exactly 3 entries' : `Pick all ${required} other ${required === 1 ? 'entry' : 'entries'}` };
+  }
+  const bad = unique.filter((id) => !eligible.has(id));
+  if (bad.length) return { ids: unique, error: 'You can vote only for other students\' entries of this competition' };
+  return { ids: unique };
+}
+
+export interface RankEntry {
+  id: bigint;
+  votes: number;
+  submittedAt: Date;
+}
+
+/** The ranking by votes: more votes first; equal votes, the earlier entry (first upload); then the id. Places 1..n. */
+export function rankByVotes<T extends RankEntry>(entries: T[]): Array<T & { place: number }> {
+  return [...entries]
+    .sort((a, b) => b.votes - a.votes || a.submittedAt.getTime() - b.submittedAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((e, i) => ({ ...e, place: i + 1 }));
 }

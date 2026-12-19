@@ -150,13 +150,15 @@ export class AccountDeletionService {
     }
     if (tables.has('bx_block_stripe_integration_payment_cards')) await tx.$executeRaw`DELETE FROM bx_block_stripe_integration_payment_cards WHERE account_id = ${accountId}`;
     if (tables.has('social_identities')) await tx.$executeRaw`DELETE FROM social_identities WHERE account_id = ${accountId}`;
+    // The parent's email and phone of a prize consent (db change 022). TIP votes stay: they name no one.
+    if (tables.has('parent_consents')) await tx.$executeRaw`DELETE FROM parent_consents WHERE account_id = ${accountId}`;
     // Sessions and links: the hashes are of no use any more.
     await tx.$executeRaw`DELETE FROM app_auth_tokens WHERE account_id = ${accountId}`;
   }
 
   /** The optional Rails tables this touches (all exist where Rails ran its migrations; checked to be safe). */
   private async existingTables(): Promise<Set<string>> {
-    const names = [...PRIZE_TABLES, 'bx_block_stripe_integration_subscriptions', 'delivery_addresses', 'contacts', 'bx_block_stripe_integration_payment_cards', 'social_identities'];
+    const names = [...PRIZE_TABLES, 'bx_block_stripe_integration_subscriptions', 'delivery_addresses', 'contacts', 'bx_block_stripe_integration_payment_cards', 'social_identities', 'parent_consents'];
     const rows = await this.prisma.$queryRaw<{ name: string }[]>`
       SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name IN (${Prisma.join(names)})`;
     return new Set(rows.map((r) => r.name));

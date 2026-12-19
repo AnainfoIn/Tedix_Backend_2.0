@@ -81,6 +81,9 @@ export const ERROR_CODES = {
   ALREADY_SUBMITTED: 'An entry was already sent for this competition',
   TIP_ENTRIES_HIDDEN: 'The other entries are shown after sending yours, or when submissions end',
   REWARD_NOT_CLAIMABLE: 'This reward cannot be claimed (results not final, an XP reward, or already claimed)',
+  SUBMISSION_LOCKED: 'This entry can no longer be replaced (submissions ended, 3 uploads used, or it has votes)',
+  VOTING_NOT_OPEN: 'Voting is not open for this competition (not started yet, or ended)',
+  PARENT_CONSENT_DECIDED: 'The parent has already answered this request',
   INTERNAL_ERROR: 'Something went wrong on our side',
 } as const;
 

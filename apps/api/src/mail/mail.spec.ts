@@ -11,7 +11,8 @@ describe('email templates', () => {
     expect(email.subject).toBe(EMAILS[name].subject);
     expect(email.html).not.toMatch(/\{\{/);
     expect(email.text).not.toMatch(/\{\{/);
-    expect(email.html).toContain('Hello, Maria!');
+    // The parent's email greets the parent and names the child; every other email greets the student.
+    expect(email.html).toContain(name === 'parent-consent' ? 'Maria won a prize on Tedix' : 'Hello, Maria!');
     expect(email.html).toContain('Tedix, Cluj-Napoca');
     if (EMAILS[name].kind === 'link') {
       expect(email.html).toContain('href="https://app.tedix.eu/EmailLogin?token=ev_abc"');

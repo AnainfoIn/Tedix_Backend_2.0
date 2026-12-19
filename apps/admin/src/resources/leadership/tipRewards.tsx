@@ -12,21 +12,50 @@ import { Facts, Muted, Rec, Section, Thumb, fmtDateTime, useAll } from './shared
 
 // ------------------------------------------------------------------ data
 
-type Stage = 'draft' | 'scheduled_or_open' | 'ended' | 'review' | 'finalized';
-interface Submission { id: number; accountId: number; email: string | null; userName: string | null; description: string | null; submittedAt: string | null; image: FileRef | null; video: FileRef | null; rewardId: number | null }
+type Stage = 'draft' | 'scheduled_or_open' | 'waiting' | 'voting' | 'ended' | 'review' | 'finalized';
+type Consent = 'not_requested' | 'pending' | 'accepted' | 'declined';
+interface Submission {
+  id: number; accountId: number; email: string | null; userName: string | null; description: string | null; submittedAt: string | null; image: FileRef | null; video: FileRef | null; rewardId: number | null;
+  /** Uploads used (1–3; replacing the entry before it gets a vote). */
+  uploads?: number;
+  /** Voting competitions: votes received and the place they give (equal votes: the earlier entry first). */
+  votes?: number | null; place?: number | null;
+}
 interface Reward {
   id: number; submissionId: number; rank: number | null; prizeType: 'gift' | 'xp'; rewardGiftId: number | null; rewardGiftName: string | null;
-  rewardGiftImage: FileRef | null; xpAmount: number | null; status: ClaimStatus; lockedReason: string | null; claim: Claim | null;
+  rewardGiftImage: FileRef | null; xpAmount: number | null; status: ClaimStatus; lockedReason: string | null; claim: (Claim & { parentConsent?: Consent | null }) | null;
 }
 interface Overview {
-  competition: { id: number; title: string; status: number; endDate: string; rewardsFinalized: boolean; stage: Stage; editBlockedReason: string | null; finalizeBlockedReason: string | null; closeBlockedReason: string | null };
+  competition: {
+    id: number; title: string; status: number; endDate: string; rewardsFinalized: boolean; stage: Stage; editBlockedReason: string | null; finalizeBlockedReason: string | null; closeBlockedReason: string | null;
+    mode?: 'voting' | 'review'; votingStartDate?: string | null; votingEndDate?: string | null;
+  };
   submissions: Submission[];
   rewards: Reward[];
-  summary: { submissions: number; rewarded: number; unrewarded: number; gifts: number; xpRewards: number; xpToCredit: number };
+  summary: { submissions: number; rewarded: number; unrewarded: number; gifts: number; xpRewards: number; xpToCredit: number; votes?: number; voters?: number; giftsWaitingForParent?: number };
 }
 
 const fieldErrors = (e: unknown): Record<string, string[]> => ((e instanceof ApiError && (e.body as Rec)?.errors) || {}) as Record<string, string[]>;
 const studentName = (s?: Submission) => (s ? s.userName || s.email || `Student #${s.accountId}` : '—');
+const CONSENT: Record<Consent, { label: string; bg: string; fg: string; note: string }> = {
+  not_requested: { label: 'Parent: not asked yet', bg: '#F1F3F6', fg: '#5B6472', note: 'The student has not sent the request to a parent yet (they do it in the app when they see the prize).' },
+  pending: { label: 'Parent: waiting', bg: '#FFF4D6', fg: '#8A5A00', note: 'A confirmation email was sent to the parent; waiting for the answer (the link works 14 days; the student can send it again).' },
+  accepted: { label: 'Parent: confirmed', bg: '#E8F5EC', fg: '#1E6B37', note: 'A parent confirmed: the gift can be shipped.' },
+  declined: { label: 'Parent: declined', bg: '#FDECEC', fg: '#A12B2B', note: 'A parent declined: the gift is not shipped.' },
+};
+function ConsentChip({ value }: { value: Consent }) {
+  const c = CONSENT[value] ?? CONSENT.not_requested;
+  return <Box component="span" title={c.note} sx={{ display: 'inline-block', px: 1, py: 0.25, borderRadius: 10, fontSize: 12, fontWeight: 600, bgcolor: c.bg, color: c.fg, whiteSpace: 'nowrap' }}>{c.label}</Box>;
+}
+function VotesBadge({ s }: { s?: Submission }) {
+  if (s?.votes == null) return null;
+  return (
+    <Box sx={{ textAlign: 'right', minWidth: 72 }}>
+      <Typography variant="body2" sx={{ fontWeight: 700 }}>{s.votes} vote{s.votes === 1 ? '' : 's'}</Typography>
+      <Typography variant="caption" color="text.secondary">{s.place ? `Place ${s.place}` : ''}</Typography>
+    </Box>
+  );
+}
 
 // ------------------------------------------------------------------ panel
 
@@ -85,28 +114,35 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
   const byId = new Map(submissions.map((s) => [s.id, s]));
   const toReview = submissions.filter((s) => !s.rewardId);
   const gifts = rewards.filter((r) => r.prizeType === 'gift');
+  const voting = c.mode === 'voting';
+  const votingStage = c.stage === 'waiting' || c.stage === 'voting';
+  const ranked = voting && !['draft', 'scheduled_or_open'].includes(c.stage);
 
   return (
     <>
       <Section
         title="Rewards"
-        subtitle="Review the entries, give the best ones a gift or XP, put them in rank order, then finalize. Students see their rank and reward only after finalizing."
+        subtitle={voting
+          ? 'Students rank the entries by voting. When voting ends, give prizes (a gift or XP) following the vote ranking, then finalize. Students see the results only after finalizing.'
+          : 'Review the entries, give the best ones a gift or XP, put them in rank order, then finalize. Students see their rank and reward only after finalizing.'}
         action={
           c.stage === 'review' ? (
             <Action reason={c.finalizeBlockedReason}>
               <Button variant="contained" sx={{ whiteSpace: 'nowrap' }} disabled={busy || !!c.finalizeBlockedReason} onClick={() => setFinalizing(true)}>Finalize rewards</Button>
             </Action>
-          ) : (c.stage === 'ended' || c.stage === 'scheduled_or_open') && !c.closeBlockedReason ? (
-            <Button variant="contained" color="warning" sx={{ whiteSpace: 'nowrap' }} disabled={busy} onClick={() => setClosing(true)}>End now</Button>
+          ) : (c.stage === 'ended' || c.stage === 'scheduled_or_open' || votingStage) && !c.closeBlockedReason ? (
+            <Button variant="contained" color="warning" sx={{ whiteSpace: 'nowrap' }} disabled={busy} onClick={() => setClosing(true)}>{votingStage ? 'End voting now' : 'End now'}</Button>
           ) : undefined
         }
       >
         <Stack spacing={1.5}>
-          <StageBanner stage={c.stage} summary={summary} />
-          <Facts columns={4} items={[
+          {voting && <VotingTimeline c={c} />}
+          <StageBanner stage={c.stage} summary={summary} voting={voting} />
+          <Facts columns={voting ? 3 : 4} items={[
             ['Entries', String(summary.submissions)],
+            ...(voting ? [['Votes cast', `${summary.votes ?? 0} from ${summary.voters ?? 0} student${summary.voters === 1 ? '' : 's'}`] as [string, string]] : []),
             ['Rewarded', String(summary.rewarded)],
-            ['Gifts', String(summary.gifts)],
+            ['Gifts', voting && summary.giftsWaitingForParent ? `${summary.gifts} (${summary.giftsWaitingForParent} waiting for a parent)` : String(summary.gifts)],
             [finalized ? 'XP rewards' : 'XP to credit on finalize', finalized ? String(summary.xpRewards) : `${summary.xpToCredit.toLocaleString()} XP`],
           ]} />
         </Stack>
@@ -114,7 +150,7 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
 
       <Section
         title={`Ranking (${rewards.length})`}
-        subtitle={finalized ? 'Final: this is what students see.' : 'Rank 1 is the winner. Use the arrows to change the order.'}
+        subtitle={finalized ? 'Final: this is what students see.' : voting ? 'The prize order. Rank 1 is the winner; follow the vote ranking, or use the arrows to change the order.' : 'Rank 1 is the winner. Use the arrows to change the order.'}
       >
         {!rewards.length ? (
           <Muted>{c.stage === 'review' ? 'No rewards yet. Assign one from the entries below.' : 'No rewards.'}</Muted>
@@ -134,11 +170,15 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
                       {s?.description || 'No description'}
                     </Typography>
                   </Box>
+                  {voting && <VotesBadge s={s} />}
                   <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 180 }}>
                     {r.prizeType === 'gift' ? <Thumb value={r.rewardGiftImage as Rec} /> : <Box sx={{ width: 44, height: 44, borderRadius: 1, bgcolor: '#EEF4FF', display: 'grid', placeItems: 'center', fontSize: 12, fontWeight: 700, color: '#3056D3' }}>XP</Box>}
                     <Typography variant="body2">{r.prizeType === 'gift' ? r.rewardGiftName ?? 'Gift' : `${(r.xpAmount ?? 0).toLocaleString()} XP`}</Typography>
                   </Stack>
-                  <Box sx={{ minWidth: 140 }}><ClaimStatusChip item={r} awarded={finalized} /></Box>
+                  <Stack spacing={0.5} sx={{ minWidth: 140, alignItems: 'flex-start' }}>
+                    <ClaimStatusChip item={r} awarded={finalized} />
+                    {voting && r.prizeType === 'gift' && finalized && <ConsentChip value={r.claim?.parentConsent ?? 'not_requested'} />}
+                  </Stack>
                   {!finalized && (
                     <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
                       <Action reason={locked ?? (i === 0 ? 'Already first' : null)}>
@@ -168,7 +208,12 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
 
       {finalized && (
         <GiftClaimsSection
-          gifts={gifts.map((g) => ({ ...g, student: studentName(byId.get(g.submissionId)) }))}
+          gifts={gifts.map((g) => ({
+            ...g,
+            student: studentName(byId.get(g.submissionId)),
+            context: voting ? CONSENT[g.claim?.parentConsent ?? 'not_requested']?.label : undefined,
+          }))}
+          subtitle={voting ? 'A gift is shipped only after a parent confirms it (the student asks a parent from the app; the parent answers by email).' : undefined}
           busy={busy}
           empty="No gifts in this competition: every reward was XP."
           onStep={(g, step, trackingNumber) => run(`/${g.id}/${step}`, { method: 'POST', body: step === 'ship' ? JSON.stringify({ trackingNumber }) : undefined }, step === 'ship' ? 'Marked as shipped' : 'Marked as delivered')}
@@ -176,8 +221,10 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
       )}
 
       <Section
-        title={finalized ? `Entries without a reward (${toReview.length})` : `Entries to review (${toReview.length})`}
-        subtitle={finalized ? undefined : 'Open an entry to see the student’s image or video, then assign a reward.'}
+        title={finalized ? `Entries without a reward (${toReview.length})` : ranked ? `Entries by votes (${toReview.length} without a prize)` : `Entries to review (${toReview.length})`}
+        subtitle={finalized ? undefined : ranked
+          ? (votingStage ? 'Live vote count, most votes first (students do not see the counts until the results). Prizes can be given once voting ends.' : 'Ranked by votes; on a tie, the earlier entry first. Give prizes from the top.')
+          : 'Open an entry to see the student’s image or video, then assign a reward.'}
       >
         {!submissions.length ? (
           <Muted>No student submitted an entry.</Muted>
@@ -187,13 +234,17 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
           <Stack divider={<Box sx={{ borderTop: '1px solid #EEF0F3' }} />}>
             {toReview.map((s) => (
               <Stack key={s.id} direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ py: 1.25, alignItems: { sm: 'center' } }}>
+                {ranked && s.place != null && (
+                  <Box sx={{ width: 32, height: 32, borderRadius: '50%', bgcolor: s.place <= 3 ? '#FFF4D6' : '#F1F3F6', display: 'grid', placeItems: 'center', fontWeight: 700, fontSize: 13, flexShrink: 0 }}>{s.place}</Box>
+                )}
                 <MediaThumb s={s} onOpen={() => setPreview(s)} />
                 <Box sx={{ flex: 1, minWidth: 0 }}>
-                  <Typography variant="body2" sx={{ fontWeight: 600 }}>{studentName(s)}</Typography>
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>{studentName(s)}{(s.uploads ?? 1) > 1 && <Typography component="span" variant="caption" color="text.secondary"> · uploaded {s.uploads} times</Typography>}</Typography>
                   <Typography variant="caption" color="text.secondary" sx={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
                     {s.description || 'No description'}
                   </Typography>
                 </Box>
+                {voting && <VotesBadge s={s} />}
                 <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>{fmtDateTime(s.submittedAt)}</Typography>
                 <Stack direction="row" spacing={0.5}>
                   <Button size="small" onClick={() => setPreview(s)}>View</Button>
@@ -215,6 +266,7 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
         <AssignDialog
           submission={assigning.submission}
           reward={assigning.reward}
+          nextRank={rewards.length + 1}
           busy={busy}
           onClose={() => setAssigning(null)}
           onSave={async (body) => {
@@ -241,15 +293,21 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
 
       <ConfirmDialog
         open={closing}
-        title="End the competition now?"
+        title={votingStage ? 'End the voting now?' : 'End the competition now?'}
         busy={busy}
-        confirmLabel="End now"
+        confirmLabel={votingStage ? 'End voting now' : 'End now'}
         danger
         onClose={() => setClosing(false)}
         onConfirm={async () => (await run('/close', { method: 'POST' }, 'Competition ended: you can now reward the entries', { refreshRecord: true })) === true && setClosing(false)}
       >
-        Submissions stop at once and its end time becomes now. Entries already sent are kept; a student still uploading one gets
-        "this competition was ended" and nothing of theirs is kept. You can then reward the entries and finalize. This cannot be undone.
+        {votingStage ? (
+          <>Voting stops at once (if it has not started, there is none) and its end time becomes now. The votes cast so far give the ranking. You can then give the prizes and finalize. This cannot be undone.</>
+        ) : voting ? (
+          <>Submissions stop at once and its end time becomes now; the voting window stays as planned. Entries already sent are kept; a student still uploading one gets "this competition was ended". This cannot be undone.</>
+        ) : (
+          <>Submissions stop at once and its end time becomes now. Entries already sent are kept; a student still uploading one gets
+          "this competition was ended" and nothing of theirs is kept. You can then reward the entries and finalize. This cannot be undone.</>
+        )}
       </ConfirmDialog>
 
       <ConfirmDialog
@@ -268,7 +326,8 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
           <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
             <li>{summary.rewarded} reward{summary.rewarded === 1 ? '' : 's'} in rank order{summary.unrewarded ? `; ${summary.unrewarded} entr${summary.unrewarded === 1 ? 'y gets' : 'ies get'} no reward` : ''}.</li>
             {summary.xpRewards > 0 && <li><b>{summary.xpToCredit.toLocaleString()} XP</b> is added to {summary.xpRewards} student account{summary.xpRewards === 1 ? '' : 's'} right away.</li>}
-            {summary.gifts > 0 && <li>{summary.gifts === 1 ? '1 gift: the student claims it' : `${summary.gifts} gifts: the students claim them`} in the app with a delivery address, then you ship from this page.</li>}
+            {summary.gifts > 0 && <li>{summary.gifts === 1 ? '1 gift: the student claims it' : `${summary.gifts} gifts: the students claim them`} in the app with a delivery address, then you ship from this page{voting ? ' once a parent confirms' : ''}.</li>}
+            {voting && <li>Students see the results: the ranking by votes and the prizes.</li>}
           </Box>
           {!summary.rewarded && <Alert severity="warning">No reward is assigned: finalizing only locks the competition.</Alert>}
           <Alert severity="warning" variant="outlined">This cannot be undone. Ranks and rewards can no longer be changed, and students will see them.</Alert>
@@ -287,6 +346,7 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
                   ['Email', preview.email ?? '—'],
                   ['Submitted', fmtDateTime(preview.submittedAt)],
                   ['Reward', preview.rewardId ? 'Has a reward' : 'None yet'],
+                  ...(voting ? [['Votes', `${preview.votes ?? 0}${preview.place ? ` · place ${preview.place}` : ''}`], ['Uploads', `${preview.uploads ?? 1} of 3`]] as Array<[string, string]> : []),
                 ]} />
                 <Box>
                   <Typography variant="caption" color="text.secondary">Description</Typography>
@@ -309,11 +369,38 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
   );
 }
 
-function StageBanner({ stage, summary }: { stage: Stage; summary: Overview['summary'] }) {
+const TIMELINE = ['Submissions', 'Voting', 'Prizes', 'Results'];
+function VotingTimeline({ c }: { c: Overview['competition'] }) {
+  const at = ({ draft: 0, scheduled_or_open: 0, waiting: 1, voting: 1, ended: 2, review: 2, finalized: 3 } as Record<Stage, number>)[c.stage];
+  const when = [`until ${fmtDateTime(c.endDate)}`, `${fmtDateTime(c.votingStartDate)} → ${fmtDateTime(c.votingEndDate)}`, 'admin, after voting', 'after finalizing'];
+  return (
+    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 0.75 }}>
+      {TIMELINE.map((t, i) => (
+        <Box key={t} sx={{ p: 1, borderRadius: 1.5, border: '1px solid', borderColor: i === at ? '#3056D3' : '#E3E6EB', bgcolor: i === at ? '#EEF4FF' : i < at ? '#F7F8FA' : '#fff' }}>
+          <Typography variant="caption" sx={{ fontWeight: 700, color: i === at ? '#3056D3' : i < at ? 'text.secondary' : 'text.primary' }}>{i < at ? '✓ ' : ''}{t}</Typography>
+          <Typography variant="caption" color="text.secondary" component="div">{when[i]}</Typography>
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+function StageBanner({ stage, summary, voting }: { stage: Stage; summary: Overview['summary']; voting?: boolean }) {
   switch (stage) {
     case 'draft':
     case 'scheduled_or_open':
-      return <Alert severity="info">Rewards are assigned once submissions end (at the end time, or with End now). Entries are listed below as they come in.</Alert>;
+      return voting
+        ? <Alert severity="info">Students submit an entry (up to 3 uploads, until it gets its first vote). Voting follows; prizes are given once it ends.</Alert>
+        : <Alert severity="info">Rewards are assigned once submissions end (at the end time, or with End now). Entries are listed below as they come in.</Alert>;
+    case 'waiting':
+      return <Alert severity="info"><AlertTitle>Submissions closed</AlertTitle>Voting has not started yet. Students can already see the entries.</Alert>;
+    case 'voting':
+      return (
+        <Alert severity="success">
+          <AlertTitle>Voting is open</AlertTitle>
+          Every registered student votes for exactly 3 entries (not their own) and can change them until voting ends. Prizes can be given after that.
+        </Alert>
+      );
     case 'ended':
       return (
         <Alert severity="info">
@@ -324,8 +411,10 @@ function StageBanner({ stage, summary }: { stage: Stage; summary: Overview['summ
     case 'review':
       return summary.submissions ? (
         <Alert severity="info">
-          <AlertTitle>Closed: review and reward the entries</AlertTitle>
-          Assign rewards and set the ranks. Nothing is visible to students and no XP is credited until you finalize.
+          <AlertTitle>{voting ? 'Voting is over: give the prizes' : 'Closed: review and reward the entries'}</AlertTitle>
+          {voting
+            ? 'The entries are ranked by votes below. Give a gift or XP from the top and set the prize order. Nothing is visible to students and no XP is credited until you finalize.'
+            : 'Assign rewards and set the ranks. Nothing is visible to students and no XP is credited until you finalize.'}
         </Alert>
       ) : (
         <Alert severity="warning">No student submitted an entry, so there is nothing to reward. Finalizing only locks the competition.</Alert>
@@ -381,8 +470,8 @@ function Media({ s }: { s: Submission }) {
 
 // ------------------------------------------------------------------ dialogs
 
-function AssignDialog({ submission, reward, busy, onClose, onSave }: {
-  submission: Submission; reward?: Reward; busy: boolean; onClose: () => void;
+function AssignDialog({ submission, reward, nextRank, busy, onClose, onSave }: {
+  submission: Submission; reward?: Reward; nextRank?: number; busy: boolean; onClose: () => void;
   onSave: (body: Rec) => Promise<boolean | Record<string, string[]>>;
 }) {
   const gifts = useAll('reward_gifts');
@@ -407,8 +496,14 @@ function AssignDialog({ submission, reward, busy, onClose, onSave }: {
       <DialogContent dividers>
         <Stack spacing={2}>
           <Typography variant="body2">
-            For the entry from <b>{studentName(submission)}</b>{reward?.rank ? ` (rank ${reward.rank})` : ' — it is added at the bottom of the ranking'}.
+            For the entry from <b>{studentName(submission)}</b>{reward?.rank ? ` (rank ${reward.rank})` : ` — it is added as rank ${nextRank ?? 'last'}`}.
           </Typography>
+          {submission.votes != null && (
+            <Alert severity={!reward && submission.place != null && nextRank != null && submission.place !== nextRank ? 'warning' : 'info'} variant="outlined">
+              {submission.votes} vote{submission.votes === 1 ? '' : 's'}, place {submission.place ?? '—'} in the voting.
+              {!reward && submission.place != null && nextRank != null && submission.place !== nextRank ? ` It becomes prize rank ${nextRank}: you can move it afterwards.` : ''}
+            </Alert>
+          )}
           <ToggleButtonGroup exclusive size="small" value={type} onChange={(_, v) => v && (setType(v), setErrors({}))}>
             <ToggleButton value="gift">Gift</ToggleButton>
             <ToggleButton value="xp">XP points</ToggleButton>
