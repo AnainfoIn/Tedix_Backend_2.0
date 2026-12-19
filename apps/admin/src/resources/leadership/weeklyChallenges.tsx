@@ -152,12 +152,13 @@ function WeeklyForm({ record }: { record?: Rec }) {
       <Section title="Basics">
         <TextInput source="title" label="Name" validate={[required(), minLength(2, 'At least 2 characters'), maxLength(100)]} disabled={locked} helperText="2–100 characters, unique" fullWidth />
       </Section>
-      <WeekSection record={record} fixed={locked} />
       <AhaExerciseSection
         record={record}
         editable={exercisesEditable}
+        showWeek={!locked}
         lockedNote={locked ? 'Fixed once live' : 'Students already played it: the exercise and the week are fixed.'}
       />
+      <WeekSection record={record} fixed={locked} />
       <PublishSection record={record} live={live} ended={ended} />
     </FormColumn>
   );
