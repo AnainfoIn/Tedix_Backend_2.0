@@ -68,6 +68,12 @@ describe('Weekly Shadow: two consecutive challenges completed correctly', () => 
     expect(shadowRuleFrom()).toBe('2026-01-04T18:30:00.000Z');
     process.env.WEEKLY_SHADOW_RULE_FROM = 'nonsense';
     expect(shadowRuleFrom()).toBe('2026-12-20T18:30:00.000Z');
+    // Never in production: the agreed start.
+    const env = process.env.NODE_ENV;
+    process.env.WEEKLY_SHADOW_RULE_FROM = '2026-01-04T18:30:00Z';
+    process.env.NODE_ENV = 'production';
+    expect(shadowRuleFrom()).toBe('2026-12-20T18:30:00.000Z');
+    process.env.NODE_ENV = env;
     if (before === undefined) delete process.env.WEEKLY_SHADOW_RULE_FROM;
     else process.env.WEEKLY_SHADOW_RULE_FROM = before;
   });

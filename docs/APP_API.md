@@ -526,7 +526,7 @@ Rules:
   week ended, or it was closed, unplayed) or done **incorrectly** (Solution, Skip, time out, exit, window end, close)
   **resets** the progress to 0; the one live now and not done yet keeps it. After a Shadow the count starts again. The rule
   counts the challenges from the week of Monday 21 Dec 2026 (`WEEKLY_SHADOW_RULE_FROM`, India time; an optional
-  `WEEKLY_SHADOW_RULE_FROM` setting can move it, used by the tests). Challenges of earlier weeks keep the **old monthly rule**
+  `WEEKLY_SHADOW_RULE_FROM` setting can move it outside production only, used by the tests). Challenges of earlier weeks keep the **old monthly rule**
   (2 completed in a calendar month = 1 Shadow), so no Shadow earned under it is lost. Every Shadow earned and not claimed stays
   claimable; claims are serialised per student. A claim marks one completed session `shadow_unlocked` (where Rails looks), and
   a Shadow the old app already gave (a session marked `shadow_unlocked`) counts as claimed, so it is never given twice. Old

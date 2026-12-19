@@ -35,9 +35,12 @@ export const WEEKLY_CHALLENGES_PER_SHADOW = 2;
  * challenges of earlier weeks keep the old monthly rule, so no Shadow earned under it is lost.
  */
 export const WEEKLY_SHADOW_RULE_FROM = '2026-12-20T18:30:00.000Z';
-/** The start of the consecutive rule: WEEKLY_SHADOW_RULE_FROM, or the optional WEEKLY_SHADOW_RULE_FROM setting (an ISO time; tests). */
+/**
+ * The start of the consecutive rule: WEEKLY_SHADOW_RULE_FROM. Outside production (tests, local) the optional
+ * WEEKLY_SHADOW_RULE_FROM setting (an ISO time) can move it; in production the agreed start is always used.
+ */
 export const shadowRuleFrom = (): string => {
-  const v = process.env.WEEKLY_SHADOW_RULE_FROM;
+  const v = process.env.NODE_ENV === 'production' ? undefined : process.env.WEEKLY_SHADOW_RULE_FROM;
   return v && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : WEEKLY_SHADOW_RULE_FROM;
 };
 /** How many of the latest challenges the progress lists. */
