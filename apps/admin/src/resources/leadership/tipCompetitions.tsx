@@ -15,6 +15,10 @@ import { istDateTime } from '../../time';
 
 const FROM = 'startDate';
 const TO = 'endDate';
+const VOTE_FROM = 'votingStartDate';
+const VOTE_TO = 'votingEndDate';
+/** New competitions (db change 022) have a voting window: students rank the entries by voting for 3 of them. */
+const isVoting = (r?: Rec) => !!(r?.[VOTE_FROM] && r?.[VOTE_TO]);
 const CONTENT_TYPES = [
   { id: 0, name: 'Text' },
   { id: 1, name: 'Video' },
@@ -30,8 +34,13 @@ const NOTES = {
   closed: 'Closed: no more submissions.',
 };
 
-/** The competition's stage, including the reward stage after it closes. */
-function stateOf(r?: Rec): State {
+/** The competition's stage, including the voting (new competitions) and the reward stage after it closes. */
+function stateOf(r?: Rec, now = new Date()): State {
+  if (r && isVoting(r) && Number(r.status) !== 0 && !r.rewardsFinalized && r[TO] && new Date(r[TO]) <= now) {
+    if (now < new Date(r[VOTE_FROM])) return { key: 'waiting', label: 'Submissions closed · voting soon', tone: 'info', note: `Submissions are over. Voting opens ${fmtDateTime(r[VOTE_FROM])}.` };
+    if (now < new Date(r[VOTE_TO])) return { key: 'voting', label: 'Voting', tone: 'success', note: `Students are voting for their 3 favourite entries until ${fmtDateTime(r[VOTE_TO])}.` };
+    if (Number(r.status) === 1) return { key: 'rewarding', label: 'Voting over · prizes open', tone: 'info', note: 'Voting is over: the entries are ranked by votes. Give the prizes, then finalize.' };
+  }
   const base = lifecycleState(r, FROM, TO, NOTES);
   if (base.key !== 'closed') return base;
   return r?.rewardsFinalized
@@ -69,7 +78,12 @@ export function TipCompetitionList() {
           </Box>
         )} />
         <FunctionField label="State" sortBy="status" render={(r: Rec) => <StateBadge state={stateOf(r)} />} />
-        <FunctionField label="Dates" sortBy={FROM} render={(r: Rec) => <Typography variant="body2" sx={{ whiteSpace: 'nowrap' }}>{fmtDate(r[FROM])} → {fmtDate(r[TO])}</Typography>} />
+        <FunctionField label="Dates" sortBy={FROM} render={(r: Rec) => (
+          <Box>
+            <Typography variant="body2" sx={{ whiteSpace: 'nowrap' }}>{fmtDate(r[FROM])} → {fmtDate(r[TO])}</Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>{isVoting(r) ? `Voting ${fmtDate(r[VOTE_FROM])} → ${fmtDate(r[VOTE_TO])}` : 'Admin review'}</Typography>
+          </Box>
+        )} />
         <FunctionField label="Submissions" sortable={false} render={(r: Rec) => <Typography variant="body2">{submissions.ready ? submissions.map.get(String(r.id)) ?? 0 : '…'}</Typography>} />
         <FunctionField label="Updated" sortBy="updatedAt" render={(r: Rec) => <Typography variant="body2" sx={{ whiteSpace: 'nowrap' }}>{fmtDate(r.updatedAt)}</Typography>} />
         <EditButton />
@@ -159,6 +173,36 @@ function ScheduleSection({ record, live, ended }: { record?: Rec; live: boolean;
   );
 }
 
+/**
+ * The voting window: after the submissions, students (all registered users) vote for exactly 3 entries; the ranking
+ * comes from the votes, ties going to the earlier entry. Required on new competitions (checked by the server, which
+ * knows whether the voting tables exist); a competition without one keeps the admin review.
+ */
+function VotingSection({ record, live, ended }: { record?: Rec; live: boolean; ended: boolean }) {
+  const isNew = !record?.id;
+  const had = isVoting(record);
+  const startCheck = (value: unknown, all: Rec) => {
+    if (!value) return all[VOTE_TO] ? 'Set both, or neither' : undefined;
+    if (all[TO] && new Date(String(value)) < new Date(String(all[TO]))) return 'At or after the end (when submissions close)';
+    return undefined;
+  };
+  const endCheck = (value: unknown, all: Rec) => {
+    if (!value) return all[VOTE_FROM] ? 'Set both, or neither' : undefined;
+    if (all[VOTE_FROM] && new Date(String(value)) <= new Date(String(all[VOTE_FROM]))) return 'After the voting start';
+    return undefined;
+  };
+  const fixed = live || ended;
+  return (
+    <Section title="Voting" subtitle={`After submissions close, every registered student votes for exactly 3 entries (not their own) and can change the votes until voting ends. The ranking follows the votes; on a tie, the earlier entry ranks higher. Times are ${TIME_ZONE}.`}>
+      {!isNew && !had && <Alert severity="info" sx={{ mb: 2 }}>No voting window: this competition is reviewed by an admin as before. Add one to let students vote.</Alert>}
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 0, sm: 2 }}>
+        <DateTimeInput {...istDateTime} source={VOTE_FROM} label={isNew || had ? 'Voting starts *' : 'Voting starts'} validate={startCheck} disabled={fixed} helperText={fixed ? 'Fixed once open' : 'At or after the end date'} fullWidth />
+        <DateTimeInput {...istDateTime} source={VOTE_TO} label={isNew || had ? 'Voting ends *' : 'Voting ends'} validate={endCheck} disabled={fixed} helperText={fixed ? 'Fixed once open: use End now to stop the voting early' : 'Prizes are given after this'} fullWidth />
+      </Stack>
+    </Section>
+  );
+}
+
 function PublishSection({ record, live, ended }: { record?: Rec; live: boolean; ended: boolean }) {
   const isNew = !record?.id;
   const choices = isNew ? CAMPAIGN_STATUS.filter((s) => s.id !== 2) : live ? CAMPAIGN_STATUS.filter((s) => s.id !== 0) : CAMPAIGN_STATUS;
@@ -200,6 +244,7 @@ function TipForm({ record, submissions }: { record?: Rec; submissions: number })
       </Section>
       <ContentSection locked={locked} />
       <ScheduleSection record={record} live={live} ended={ended} />
+      {(!record?.id || VOTE_FROM in record) && <VotingSection record={record} live={live} ended={ended} />}
       <PublishSection record={record} live={live} ended={ended} />
     </FormColumn>
   );
@@ -208,11 +253,11 @@ function TipForm({ record, submissions }: { record?: Rec; submissions: number })
 /** Edits send only what changed (files only when replaced or removed), so locked fields never trip the checks. */
 const onlyChanged = (record?: Rec) => (data: Rec) => {
   const out: Rec = {};
-  for (const f of ['title', 'description', 'contentType', 'contentText', 'status', FROM, TO]) {
+  for (const f of ['title', 'description', 'contentType', 'contentText', 'status', FROM, TO, VOTE_FROM, VOTE_TO]) {
     if (!(f in data)) continue;
     const before = record?.[f];
-    const isDate = f === FROM || f === TO;
-    const same = isDate ? new Date(String(data[f])).getTime() === new Date(String(before)).getTime() : String(data[f] ?? '') === String(before ?? '');
+    const isDate = [FROM, TO, VOTE_FROM, VOTE_TO].includes(f);
+    const same = isDate ? (data[f] ? new Date(String(data[f])).getTime() : null) === (before ? new Date(String(before)).getTime() : null) : String(data[f] ?? '') === String(before ?? '');
     if (!record || !same) out[f] = isDate && data[f] ? new Date(String(data[f])).toISOString() : data[f];
   }
   const file = data.contentFile;
@@ -272,8 +317,13 @@ export function TipCompetitionShow() {
 }
 
 const STEPS = ['Draft', 'Published', 'Open for entries', 'Closed', 'Rewards finalized'];
+const VOTING_STEPS = ['Draft', 'Published', 'Open for entries', 'Voting', 'Prizes', 'Finalized'];
 function stepOf(r: Rec): number {
   const s = stateOf(r).key;
+  if (isVoting(r)) {
+    const order: Record<string, number> = { draft: 0, scheduled: 1, live: 2, waiting: 3, voting: 3, ended: 4, closed: 4, rewarding: 4, finalized: 6 };
+    return order[s] ?? 0;
+  }
   if (s === 'finalized') return 5;
   if (s === 'rewarding') return 4;
   if (s === 'ended') return 3;
@@ -310,7 +360,7 @@ function Details() {
         }
       >
         <Stepper activeStep={stepOf(r)} alternativeLabel sx={{ mt: 2, display: { xs: 'none', sm: 'flex' } }}>
-          {STEPS.map((s) => <Step key={s}><StepLabel>{s}</StepLabel></Step>)}
+          {(isVoting(r) ? VOTING_STEPS : STEPS).map((s) => <Step key={s}><StepLabel>{s}</StepLabel></Step>)}
         </Stepper>
       </DetailHeader>
 
@@ -335,6 +385,7 @@ function Details() {
             <Facts items={[
               ['Start', fmtDateTime(r[FROM])],
               ['End', fmtDateTime(r[TO])],
+              ['Voting', isVoting(r) ? `${fmtDateTime(r[VOTE_FROM])} → ${fmtDateTime(r[VOTE_TO])}` : 'None: admin review'],
               ['Stored status', CAMPAIGN_STATUS.find((s) => s.id === Number(r.status))?.name ?? r.status],
               ['Rewards finalized', r.rewardsFinalized ? 'Yes' : 'No'],
             ]} />
@@ -346,7 +397,7 @@ function Details() {
       </Box>
 
       <Box id="rewards" sx={{ mt: 1 }}>
-        <TipRewardsPanel key={`${r.status}-${r.rewardsFinalized}`} competitionId={r.id} />
+        <TipRewardsPanel key={`${r.status}-${r.rewardsFinalized}-${r[VOTE_TO] ?? ''}`} competitionId={r.id} />
       </Box>
     </Box>
   );
