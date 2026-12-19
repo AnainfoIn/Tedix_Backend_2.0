@@ -10,8 +10,9 @@ type Row = Record<string, any>;
 const n = (v: unknown) => (v == null ? null : Number(v));
 
 /**
- * The exercise of a weekly challenge (weekly_challenges.exercise_ids, db change 010). The admin picks Grade, then Unit,
- * then one of the unit's AHA exercises (unitAha); the challenge is saved through the records API with exerciseIds: [id]
+ * The exercise of a weekly challenge (weekly_challenges.exercise_ids, db change 010). The admin picks Grade › Subject ›
+ * Master › Main › Unit › Lesson (the curriculum lists, as in the Lessons menu), then one AHA exercise of the lesson (unitAha
+ * gives the unit's, by lesson); the challenge is saved through the records API with exerciseIds: [id]
  * (admin/weekly-challenges/weekly-challenge-exercises.rules.ts).
  */
 @Injectable()
@@ -47,7 +48,7 @@ export class WeeklyChallengeExercisesService {
     return out;
   }
 
-  /** A grade's units that have AHA exercises (the Unit choice of the weekly challenge form), in curriculum order. */
+  /** A grade's units that have AHA exercises (the AHA count of the Unit column in the weekly challenge form), in curriculum order. */
   async ahaUnits(gradeId: number) {
     const rows = await this.q(
       `SELECT u.id, u.name, mn.name AS main_name, c.course_name AS master_name, s.name AS subject_name, COUNT(x.id)::int AS aha

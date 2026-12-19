@@ -27,7 +27,8 @@ const CHAIN: Array<[string, string]> = [
 /**
  * Weekly challenge create / edit (records hook): the one AHA exercise chosen in the form (exerciseIds: [id]) is checked
  * and saved with the challenge, in the same write (weekly_challenges.exercise_ids), and the challenge's country, grade,
- * subject, master, main, unit and lesson are taken from it (the admin picks Grade, then Unit, then the exercise).
+ * subject, master, main, unit and lesson are taken from it (the admin picks Grade › Subject ›
+ * Master › Main › Unit › Lesson, then the exercise).
  *  - exactly one exercise, and it must be an AHA exercise (exercises.is_aha); the same one can be used in other weeks;
  *  - it is required on create; it can change until the challenge goes live (Draft or scheduled), never once played.
  * Challenges saved before this rule (several exercises of one lesson) stay as they are and keep working.
