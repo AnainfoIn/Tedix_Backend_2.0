@@ -13,6 +13,7 @@ import { join } from 'path';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { setupApp } from '../src/setup-app';
+import { upcomingWeek } from '../src/app-api/weekly-challenge/weekly-challenge.rules';
 
 const DB = process.env.TEST_DATABASE_URL;
 const describeDb = DB ? describe : describe.skip;
@@ -38,6 +39,9 @@ function statements(sql: string): string[] {
 }
 
 describeDb('Weekly Challenge (e2e)', () => {
+  // The old monthly Shadow rule for every challenge of these tests, except where a test sets the consecutive rule's start.
+  const RULE_FROM_FAR_FUTURE = '2999-01-04T18:30:00Z';
+  process.env.WEEKLY_SHADOW_RULE_FROM = RULE_FROM_FAR_FUTURE;
   let app: INestApplication;
   let prisma: PrismaClient;
   let adminToken = '';
@@ -56,17 +60,17 @@ describeDb('Weekly Challenge (e2e)', () => {
     put: (url: string, body: object) => http().put(`/admin/api${url}`).set('Authorization', `Bearer ${adminToken}`).send(body),
     del: (url: string) => http().delete(`/admin/api${url}`).set('Authorization', `Bearer ${adminToken}`),
   };
-  const chain = { countryId: 1, categoryId: 1, subCategoryId: 1, courseId: 1, mainId: 1, unitId: 1, lessonId: 1 };
   const inMinutes = (m: number) => new Date(Date.now() + m * 60_000).toISOString();
 
-  /** Creates a Draft with the admin API, publishes it, then moves its start to the past (the API only accepts a future start). */
+  /**
+   * A live challenge (published, started a minute ago), written straight to the table: the admin API makes one-AHA-exercise
+   * challenges for the upcoming week only (tested in "admin"), and the app plays challenges of any number of exercises.
+   */
   async function liveChallenge(title: string, exerciseIds: number[], days = 6) {
-    const r = await admin.post('/weekly_challenges', { title, weekStartDate: inMinutes(1), weekEndDate: inMinutes(days * 1440), ...chain, status: 0, exerciseIds });
-    expect([r.status, r.body.errors]).toEqual([201, undefined]);
-    const id = r.body.data.id as number;
-    expect((await admin.put(`/weekly_challenges/${id}`, { status: 1 })).status).toBe(200);
-    await x(`UPDATE weekly_challenges SET week_start_date = (now() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id = ${id}`);
-    return id;
+    const now = "(now() AT TIME ZONE 'UTC')";
+    const [{ id }] = await q<{ id: bigint }>(`INSERT INTO weekly_challenges (title, country_id, category_id, sub_category_id, course_id, main_id, unit_id, lesson_id, week_start_date, week_end_date, status, exercise_ids, created_at, updated_at)
+      VALUES ('${title}', 1, 1, 1, 1, 1, 1, 1, ${now} - interval '1 minute', ${now} + interval '${days} days', 1, ARRAY[${exerciseIds.join(', ')}]::bigint[], ${now}, ${now}) RETURNING id`);
+    return Number(id);
   }
   /** The keys of the right answer of a session's exercise (true/false exercises: "Yes" is right). */
   async function answerOf(who: string, sessionId: number, exerciseId: number, right = true) {
@@ -103,7 +107,7 @@ describeDb('Weekly Challenge (e2e)', () => {
     const now = "(now() AT TIME ZONE 'UTC')";
     await x(`INSERT INTO account_block_countries (id, name, alpha2, alpha3, country_code, created_at, updated_at) VALUES (1, 'Romania', 'RO', 'ROU', '40', ${now}, ${now}), (2, 'Hungary', 'HU', 'HUN', '36', ${now}, ${now})`);
     await x(`INSERT INTO bx_block_language_options_languages (id, name, language_code, emoji_flag, created_at, updated_at) VALUES (1, 'English', 'GBR', 'x', ${now}, ${now})`);
-    await x(`INSERT INTO categories (id, name, country_id, created_at, updated_at) VALUES (1, 'Grade 6', 1, ${now}, ${now}), (2, 'Grade 7', 1, ${now}, ${now})`);
+    await x(`INSERT INTO categories (id, name, country_id, created_at, updated_at) VALUES (1, 'Grade 6', 1, ${now}, ${now}), (2, 'Grade 7', 1, ${now}, ${now}), (3, 'Grade 8', 1, ${now}, ${now})`);
     await x(`INSERT INTO sub_categories (id, name, country_id, created_at, updated_at) VALUES (1, 'Math', 1, ${now}, ${now})`);
     await x(`INSERT INTO bx_block_profile_courses (id, course_name, category_id, sub_category_id, country_id, created_at, updated_at) VALUES (1, 'Math 6', 1, 1, 1, ${now}, ${now})`);
     await x(`INSERT INTO bx_block_profile_mains (id, name, course_id, category_id, sub_category_id, country_id, created_at, updated_at) VALUES (1, 'Number', 1, 1, 1, 1, ${now}, ${now})`);
@@ -127,6 +131,9 @@ describeDb('Weekly Challenge (e2e)', () => {
     for (const k of ['e1', 'e2', 'e3']) await add(k, 1, 1, true);
     await add('blank', 1, 1, false);
     await add('other', 2, 2, true);
+    // AHA exercises for the admin rules (marked once the db changes made the exercises table).
+    await add('aha', 2, 2, true);
+    await add('ahaBlank', 2, 2, false);
     // XP events and one Shadow to unlock.
     await x(`INSERT INTO bx_block_educational_gamification_event_points (category_type, key, description, xp, created_at, updated_at) VALUES
       (0, 'competition_question_correct_first_attempt', 'Correct', 10, ${now}, ${now}), (0, 'competition_question_correct_after_retry', 'Correct after retry', 5, ${now}, ${now})`);
@@ -136,7 +143,7 @@ describeDb('Weekly Challenge (e2e)', () => {
     // Admin and students (country 1, grade 6; "g7" in grade 7; "hu" in country 2).
     await x(`INSERT INTO roles (id, name, created_at, updated_at) VALUES (1, 'Admin', ${now}, ${now}), (2, 'Student', ${now}, ${now})`);
     await x(`INSERT INTO admin_users (email, encrypted_password, role_id, created_at, updated_at) VALUES ('admin@tedix.test', '${HASH}', 1, ${now}, ${now})`);
-    for (const [who, country, grade] of [['ana', 1, 1], ['ben', 1, 1], ['cid', 1, 1], ['dan', 1, 1], ['g7', 1, 2], ['hu', 2, 1]] as const) {
+    for (const [who, country, grade] of [['ana', 1, 1], ['ben', 1, 1], ['cid', 1, 1], ['dan', 1, 1], ['g7', 1, 2], ['hu', 2, 1], ['eve', 1, 3]] as const) {
       const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, created_at, updated_at)
         VALUES ('${who}@tedix.test', '${HASH}', true, 'EmailAccount', 2, 1, 0, 0, ${now}, ${now}) RETURNING id`);
       accountIds[who] = Number(a.id);
@@ -147,6 +154,7 @@ describeDb('Weekly Challenge (e2e)', () => {
     for (const change of readdirSync(dir).filter((d) => /^\d{3}-/.test(d)).sort()) {
       await prisma.$transaction(statements(readFileSync(join(dir, change, 'up.sql'), 'utf8')).map((s) => prisma.$executeRawUnsafe(s)));
     }
+    await x(`UPDATE exercises SET is_aha = true WHERE id IN (${ex.aha}, ${ex.ahaBlank})`);
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication();
@@ -167,26 +175,72 @@ describeDb('Weekly Challenge (e2e)', () => {
 
   // ------------------------------------------------------------------ admin rules
 
-  it('admin: 7 days at most, any start time; locked once published (close only); closed is final; a published one is not deleted', async () => {
-    const tooLong = await admin.post('/weekly_challenges', { title: 'Too long', weekStartDate: inMinutes(5), weekEndDate: inMinutes(5 + 7 * 1440 + 1), ...chain, status: 0, exerciseIds: [ex.e1] });
-    expect(tooLong.status).toBe(422);
-    expect(tooLong.body.errors.weekEndDate[0]).toMatch(/7 days at most/);
-    // A Wednesday 13:37 start is fine: any time.
-    const ok = await admin.post('/weekly_challenges', { title: 'Seven days', weekStartDate: inMinutes(5), weekEndDate: inMinutes(5 + 7 * 1440), ...chain, status: 0, exerciseIds: [ex.e1] });
-    expect(ok.status).toBe(201);
-    const id = ok.body.data.id;
-    expect((await admin.put(`/weekly_challenges/${id}`, { title: 'Renamed draft' })).status).toBe(200);
+  it('admin: one AHA exercise, a Monday-to-Sunday week, one per grade and week; scheduled = editable, live = close only, closed = final', async () => {
+    const week = upcomingWeek();
+    const later = new Date(week.start.getTime() + 14 * 86_400_000 + 3 * 3_600_000); // a day of the week after next
+    // Not a week already running, nor several exercises, nor a non-AHA one, nor none; the end is never sent.
+    const past = await admin.post('/weekly_challenges', { title: 'Past', weekStartDate: inMinutes(-3 * 1440), status: 0, exerciseIds: [ex.aha] });
+    expect(past.body.errors.weekStartDate[0]).toMatch(/not started yet/);
+    expect((await admin.post('/weekly_challenges', { title: 'End', weekEndDate: inMinutes(9 * 1440), status: 0, exerciseIds: [ex.aha] })).body.errors.weekEndDate[0]).toMatch(/set from the week/);
+    expect((await admin.post('/weekly_challenges', { title: 'Two', status: 0, exerciseIds: [ex.aha, ex.ahaBlank] })).body.errors.exerciseIds[0]).toMatch(/choose only one/);
+    expect((await admin.post('/weekly_challenges', { title: 'Plain', status: 0, exerciseIds: [ex.e1] })).body.errors.exerciseIds[0]).toMatch(/Only an AHA exercise/);
+    expect((await admin.post('/weekly_challenges', { title: 'None', status: 0 })).body.errors.exerciseIds[0]).toMatch(/Choose the AHA exercise/);
+
+    // A Draft with no week sent gets the upcoming one, and its curriculum from the exercise.
+    const draft = await admin.post('/weekly_challenges', { title: 'AHA week', status: 0, exerciseIds: [ex.ahaBlank] });
+    expect([draft.status, draft.body.errors]).toEqual([201, undefined]);
+    const id = draft.body.data.id;
+    const row = async (cid = id) => (await q(`SELECT week_start_date, week_end_date, category_id, unit_id, lesson_id, status, exercise_ids::text[] AS ids FROM weekly_challenges WHERE id = ${cid}`))[0];
+    const r1 = await row();
+    expect([new Date(r1.week_start_date).getTime(), new Date(r1.week_end_date).getTime()]).toEqual([week.start.getTime(), week.end.getTime()]);
+    expect([Number(r1.category_id), Number(r1.unit_id), Number(r1.lesson_id), r1.ids]).toEqual([1, 1, 2, [String(ex.ahaBlank)]]);
+    // It cannot be published without the question; another AHA exercise can be picked.
+    const blank = await admin.put(`/weekly_challenges/${id}`, { status: 1 });
+    expect([blank.status, blank.body.errors?.status?.[0]]).toEqual([422, expect.stringMatching(/no question yet/)]);
+    expect((await admin.put(`/weekly_challenges/${id}`, { exerciseIds: [ex.aha] })).status).toBe(200);
     expect((await admin.put(`/weekly_challenges/${id}`, { status: 1 })).status).toBe(200);
-    // Published, not even started: no edit, no extension, no new exercises, not back to Draft, not deleted.
-    const rename = await admin.put(`/weekly_challenges/${id}`, { title: 'Nope' });
-    expect(rename.body.errors.title[0]).toMatch(/published/);
-    const extend = await admin.put(`/weekly_challenges/${id}`, { weekEndDate: inMinutes(6 * 1440) });
-    expect(extend.status).toBe(422);
-    expect((await admin.put(`/weekly_challenges/${id}`, { exerciseIds: [ex.e1, ex.e2] })).status).toBe(422);
-    expect((await admin.put(`/weekly_challenges/${id}`, { status: 0 })).body.errors.status[0]).toMatch(/only be closed/);
+
+    // Scheduled (published, its week not started): still editable — name, week (any day of it gives Monday to Sunday), exercise.
+    expect((await admin.put(`/weekly_challenges/${id}`, { title: 'AHA week renamed' })).status).toBe(200);
+    expect((await admin.put(`/weekly_challenges/${id}`, { weekStartDate: later.toISOString() })).status).toBe(200);
+    expect(new Date((await row()).week_start_date).getTime()).toBe(week.start.getTime() + 14 * 86_400_000);
+    expect((await admin.put(`/weekly_challenges/${id}`, { weekStartDate: week.start.toISOString(), title: 'AHA week' })).status).toBe(200);
+    expect((await admin.put(`/weekly_challenges/${id}`, { exerciseIds: [ex.aha] })).status).toBe(200);
+
+    // The admin's lists: the grade's units with AHA exercises; the unit's AHA exercises and the weeks, the taken one marked.
+    const unit = await http().get('/admin/api/weekly-challenge-exercises/unit/1').set('Authorization', `Bearer ${adminToken}`);
+    expect(unit.body.exercises.map((e: any) => e.id).sort()).toEqual([ex.aha, ex.ahaBlank].sort());
+    expect(unit.body.weeks).toHaveLength(8);
+    expect(unit.body.weeks[0].taken).toMatchObject({ id, status: 1 });
+    expect(unit.body.weeks.slice(1).every((w: any) => w.taken === null)).toBe(true);
+    const units = await http().get('/admin/api/weekly-challenge-exercises/units?gradeId=1').set('Authorization', `Bearer ${adminToken}`);
+    expect(units.body).toEqual([{ id: 1, name: 'Fractions', path: 'Math › Math 6 › Number', aha: 2 }]);
+
+    // One per grade and week: the taken week is refused; a later week of the same grade is fine (and a Draft can be deleted).
+    const second = await admin.post('/weekly_challenges', { title: 'Second', status: 0, exerciseIds: [ex.aha] });
+    expect([second.status, second.body.errors?.exerciseIds?.[0]]).toEqual([422, expect.stringMatching(/already has a weekly challenge for this week/)]);
+    const next = await admin.post('/weekly_challenges', { title: 'Next week', weekStartDate: later.toISOString(), status: 0, exerciseIds: [ex.aha] });
+    expect(next.status).toBe(201);
+    expect((await admin.put(`/weekly_challenges/${next.body.data.id}`, { weekStartDate: week.start.toISOString() })).body.errors.exerciseIds[0]).toMatch(/already has a weekly challenge/);
+    expect((await admin.del(`/weekly_challenges/${next.body.data.id}`)).status).toBeLessThan(300);
+
+    // Its week starts: it is live by itself, then frozen — no edit, no other week or end, no other exercise, not back to Draft,
+    // not deleted. Closing only.
+    await x(`UPDATE weekly_challenges SET week_start_date = (now() AT TIME ZONE 'UTC') - interval '1 minute' WHERE id = ${id}`);
+    expect((await appApi('ana').get('/weekly-challenges')).body.data.challenges.map((c: any) => c.id)).toContain(id);
+    expect((await admin.put(`/weekly_challenges/${id}`, { title: 'Nope' })).body.errors.title[0]).toMatch(/cannot be changed once/);
+    expect((await admin.put(`/weekly_challenges/${id}`, { weekStartDate: later.toISOString() })).body.errors.weekStartDate[0]).toMatch(/live or closed/);
+    expect((await admin.put(`/weekly_challenges/${id}`, { weekEndDate: inMinutes(9 * 1440) })).status).toBe(422);
+    expect((await admin.put(`/weekly_challenges/${id}`, { exerciseIds: [ex.ahaBlank] })).body.errors.exerciseIds[0]).toMatch(/live or closed/);
+    expect((await admin.put(`/weekly_challenges/${id}`, { status: 0 })).body.errors.status[0]).toMatch(/only move from published to closed/);
     expect((await admin.del(`/weekly_challenges/${id}`)).status).toBeGreaterThanOrEqual(400);
     expect((await admin.put(`/weekly_challenges/${id}`, { status: 2 })).status).toBe(200);
+    // Closed: final, not deleted, and its grade keeps the week (no replacement).
     expect((await admin.put(`/weekly_challenges/${id}`, { status: 1 })).body.errors.status[0]).toMatch(/closed/);
+    expect((await admin.del(`/weekly_challenges/${id}`)).status).toBeGreaterThanOrEqual(400);
+    const replacement = await admin.post('/weekly_challenges', { title: 'Replacement', status: 0, exerciseIds: [ex.aha] });
+    expect(replacement.body.errors.exerciseIds[0]).toMatch(/already has a weekly challenge for this week \(“AHA week”, closed\)/);
+    expect((await appApi('ana').get('/weekly-challenges')).body.data.challenges.map((c: any) => c.id)).not.toContain(id);
   });
 
   // ------------------------------------------------------------------ list, start, play
@@ -194,11 +248,6 @@ describeDb('Weekly Challenge (e2e)', () => {
   let a1 = 0;
   it('lists the live challenges of the student\'s country, one or several a week', async () => {
     a1 = await liveChallenge('Week A', [ex.e1, ex.e2, ex.e3]);
-    // An exercise with no question blocks publishing (a Draft with it saves).
-    const blank = await admin.post('/weekly_challenges', { title: 'With a blank', weekStartDate: inMinutes(1), weekEndDate: inMinutes(1440), ...chain, status: 0, exerciseIds: [ex.e1, ex.blank] });
-    expect(blank.status).toBe(201);
-    const publishBlank = await admin.put(`/weekly_challenges/${blank.body.data.id}`, { status: 1 });
-    expect([publishBlank.status, publishBlank.body.errors?.status?.[0]]).toEqual([422, expect.stringMatching(/no question yet/)]);
     const second = await liveChallenge('Week A bis', [ex.e2]);
     const r = await appApi('ana').get('/weekly-challenges');
     expect(r.status).toBe(200);
@@ -254,7 +303,8 @@ describeDb('Weekly Challenge (e2e)', () => {
     expect((await answer('ana', s.sessionId, ex.e2)).body.data.xpAwarded).toBe(5);
     await answer('ana', s.sessionId, ex.e3, false);
     const last = (await act('ana', s.sessionId, ex.e3, 'skip')).body.data;
-    expect(last.session).toMatchObject({ status: 'completed', endedReason: 'completed', countsForProgress: true, xpEarned: 15, remainingSeconds: 0 });
+    // Completed, but with a Skip: not "completed correctly", so it does not count toward the Weekly Shadow (consecutive rule).
+    expect(last.session).toMatchObject({ status: 'completed', endedReason: 'completed', countsForProgress: false, xpEarned: 15, remainingSeconds: 0 });
 
     // Rails rows: the session completed, one attempt per exercise with its XP, the XP events once.
     const [row] = await q(`SELECT status, completed_at IS NOT NULL AS done FROM weekly_challenge_sessions WHERE id = ${s.sessionId}`);
@@ -272,6 +322,26 @@ describeDb('Weekly Challenge (e2e)', () => {
     expect((await answer('ana', s.sessionId, ex.e1)).body.code).toBe('SESSION_CLOSED');
     const list = (await appApi('ana').get('/weekly-challenges')).body.data.challenges.find((c: any) => c.id === a1);
     expect(list).toMatchObject({ canStart: false, canResume: false, attempt: { status: 'completed', completed: true } });
+  });
+
+  it('an active Shield multiplies the XP credited; the attempt keeps the base XP', async () => {
+    const now = "(now() AT TIME ZONE 'UTC')";
+    const boosted = await liveChallenge('Week boosted', [ex.e1]);
+    await x(`INSERT INTO shields (id, name, content, xp_multiplier, duration_value, duration_unit, active, created_at, updated_at) VALUES (90, 'Boost', 'c', 3, 1, 'days', false, ${now}, ${now})`);
+    await x(`INSERT INTO account_shields (account_id, shield_id, unlocked_at, active, activated_at, active_until, xp_multiplier, created_at, updated_at)
+      VALUES (${accountIds.dan}, 90, ${now}, true, ${now}, ${now} + interval '1 hour', 3, ${now}, ${now})`);
+    const totalOf = async () => (await q(`SELECT total_xp FROM accounts WHERE id = ${accountIds.dan}`))[0].total_xp;
+    const before = await totalOf();
+    const { sessionId } = (await appApi('dan').post(`/weekly-challenges/${boosted}/sessions`)).body.data.session;
+    const r = (await answer('dan', sessionId, ex.e1)).body.data;
+    expect(r).toMatchObject({ result: 'correct', xpAwarded: 10, xpCredited: 30, session: { status: 'completed', xpEarned: 10 } });
+    expect(await totalOf()).toBe(before + 30);
+    expect(await q(`SELECT xp_earned FROM weekly_challenge_attempts WHERE weekly_challenge_session_id = ${sessionId}`)).toEqual([{ xp_earned: 10 }]);
+    await x(`DELETE FROM account_shields WHERE account_id = ${accountIds.dan}`);
+    await x(`UPDATE weekly_challenges SET week_end_date = ${now} - interval '1 minute' WHERE id = ${boosted}`);
+    await x(`DELETE FROM weekly_challenge_attempts WHERE weekly_challenge_session_id = ${sessionId}`);
+    await x(`DELETE FROM weekly_challenge_session_items WHERE weekly_challenge_session_id = ${sessionId}`);
+    await x(`DELETE FROM weekly_challenge_sessions WHERE id = ${sessionId}`);
   });
 
   it('two starts at once make one session; leaving (exit) is final and does not count', async () => {
@@ -345,9 +415,9 @@ describeDb('Weekly Challenge (e2e)', () => {
 
   // ------------------------------------------------------------------ monthly progress and Shadow
 
-  it('monthly progress: completed challenges only, each once; 2 = a Shadow; claims are safe; unclaimed ones carry over', async () => {
+  it('old monthly rule (weeks before the consecutive rule): completed challenges only, each once; 2 = a Shadow; claims are safe; unclaimed ones carry over', async () => {
     // ana completed Week A; incomplete sessions (ben, cid, dan) count nothing.
-    expect((await appApi('ana').get('/weekly-challenges/progress')).body.data).toMatchObject({ completedChallenges: 1, progressToNextShadow: 1, shadowsEarned: 0, canClaim: false });
+    expect((await appApi('ana').get('/weekly-challenges/progress')).body.data).toMatchObject({ completedChallenges: 1, progressToNextShadow: 0, shadowsEarned: 0, canClaim: false });
     expect((await appApi('ben').get('/weekly-challenges/progress')).body.data.completedChallenges).toBe(0);
     expect((await appApi('ana').post('/weekly-challenges/shadow')).body.code).toBe('SHADOW_NOT_EARNED');
 
@@ -371,10 +441,97 @@ describeDb('Weekly Challenge (e2e)', () => {
     await complete('ben', old2);
     await x(`UPDATE weekly_challenge_sessions SET completed_at = completed_at - interval '40 days' WHERE account_id = ${accountIds.ben} AND status = 1`);
     const carried = (await appApi('ben').get('/weekly-challenges/progress')).body.data;
-    expect(carried).toMatchObject({ completedChallenges: 0, shadowsEarned: 0, unclaimedShadows: 1, canClaim: true });
+    expect(carried).toMatchObject({ completedChallenges: 0, shadowsEarned: 1, unclaimedShadows: 1, canClaim: true });
     // Every Shadow already unlocked by ben? No: ben gets Bolt too (each student has their own); then 50 XP for a later one.
     expect((await appApi('ben').post('/weekly-challenges/shadow')).body.data).toMatchObject({ reward: 'shadow', progress: { unclaimedShadows: 0 } });
     expect((await appApi('ben').post('/weekly-challenges/shadow')).body.code).toBe('SHADOW_NOT_EARNED');
+  });
+
+  it('Weekly Shadow: two consecutive challenges completed correctly (a retry counts); a missed or incorrect one resets; claimed once', async () => {
+    process.env.WEEKLY_SHADOW_RULE_FROM = '2000-01-03T18:30:00Z';
+    const now = "(now() AT TIME ZONE 'UTC')";
+    const grade8 = async (title: string) =>
+      Number((await q<{ id: bigint }>(`INSERT INTO weekly_challenges (title, country_id, category_id, sub_category_id, course_id, main_id, unit_id, lesson_id, week_start_date, week_end_date, status, exercise_ids, created_at, updated_at)
+        VALUES ('${title}', 1, 3, 1, 1, 1, 1, 1, ${now} - interval '1 minute', ${now} + interval '6 days', 1, ARRAY[${ex.e1}]::bigint[], ${now}, ${now}) RETURNING id`))[0].id);
+    /** Its week is over: moved back `days` days. */
+    const back = (id: number, days: number) => x(`UPDATE weekly_challenges SET week_start_date = week_start_date - interval '${days} days', week_end_date = week_end_date - interval '${days} days' WHERE id = ${id}`);
+    const progress = async () => (await appApi('eve').get('/weekly-challenges/progress')).body.data;
+    const results = async () => (await progress()).recent.map((r: any) => r.result);
+
+    // 1. Right at once: 1 of 2.
+    const c1 = await grade8('W1');
+    await complete('eve', c1);
+    expect(await progress()).toMatchObject({ rule: 'TWO_CONSECUTIVE_CORRECT', progressToNextShadow: 1, shadowsEarned: 0, canClaim: false });
+    await back(c1, 28);
+    // 2. Right after a retry: it counts, 2 in a row = a Shadow.
+    const c2 = await grade8('W2');
+    const s2 = (await appApi('eve').post(`/weekly-challenges/${c2}/sessions`)).body.data.session;
+    await answer('eve', s2.sessionId, ex.e1, false);
+    const done2 = (await answer('eve', s2.sessionId, ex.e1)).body.data.session;
+    expect(done2).toMatchObject({ status: 'completed', countsForProgress: true });
+    expect(await progress()).toMatchObject({ progressToNextShadow: 0, shadowsEarned: 1, unclaimedShadows: 1, canClaim: true });
+    await back(c2, 21);
+    // 3. Live and not played yet: pending, nothing changes; its week ends unplayed: missed.
+    const c3 = await grade8('W3');
+    expect(await results()).toEqual(['CORRECT', 'CORRECT', 'PENDING']);
+    await back(c3, 14);
+    // 4. Right, then 5. the Solution: incorrect, the progress resets (the missed week reset it too).
+    const c4 = await grade8('W4');
+    await complete('eve', c4);
+    expect(await progress()).toMatchObject({ progressToNextShadow: 1 });
+    await back(c4, 7);
+    const c5 = await grade8('W5');
+    const s5 = (await appApi('eve').post(`/weekly-challenges/${c5}/sessions`)).body.data.session;
+    await answer('eve', s5.sessionId, ex.e1, false);
+    const done5 = (await act('eve', s5.sessionId, ex.e1, 'solution')).body.data.session;
+    expect(done5).toMatchObject({ status: 'completed', countsForProgress: false });
+    const p5 = await progress();
+    expect(p5.recent.map((r: any) => [r.challengeId, r.result])).toEqual([[c1, 'CORRECT'], [c2, 'CORRECT'], [c3, 'MISSED'], [c4, 'CORRECT'], [c5, 'INCORRECT']]);
+    expect(p5).toMatchObject({ progressToNextShadow: 0, shadowsEarned: 1, unclaimedShadows: 1 });
+    // The claim: once, the next Shadow; then nothing left.
+    expect((await appApi('eve').post('/weekly-challenges/shadow')).body.data).toMatchObject({ reward: 'shadow', progress: { shadowsClaimed: 1, unclaimedShadows: 0, canClaim: false } });
+    expect((await appApi('eve').post('/weekly-challenges/shadow')).body.code).toBe('SHADOW_NOT_EARNED');
+    // Another grade's challenges never count (grade 7's are not in eve's list).
+    expect(p5.recent.every((r: any) => [c1, c2, c3, c4, c5].includes(r.challengeId))).toBe(true);
+    process.env.WEEKLY_SHADOW_RULE_FROM = RULE_FROM_FAR_FUTURE;
+  });
+
+  it('sharing: an exercise image and the result, 10 XP once each (no cap); a retry is answered once; wrong flow, session or exercise refused', async () => {
+    const c = await liveChallenge('Share week', [ex.e1, ex.e2]);
+    const s = (await appApi('ben').post(`/weekly-challenges/${c}/sessions`)).body.data.session;
+    const share = (body: object) => appApi('ben').post('/shares', { requestId: randomUUID(), flow: 'weekly_challenge', sessionId: s.sessionId, ...body });
+    const xp = async () => (await q(`SELECT total_xp FROM accounts WHERE id = ${accountIds.ben}`))[0].total_xp;
+    // The result only once the session is finished.
+    expect((await share({ type: 'RESULT' })).body.code).toBe('SESSION_NOT_COMPLETED');
+    const before = await xp();
+    // An exercise image: 10 XP once; the same image again is saved without XP; another exercise: 10 more.
+    const requestId = randomUUID();
+    const first = await appApi('ben').post('/shares', { requestId, type: 'EXERCISE_IMAGE', flow: 'weekly_challenge', sessionId: s.sessionId, exerciseId: ex.e1 });
+    expect([first.status, first.body.data]).toEqual([200, expect.objectContaining({ rewarded: true, alreadyRewarded: false, xpAwarded: 10, xpCredited: 10, replayed: false, exerciseId: ex.e1 })]);
+    const retry = await appApi('ben').post('/shares', { requestId, type: 'EXERCISE_IMAGE', flow: 'weekly_challenge', sessionId: s.sessionId, exerciseId: ex.e1 });
+    expect(retry.body.data).toMatchObject({ shareId: first.body.data.shareId, rewarded: true, replayed: true });
+    expect((await appApi('ben').post('/shares', { requestId, type: 'RESULT', flow: 'weekly_challenge', sessionId: s.sessionId })).body.code).toBe('REQUEST_ID_REUSED');
+    expect((await share({ type: 'EXERCISE_IMAGE', exerciseId: ex.e1 })).body.data).toMatchObject({ rewarded: false, alreadyRewarded: true, xpAwarded: 0 });
+    // Two at once for the second exercise: one reward.
+    const both = await Promise.all([share({ type: 'EXERCISE_IMAGE', exerciseId: ex.e2 }), share({ type: 'EXERCISE_IMAGE', exerciseId: ex.e2 })]);
+    expect(both.map((r) => r.body.data.rewarded).sort()).toEqual([false, true]);
+    // Not in the session, another flow's session, someone else's session.
+    expect((await share({ type: 'EXERCISE_IMAGE', exerciseId: ex.e3 })).status).toBe(404);
+    expect((await appApi('ben').post('/shares', { requestId: randomUUID(), type: 'RESULT', flow: 'training_arena', sessionId: s.sessionId })).status).toBe(404);
+    expect((await appApi('cid').post('/shares', { requestId: randomUUID(), type: 'EXERCISE_IMAGE', flow: 'weekly_challenge', sessionId: s.sessionId, exerciseId: ex.e1 })).status).toBe(404);
+    // The result once finished: 10 XP once, as often as shared.
+    await answer('ben', s.sessionId, ex.e1);
+    await answer('ben', s.sessionId, ex.e2);
+    const results = [await share({ type: 'RESULT' }), await share({ type: 'RESULT' }), await share({ type: 'RESULT' })];
+    expect(results.map((r) => r.body.data.rewarded)).toEqual([true, false, false]);
+    expect(await xp()).toBe(before + 30 + 20); // 3 shares rewarded + 2 right answers
+    // Rails rows: every share saved (6 here), the rewarded ones with their XP event (competition_*_shared, socializer).
+    const rows = await q(`SELECT r.share_record_type AS t, r.flow_type, r.challenge_type, r.weekly_challenge_id::int AS w, e.key FROM share_records r
+      LEFT JOIN bx_block_educational_gamification_accounts_event_points ap ON ap.id = r.account_event_point_id
+      LEFT JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id WHERE r.account_id = ${accountIds.ben} ORDER BY r.id`);
+    expect(rows).toHaveLength(7);
+    expect(rows.every((r: any) => r.flow_type === 1 && r.challenge_type === 1 && r.w === c)).toBe(true);
+    expect(rows.filter((r: any) => r.key).map((r: any) => [r.t, r.key])).toEqual([[0, 'competition_question_shared'], [0, 'competition_question_shared'], [1, 'competition_scorecard_shared']]);
   });
 
   it('pausing and resuming never lose time: each pause keeps the active time left, and the start time never moves', async () => {

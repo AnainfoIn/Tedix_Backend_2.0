@@ -11,6 +11,7 @@ import {
   QuickViews, Rec, RichTextInput, SafeDelete, Section, State, StateBadge, TIME_ZONE, fmtDate, fmtDateTime, lifecycleLocks, lifecycleState, lifecycleViews,
   useAll, useCounts,
 } from './shared';
+import { istDateTime } from '../../time';
 
 const FROM = 'startDate';
 const TO = 'endDate';
@@ -149,10 +150,10 @@ function ScheduleSection({ record, live, ended }: { record?: Rec; live: boolean;
     return undefined;
   };
   return (
-    <Section title="Schedule" subtitle={`Students can submit between these times. Times are in your time zone (${TIME_ZONE}).`}>
+    <Section title="Schedule" subtitle={`Students can submit between these times. Times are ${TIME_ZONE}.`}>
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 0, sm: 2 }}>
-        <DateTimeInput source={FROM} label="Start" validate={[required(), startCheck]} disabled={live || ended} helperText={live ? 'Fixed once open' : 'Now or later'} fullWidth />
-        <DateTimeInput source={TO} label="End" validate={[required(), endCheck]} disabled={live || ended} helperText={live ? 'Fixed once open: use End now to stop it early' : 'After the start'} fullWidth />
+        <DateTimeInput {...istDateTime} source={FROM} label="Start" validate={[required(), startCheck]} disabled={live || ended} helperText={live ? 'Fixed once open' : 'Now or later'} fullWidth />
+        <DateTimeInput {...istDateTime} source={TO} label="End" validate={[required(), endCheck]} disabled={live || ended} helperText={live ? 'Fixed once open: use End now to stop it early' : 'After the start'} fullWidth />
       </Stack>
     </Section>
   );
@@ -330,7 +331,7 @@ function Details() {
           </Section>
         </Box>
         <Box>
-          <Section title="Schedule" subtitle={`Shown in your time zone (${TIME_ZONE}).`}>
+          <Section title="Schedule" subtitle={`Shown in ${TIME_ZONE}.`}>
             <Facts items={[
               ['Start', fmtDateTime(r[FROM])],
               ['End', fmtDateTime(r[TO])],

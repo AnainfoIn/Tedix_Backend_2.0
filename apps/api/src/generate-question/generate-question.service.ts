@@ -13,7 +13,6 @@ import { brief, parseRequest, summary, templatesOf } from './requests';
 import { MAX_COUNT, QuestionTemplate, TemplateError, TemplateGroup, TemplateVariable, checkTemplate, describeVariables, generate } from './template';
 
 type Row = Record<string, any>;
-type Tx = Pick<PrismaService, '$queryRawUnsafe' | '$executeRawUnsafe'>;
 
 /** Turns TemplateError (bad examples or template) into a 400 the panel and the MCP server can show. */
 function guard<T>(fn: () => T): T {

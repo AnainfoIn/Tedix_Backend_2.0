@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { SHIELD_MULTIPLIER, SHIELD_RUNNING } from './shield-boost';
 
 type Db = Prisma.TransactionClient;
 
@@ -18,10 +19,21 @@ export const XP_KEYS = {
   specialCompetitionJoined: 'special_arena_competition_joined',
 } as const;
 
+/**
+ * The XP a boost (booster or Shield) multiplies: what a student earns by learning and competing. An award with any other key
+ * is credited as it is, so a new kind of reward is never boosted by accident. XP given outside this service (the 50 XP instead
+ * of a Shadow, monthly, campaign and TIP prizes) is never boosted either, as in Rails.
+ */
+export const BOOSTED_XP_KEYS: ReadonlySet<string> = new Set(Object.values(XP_KEYS));
+const BOOSTER_MULTIPLIER = 2;
+
+/** The event's own XP of an accounts_event_points row (alias ap): `xp` is what was credited, boost included. */
+export const BASE_XP = Prisma.sql`COALESCE((ap.metadata->>'base_xp')::int, ap.xp)`;
+
 export interface XpAward {
   /** The event's own XP (10, 5, 50): what lesson_attempts.xp_earned and the result screen use. */
   baseXp: number;
-  /** What was added to the account after booster and shield. */
+  /** What was added to the account, boost included. */
   creditedXp: number;
   accountsEventPointId: bigint | null;
 }
@@ -58,20 +70,27 @@ export class XpService {
     if (creditOf && xp <= 0) return { ...NONE, baseXp };
     let boosterId: bigint | null = null;
     const meta: Record<string, unknown> = { ...metadata };
-    if (xp > 0) {
+    if (xp > 0 && BOOSTED_XP_KEYS.has(key)) {
+      // One award gets ONE boost: with a booster (x2) and an activated Shield both running, the higher multiplier counts (the
+      // Shield when equal), never one on top of the other. The event row keeps the credited XP in `xp` and, when boosted,
+      // `base_xp`, `xp_multiplier`, `boost` (and the Shield) in its metadata.
       const [booster] = await tx.$queryRaw<{ id: bigint }[]>`
         SELECT id FROM bx_block_educational_gamification_accounts_boosters
         WHERE account_id = ${accountId} AND start_time <= (now() AT TIME ZONE 'UTC') AND end_time >= (now() AT TIME ZONE 'UTC')
         ORDER BY id DESC LIMIT 1`;
-      if (booster) {
-        xp *= 2;
-        boosterId = booster.id;
-      }
-      const [shield] = await tx.$queryRaw<{ xp_multiplier: number | null }[]>`
-        SELECT s.xp_multiplier FROM account_shields a JOIN shields s ON s.id = a.shield_id
-        WHERE a.account_id = ${accountId} AND a.active = true AND a.active_until > (now() AT TIME ZONE 'UTC')
+      const [shield] = await tx.$queryRaw<{ id: bigint; shield_id: bigint; multiplier: number | null }[]>`
+        SELECT a.id, a.shield_id, ${SHIELD_MULTIPLIER} AS multiplier FROM account_shields a JOIN shields s ON s.id = a.shield_id
+        WHERE a.account_id = ${accountId} AND ${SHIELD_RUNNING}
         ORDER BY a.id LIMIT 1`;
-      if (shield && (shield.xp_multiplier ?? 1) > 1) xp *= shield.xp_multiplier!;
+      const shieldMultiplier = shield?.multiplier ?? 1;
+      const multiplier = Math.max(shieldMultiplier, booster ? BOOSTER_MULTIPLIER : 1);
+      if (multiplier > 1) {
+        const byShield = shieldMultiplier === multiplier;
+        xp *= multiplier;
+        Object.assign(meta, { base_xp: baseXp, xp_multiplier: multiplier, boost: byShield ? 'shield' : 'booster' });
+        if (byShield) Object.assign(meta, { shield_id: Number(shield.shield_id), account_shield_id: Number(shield.id) });
+        else boosterId = booster.id;
+      }
     } else if (xp < 0) {
       const available = account.total_xp ?? 0;
       if (available <= 0) return { ...NONE, baseXp };

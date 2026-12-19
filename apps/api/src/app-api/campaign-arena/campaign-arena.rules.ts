@@ -26,12 +26,15 @@
  * - XP credited to the account: the joining XP (main_stage_competition_joined / special_arena_competition_joined) once per
  *   campaign; the answers' XP as they are given, but only what goes past the student's best earlier attempt, so that a
  *   campaign credits its best score, whatever the number of attempts.
- * Entry:
- * - Periodic Arena: 3 free entries per account for life (accounts.freemium_arena_attempts_count, as Rails); after them a
- *   subscription. A subscribed student never uses a free entry.
- * - Special Arena: a subscription; no free entry.
- * - a subscription is either the Paid subscription (accounts.payment_premium) or the Learning subscription (1000 XP or more
- *   AND 5 unlocked Shadows or more, together); both count the same.
+ * Entry (both arenas, checked for every new attempt):
+ * - the profile: first name, last name, city and school are required (PROFILE_REQUIRED, with what is missing).
+ * - Premium is the Paid Premium (accounts.payment_premium) or the Learning Premium (total_xp 1000 or more, as Rails sets
+ *   accounts.learning_premium on every update); both count the same.
+ * - Periodic Arena: 3 free competitions per account for life (accounts.freemium_arena_attempts_count: one per competition,
+ *   taken with attempt 1, whatever the attempts after it); after them Premium. A Premium student never uses a free entry.
+ * - Special Arena: Premium AND 5 unlocked Shadows or more; no free entry.
+ * - the leaderboard is shown once the competition has ended or was closed; while it is live the student sees only their own
+ *   score and league (LEADERBOARD_NOT_READY).
  * Rails tables are written in the Rails format (arena_sessions with arena_type periodic / special and campaign_id,
  * arena_attempts). Closing a campaign, its leaderboard, winners and prizes are the API's own (campaign-results.service.ts).
  */
@@ -41,8 +44,10 @@ export const MAX_ATTEMPTS = 3;
 /** XP of a question answered right the first time: what the most a campaign can give is counted from. */
 export const POINTS_PER_QUESTION = 10;
 export const PERIODIC_FREE_ENTRIES = 3;
+/** Learning Premium: this much XP (the same as Paid Premium for the arenas). */
 export const LEARNING_SUBSCRIPTION_XP = 1000;
-export const LEARNING_SUBSCRIPTION_SHADOWS = 5;
+/** Special Arena: unlocked Shadows needed, with Premium. */
+export const SPECIAL_ARENA_SHADOWS = 5;
 export const CAMPAIGN_FLOW_VERSION = 2;
 
 /** campaigns.status, as the Rails enum. */
@@ -63,10 +68,12 @@ export interface ArenaInfo {
   entryKey: string;
   /** Free entries per account for life (Periodic only). */
   freeEntries: number;
+  /** Unlocked Shadows needed besides Premium (Special only). */
+  shadowsNeeded: number;
 }
 export const ARENAS: Record<ArenaKind, ArenaInfo> = {
-  periodic: { kind: 'periodic', arenaType: 1, label: 'Periodic Arena', competitionType: 'main_stage', entryKey: 'main_stage_competition_joined', freeEntries: PERIODIC_FREE_ENTRIES },
-  special: { kind: 'special', arenaType: 2, label: 'Special Arena', competitionType: 'special_arena', entryKey: 'special_arena_competition_joined', freeEntries: 0 },
+  periodic: { kind: 'periodic', arenaType: 1, label: 'Periodic Arena', competitionType: 'main_stage', entryKey: 'main_stage_competition_joined', freeEntries: PERIODIC_FREE_ENTRIES, shadowsNeeded: 0 },
+  special: { kind: 'special', arenaType: 2, label: 'Special Arena', competitionType: 'special_arena', entryKey: 'special_arena_competition_joined', freeEntries: 0, shadowsNeeded: SPECIAL_ARENA_SHADOWS },
 };
 
 /**
@@ -130,36 +137,45 @@ export function bestOf<T extends AttemptScore>(attempts: T[]): T | null {
 
 // ---------------------------------------------------------------- entry
 
+/** The profile fields both arenas need. */
+export const PROFILE_FIELDS = ['firstName', 'lastName', 'city', 'school'] as const;
+export type ProfileField = (typeof PROFILE_FIELDS)[number];
+
 export interface AccountAccess {
   paymentPremium: boolean;
   totalXp: number;
   shadows: number;
   freeEntriesUsed: number;
+  /** Profile fields still empty (PROFILE_FIELDS). */
+  profileMissing?: ProfileField[];
 }
 
-export type AccessReason = 'SUBSCRIBED' | 'FREE_ENTRY' | 'FREE_ENTRIES_USED' | 'SUBSCRIPTION_REQUIRED';
+export type AccessReason = 'SUBSCRIBED' | 'FREE_ENTRY' | 'FREE_ENTRIES_USED' | 'SUBSCRIPTION_REQUIRED' | 'SHADOWS_REQUIRED' | 'PROFILE_REQUIRED';
 
 export interface AccessState {
-  /** The student can enter a new campaign of this arena now. */
+  /** The student can enter a new competition (start a new attempt) of this arena now. */
   canEnter: boolean;
-  /** SUBSCRIBED: a subscription is active; FREE_ENTRY: a free entry will be used; FREE_ENTRIES_USED (Periodic) and
-   * SUBSCRIPTION_REQUIRED (Special): a subscription is needed. */
+  /** PROFILE_REQUIRED: the profile is incomplete (first); SUBSCRIBED: Premium (and for Special the Shadows); FREE_ENTRY: a
+   * free entry will be used; FREE_ENTRIES_USED (Periodic) and SUBSCRIPTION_REQUIRED (Special): Premium is needed;
+   * SHADOWS_REQUIRED (Special): Premium, but not 5 Shadows yet. */
   reason: AccessReason;
   subscription: {
+    /** Premium: Paid or Learning (both count the same). */
     active: boolean;
     paid: boolean;
     learning: boolean;
-    /** What the Learning subscription needs and where the student is. */
+    /** Learning Premium (XP) and, for Special Arena, the Shadows needed besides Premium (0 for Periodic). */
     learningProgress: { xp: number; xpNeeded: number; shadows: number; shadowsNeeded: number };
   };
   freeEntries: { limit: number; used: number; left: number };
-  /** Entering now uses one free entry (Periodic, no subscription). */
+  /** Entering now uses one free entry (Periodic, no Premium). */
   usesFreeEntry: boolean;
+  profile: { complete: boolean; missing: ProfileField[] };
 }
 
 /** The entry rules of an arena for a student (pure). */
 export function accessOf(arena: ArenaInfo, a: AccountAccess): AccessState {
-  const learning = a.totalXp >= LEARNING_SUBSCRIPTION_XP && a.shadows >= LEARNING_SUBSCRIPTION_SHADOWS;
+  const learning = a.totalXp >= LEARNING_SUBSCRIPTION_XP;
   const active = a.paymentPremium || learning;
   const limit = arena.freeEntries;
   const used = Math.max(0, a.freeEntriesUsed);
@@ -168,15 +184,26 @@ export function accessOf(arena: ArenaInfo, a: AccountAccess): AccessState {
     active,
     paid: a.paymentPremium,
     learning,
-    learningProgress: { xp: a.totalXp, xpNeeded: LEARNING_SUBSCRIPTION_XP, shadows: a.shadows, shadowsNeeded: LEARNING_SUBSCRIPTION_SHADOWS },
+    learningProgress: { xp: a.totalXp, xpNeeded: LEARNING_SUBSCRIPTION_XP, shadows: a.shadows, shadowsNeeded: arena.shadowsNeeded },
   };
   const freeEntries = { limit, used: limit ? Math.min(used, limit) : 0, left };
-  if (active) return { canEnter: true, reason: 'SUBSCRIBED', subscription, freeEntries, usesFreeEntry: false };
-  if (left > 0) return { canEnter: true, reason: 'FREE_ENTRY', subscription, freeEntries, usesFreeEntry: true };
-  return { canEnter: false, reason: limit ? 'FREE_ENTRIES_USED' : 'SUBSCRIPTION_REQUIRED', subscription, freeEntries, usesFreeEntry: false };
+  const missing = [...(a.profileMissing ?? [])];
+  const profile = { complete: !missing.length, missing };
+  const base = { subscription, freeEntries, profile };
+  if (missing.length) return { canEnter: false, reason: 'PROFILE_REQUIRED', ...base, usesFreeEntry: false };
+  if (active && a.shadows >= arena.shadowsNeeded) return { canEnter: true, reason: 'SUBSCRIBED', ...base, usesFreeEntry: false };
+  if (active) return { canEnter: false, reason: 'SHADOWS_REQUIRED', ...base, usesFreeEntry: false };
+  if (left > 0) return { canEnter: true, reason: 'FREE_ENTRY', ...base, usesFreeEntry: true };
+  return { canEnter: false, reason: limit ? 'FREE_ENTRIES_USED' : 'SUBSCRIPTION_REQUIRED', ...base, usesFreeEntry: false };
 }
 
-export const ACCESS_MESSAGE: Record<'FREE_ENTRIES_USED' | 'SUBSCRIPTION_REQUIRED', string> = {
-  FREE_ENTRIES_USED: `Your ${PERIODIC_FREE_ENTRIES} free Periodic Arena entries are used: a Paid subscription or the Learning subscription (${LEARNING_SUBSCRIPTION_XP} XP and ${LEARNING_SUBSCRIPTION_SHADOWS} Shadows) is needed to enter.`,
-  SUBSCRIPTION_REQUIRED: `Special Arena needs a Paid subscription or the Learning subscription (${LEARNING_SUBSCRIPTION_XP} XP and ${LEARNING_SUBSCRIPTION_SHADOWS} Shadows).`,
+/** Labels of the profile fields, for the message. */
+const PROFILE_LABEL: Record<ProfileField, string> = { firstName: 'first name', lastName: 'last name', city: 'city', school: 'school' };
+export const profileMessage = (arena: ArenaInfo, missing: ProfileField[]) =>
+  `Complete your profile to enter ${arena.label}: ${missing.map((f) => PROFILE_LABEL[f]).join(', ')} ${missing.length === 1 ? 'is' : 'are'} missing.`;
+
+export const ACCESS_MESSAGE: Record<'FREE_ENTRIES_USED' | 'SUBSCRIPTION_REQUIRED' | 'SHADOWS_REQUIRED', string> = {
+  FREE_ENTRIES_USED: `Your ${PERIODIC_FREE_ENTRIES} free Periodic Arena competitions are used: Premium is needed to enter (Paid Premium, or Learning Premium with ${LEARNING_SUBSCRIPTION_XP} XP).`,
+  SUBSCRIPTION_REQUIRED: `Special Arena needs Premium (Paid Premium, or Learning Premium with ${LEARNING_SUBSCRIPTION_XP} XP) and ${SPECIAL_ARENA_SHADOWS} unlocked Shadows.`,
+  SHADOWS_REQUIRED: `Special Arena needs ${SPECIAL_ARENA_SHADOWS} unlocked Shadows besides Premium.`,
 };

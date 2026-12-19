@@ -18,6 +18,7 @@ import { ChildList, FieldDef, ResourceDef } from '../../../api/src/admin/records
 import { RESOURCE_BY_KEY } from '../../../api/src/admin/records/defs';
 import { CONTENT_RESOURCES } from './registry';
 import { LatexInput, LatexPreview } from '../latex/LatexInput';
+import { istDateTime } from '../time';
 
 type Rec = Record<string, any>;
 
@@ -193,7 +194,7 @@ function rawInput(f: FieldDef, mode: 'create' | 'edit'): ReactElement | null {
     case 'date':
       return <DateInput {...common} />;
     case 'datetime':
-      return <DateTimeInput {...common} />;
+      return <DateTimeInput {...common} {...istDateTime} />;
     case 'enum':
       if (f.multiple) return <SelectArrayInput {...common} choices={f.choices ?? []} />;
       return <SelectInput {...common} choices={f.choices ?? []} emptyText="" />;

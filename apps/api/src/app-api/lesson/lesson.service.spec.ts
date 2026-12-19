@@ -31,6 +31,8 @@ const PAIRS = ex(7, [[['1/2', false, null], ['0.5', false, null]], [['1/4', fals
 const MEMORY = ex(9, [[['Back', false, null]]]);
 
 class FakeDb {
+  /** The student's running Shield, if any (what XpService reads). */
+  shield: { id: bigint; shield_id: bigint; multiplier: number } | null = null;
   item: Record<string, any>;
   attempts: Array<{ id: bigint; status: number; is_retry: boolean; retry_count: number; xp_earned: number; snapshot: any; time: number }> = [];
   events: Array<{ id: bigint; event_point_id: bigint; xp: number; description: string; metadata: any }> = [];
@@ -75,7 +77,8 @@ class FakeDb {
       return e ? [{ id: e.id, xp: e.xp, description: e.description }] : [];
     }
     if (t.startsWith('SELECT total_xp FROM accounts')) return [{ total_xp: this.totalXp }];
-    if (t.includes('accounts_boosters') || t.includes('account_shields')) return [];
+    if (t.includes('accounts_boosters')) return [];
+    if (t.includes('account_shields')) return this.shield ? [this.shield] : [];
     if (t.startsWith('INSERT INTO lesson_attempts')) {
       const id = 500n + BigInt(this.attempts.length);
       this.attempts.push({ id, time: v[1], snapshot: JSON.parse(v[2]), status: v[3], is_retry: v[4], retry_count: v[5], xp_earned: v[6] });
@@ -133,6 +136,20 @@ const setup = (content: ExerciseContent) => {
 const NO_INTERNAL_KEYS = /\bg\d+o\d+\b/;
 
 describe('lesson session actions (service, fake database)', () => {
+  it('an active Shield multiplies the XP credited, not the XP of the attempt; a repeated request is not credited again', async () => {
+    const { db, act, key, rid } = setup(MCQ);
+    db.shield = { id: 31n, shield_id: 2n, multiplier: 3 };
+    const before = db.totalXp;
+    const id = rid();
+    const r = await act('answer', { optionKeys: [key('7')] }, id);
+    await act('answer', { optionKeys: [key('7')] }, id);
+    expect(r).toMatchObject({ result: 'correct', xpAwarded: 10, xpCredited: 30 });
+    expect(db.attempts.map((a) => a.xp_earned)).toEqual([10]);
+    expect(db.events).toHaveLength(1);
+    expect(db.events[0]).toMatchObject({ xp: 30, metadata: { session_id: 1, base_xp: 10, xp_multiplier: 3, boost: 'shield', shield_id: 2, account_shield_id: 31 } });
+    expect(db.totalXp - before).toBe(30);
+  });
+
   it('correct first time: 10 XP; lesson_attempts row, then XP with Rails metadata, then xp_earned', async () => {
     const { db, act, key } = setup(MCQ);
     const r = await act('answer', { optionKeys: [key('7')] });

@@ -23,6 +23,7 @@ export const selectUnitSchema = z.object({ unitId: z.number({ error: 'unitId mus
 
 export const meSchema = z.object({
   id: z.number().int(),
+  isGuest: z.boolean().meta({ description: 'A guest (Explore without an account, 3 minutes): show Create account / Log in instead of the profile', example: false }),
   email: z.string(),
   userName: z.string().nullable(),
   firstName: z.string().nullable(),

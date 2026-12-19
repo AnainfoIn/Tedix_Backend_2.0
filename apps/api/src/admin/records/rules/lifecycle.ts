@@ -1,3 +1,4 @@
+import { startOfDay } from '../../../common/time-zone';
 import { baseError } from '../../../common/validation-error';
 import { ResourceHooks, ValidateArgs } from '../hooks';
 
@@ -25,9 +26,15 @@ export interface LifecycleOptions {
    * a draft: new name, content and dates, then published again.
    */
   reopenUnplayed?: boolean;
+  /**
+   * Once live, nothing changes but the status, and only to closed (force-close): every other field sent with a new value
+   * is refused, the end date included (no extension). Before it goes live everything can still be edited.
+   */
+  frozenWhenLive?: boolean;
+  /** Form-only fields that are never saved as they are (checked by their own rules): ignored by frozenWhenLive. */
+  ignore?: string[];
 }
 
-const DRAFT = 0;
 const PUBLISHED = 1;
 const CLOSED = 2;
 
@@ -55,7 +62,7 @@ export function lifecycleHooks(o: LifecycleOptions): ResourceHooks {
       const status = Number(values.status);
 
       if (start && changed(o.start)) {
-        const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+        const today = startOfDay(now); // 00:00 India time
         if (start < (o.startByDay ? today : now)) add(o.start, `${label(o.start)} must be today or a future date`);
       }
       if (end && (changed(o.end) || changed(o.start))) {
@@ -83,12 +90,20 @@ export function lifecycleHooks(o: LifecycleOptions): ResourceHooks {
           }
         }
       }
+      if (locked && o.frozenWhenLive) {
+        const skip = new Set(['status', o.end, ...o.locked, ...(o.ignore ?? [])]);
+        for (const field of Object.keys(input)) {
+          if (skip.has(field) || !(field in values) || same(values[field], current[field])) continue;
+          add(field, `${label(field)} cannot be changed once the ${o.noun} is ${o.liveWords ?? 'live or has activity'}: it can only be closed`);
+        }
+      }
       if (changed('status')) {
         if (fullyLocked) add('status', `Status cannot be changed once the ${o.noun} is closed or has ended`);
         else if (locked && !(wasStatus === PUBLISHED && status === CLOSED)) add('status', `Status can only move from published to closed once live`);
       }
       if (changed(o.end)) {
         if (fullyLocked) add(o.end, `${label(o.end)} cannot be changed once the ${o.noun} is closed or has ended`);
+        else if (locked && o.frozenWhenLive) add(o.end, `${label(o.end)} cannot be changed once the ${o.noun} is live: close it to end it now`);
         else if (locked && end && wasEnd && end < wasEnd) add(o.end, `${label(o.end)} cannot be shortened once the ${o.noun} is live — you can only extend it`);
       }
     },

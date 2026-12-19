@@ -5,6 +5,7 @@ import { AdminController } from '../admin-controller.decorator';
 import { DateRange } from './date-range';
 import { appUsersPage, ga4Page, GA4_PAGES, Page, subscriptionsPage } from './pages';
 import type { Points } from './reports';
+import { sqlLocal } from '../../common/time-zone';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const monthLabel = (iso: string) => `${MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`;
@@ -68,14 +69,14 @@ export class AnalyticsController {
     });
   }
 
-  /** groupdate's group_by_month: every month from the first to the last row, gaps filled with 0. */
+  /** groupdate's group_by_month: every month (India time) from the first to the last row, gaps filled with 0. */
   private async monthly(source: string, params: unknown[]): Promise<Points> {
     const rows = await this.prisma.$queryRawUnsafe<Array<{ month: string; total: bigint }>>(
       `WITH src AS (${source}),
-            bounds AS (SELECT date_trunc('month', MIN(at)) AS lo, date_trunc('month', MAX(at)) AS hi FROM src)
+            bounds AS (SELECT date_trunc('month', MIN(${sqlLocal('at')})) AS lo, date_trunc('month', MAX(${sqlLocal('at')})) AS hi FROM src)
        SELECT to_char(m, 'YYYY-MM-DD') AS month, COALESCE(SUM(src.v), 0)::bigint AS total
          FROM bounds, generate_series(bounds.lo, bounds.hi, interval '1 month') m
-         LEFT JOIN src ON date_trunc('month', src.at) = m
+         LEFT JOIN src ON date_trunc('month', ${sqlLocal('src.at')}) = m
         GROUP BY m ORDER BY m`, ...params);
     return rows.map((r) => [monthLabel(r.month), Number(r.total)]);
   }

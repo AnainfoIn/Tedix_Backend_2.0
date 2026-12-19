@@ -30,11 +30,14 @@ import { correctAnswerOf } from '../lesson/grading';
 import { OptionKeys } from '../lesson/option-keys';
 import { ImageLinks, toPublic, withImages } from '../lesson/public-view';
 import { SponsorsService } from '../sponsors/sponsors.service';
-import { XpService } from '../xp/xp.service';
+import { BASE_XP, XpService } from '../xp/xp.service';
 import type { claimSchema, resultsQuery } from './campaign-arena.schemas';
 import { CAMPAIGN_QUESTION_COUNT, campaignPlanOf, readStoredPlan, StoredPlan, storedPlanOf } from './campaign-plan';
 import {
   ACCESS_MESSAGE,
+  PROFILE_FIELDS,
+  ProfileField,
+  profileMessage,
   AccessState,
   accessOf,
   ArenaInfo,
@@ -115,7 +118,7 @@ interface Audience {
   language: bigint | null;
 }
 
-const entryXpOf = (arena: ArenaInfo) => Prisma.sql`(SELECT COALESCE(SUM(ap.xp), 0)::int FROM bx_block_educational_gamification_accounts_event_points ap
+const entryXpOf = (arena: ArenaInfo) => Prisma.sql`(SELECT COALESCE(SUM(${BASE_XP}), 0)::int FROM bx_block_educational_gamification_accounts_event_points ap
      JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id
     WHERE ap.account_id = s.account_id AND e.key = ${arena.entryKey}
       AND ap.metadata->>'source_type' = 'ArenaSession' AND ap.metadata->>'source_id' = s.id::text)`;
@@ -229,18 +232,30 @@ export class CampaignArenaService {
   // ------------------------------------------------------------------ entry
 
   /**
-   * The student's entry state for the arena: subscriptions (Paid, Learning), free entries (Periodic). Every Shadow the
-   * student unlocked counts, as Rails (profile `shadows_unlocked`: account.shadows.count). account_shadows.active is not
-   * "unlocked": it is the old app's "activated" power, false on every Shadow a claim gives.
+   * The student's entry state for the arena: the profile (first name, last name, city, school), Premium (Paid, or Learning:
+   * 1000 XP), free entries (Periodic) and Shadows (Special). Every Shadow the student unlocked counts, as Rails (profile
+   * `shadows_unlocked`: account.shadows.count). account_shadows.active is not "unlocked": it is the old app's "activated"
+   * power, false on every Shadow a claim gives.
    */
   async access(kind: ArenaKind, accountId: bigint, db: Db = this.prisma) {
     const arena = ARENAS[kind];
     const [a] = await db.$queryRaw<Row[]>`
-      SELECT COALESCE(a.payment_premium, false) AS paid, COALESCE(a.total_xp, 0)::int AS total_xp, COALESCE(a.freemium_arena_attempts_count, 0)::int AS free_used,
-        (SELECT COUNT(*)::int FROM account_shadows sh WHERE sh.account_id = a.id) AS shadows
-      FROM accounts a WHERE a.id = ${accountId}`;
+      SELECT COALESCE(a.payment_premium, false) AS paid, COALESCE(a.total_xp, 0)::int AS total_xp,
+        COALESCE(a.freemium_arena_attempts_count, 0)::int AS free_used,
+        (SELECT COUNT(*)::int FROM account_shadows sh WHERE sh.account_id = a.id) AS shadows,
+        COALESCE(NULLIF(btrim(p.first_name), ''), NULLIF(btrim(a.first_name), '')) IS NOT NULL AS has_first_name,
+        COALESCE(NULLIF(btrim(p.last_name), ''), NULLIF(btrim(a.last_name), '')) IS NOT NULL AS has_last_name,
+        (p.city_id IS NOT NULL OR NULLIF(btrim(p.city), '') IS NOT NULL) AS has_city,
+        (p.school_id IS NOT NULL OR NULLIF(btrim(p.school), '') IS NOT NULL) AS has_school
+      FROM accounts a
+      LEFT JOIN LATERAL (SELECT first_name, last_name, city_id, city, school_id, school FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) p ON true
+      WHERE a.id = ${accountId}`;
     if (!a) throw new AppError(401, 'SESSION_REVOKED');
-    return accessOf(arena, { paymentPremium: !!a.paid, totalXp: a.total_xp, shadows: a.shadows, freeEntriesUsed: a.free_used });
+    const has: Record<ProfileField, boolean> = { firstName: !!a.has_first_name, lastName: !!a.has_last_name, city: !!a.has_city, school: !!a.has_school };
+    return accessOf(arena, {
+      paymentPremium: !!a.paid, totalXp: a.total_xp, shadows: a.shadows, freeEntriesUsed: a.free_used,
+      profileMissing: PROFILE_FIELDS.filter((f) => !has[f]),
+    });
   }
 
   // ------------------------------------------------------------------ campaigns
@@ -523,9 +538,11 @@ export class CampaignArenaService {
         const plan = await this.planOf(tx, campaign);
         if (!plan) return { sessionId: null, resumed: false, available: false };
 
-        // The entry was taken with attempt 1: the next ones need no subscription and no free entry.
+        // The profile is checked for every new attempt; the entry (Premium, free entry, Shadows) was taken with attempt 1:
+        // the next ones need nothing more.
         const entering = used === 0;
         const access = await this.access(kind, accountId, tx);
+        if (!access.profile.complete) return { profile: access.profile.missing };
         if (entering && !access.canEnter) return { payment: access };
         const usesFreeEntry = entering && access.usesFreeEntry;
 
@@ -586,8 +603,18 @@ export class CampaignArenaService {
         ...(n.reason === 'not_started' ? { startsInSeconds: [String(n.startsIn)], startsAt: [n.startsAt] } : {}),
       });
     }
+    if ('profile' in outcome && outcome.profile) {
+      throw new AppError(403, 'PROFILE_REQUIRED', profileMessage(arena, outcome.profile), { missing: outcome.profile });
+    }
     if ('payment' in outcome && outcome.payment) {
       const p = outcome.payment;
+      if (p.reason === 'SHADOWS_REQUIRED') {
+        throw new AppError(403, 'SHADOWS_REQUIRED', ACCESS_MESSAGE.SHADOWS_REQUIRED, {
+          reason: [p.reason],
+          shadows: [String(p.subscription.learningProgress.shadows)],
+          shadowsNeeded: [String(p.subscription.learningProgress.shadowsNeeded)],
+        });
+      }
       throw new AppError(402, 'PAYMENT_REQUIRED', ACCESS_MESSAGE[p.reason as keyof typeof ACCESS_MESSAGE], {
         reason: [p.reason],
         freeEntriesUsed: [String(p.freeEntries.used)],
@@ -792,18 +819,24 @@ export class CampaignArenaService {
 
   /**
    * The campaign's leaderboard: each student once, with their best attempt; score (joining XP not counted), then time, lowest
-   * first. Live while the campaign runs (an attempt in progress counts with what it has so far); once its results are built,
-   * the official one. The top 50 and the student's own row.
+   * first. Shown only once the campaign has ended or was closed (LEADERBOARD_NOT_READY before: while it is live the student
+   * sees only their own score and league, in the campaign); right after the end it is built from the attempts, then the
+   * official one once the results are built. The top 50 and the student's own row.
    */
   async leaderboard(kind: ArenaKind, accountId: bigint, campaignId: bigint) {
     const arena = ARENAS[kind];
     await this.ready(arena);
     const audience = await this.audienceOf(this.prisma, accountId);
     const [c] = await this.prisma.$queryRaw<Row[]>`
-      SELECT c.id, c.name, c.status, c.leaderboard_finalized, c.question_plan, c.results_version, (c.to_date <= ${NOW}) AS ended FROM campaigns c
+      SELECT c.id, c.name, c.status, c.leaderboard_finalized, c.question_plan, c.results_version, c.to_date, (c.to_date <= ${NOW}) AS ended FROM campaigns c
       WHERE c.id = ${campaignId} AND c.arena_type = ${kind} AND c.status <> ${CAMPAIGN_STATUS.draft}
         AND (${audienceOf(audience)} OR EXISTS (SELECT 1 FROM arena_sessions s WHERE s.campaign_id = c.id AND s.account_id = ${accountId}))`;
     if (!c) throw notFound(`${arena.label} competition`);
+    if (c.status !== CAMPAIGN_STATUS.closed && !c.ended && !c.leaderboard_finalized) {
+      throw new AppError(409, 'LEADERBOARD_NOT_READY', `The leaderboard of this ${arena.label} competition is shown once it has ended.`, {
+        ...(c.to_date ? { endsAt: [(c.to_date as Date).toISOString()] } : {}),
+      });
+    }
     const finalized = !!c.leaderboard_finalized;
     const questions = readStoredPlan(c.question_plan)?.slots.length ?? CAMPAIGN_QUESTION_COUNT;
     if (!finalized && c.results_version != null && (c.ended || c.status === CAMPAIGN_STATUS.closed)) this.results.kick([c.id]);

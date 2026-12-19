@@ -1,44 +1,31 @@
-import { Body, Delete, Get, Param, Post, Query } from '@nestjs/common';
+import { Get, Param, Query } from '@nestjs/common';
 import { parseId } from '../../common/list-query';
 import { AdminController } from '../admin-controller.decorator';
 import { RequirePermission } from '../ability/require-permission.decorator';
 import { WeeklyChallengeExercisesService } from './weekly-challenge-exercises.service';
 
-/** Exercises picked for weekly challenges. /admin/api/weekly-challenge-exercises */
+/** The AHA exercise of weekly challenges. /admin/api/weekly-challenge-exercises */
 @AdminController('weekly-challenge-exercises')
 export class WeeklyChallengeExercisesController {
   constructor(private readonly service: WeeklyChallengeExercisesService) {}
 
-  /** Draft weekly challenges exercises can be added to. ?lessonId= keeps only that lesson's. */
-  @Get('drafts')
+  /** A grade's units with AHA exercises: ?gradeId= (required). */
+  @Get('units')
   @RequirePermission('read', 'weekly_challenges')
-  drafts(@Query('lessonId') lessonId?: string) {
-    return this.service.drafts(lessonId ? Number(parseId(lessonId)) : undefined);
+  units(@Query('gradeId') gradeId?: string) {
+    return this.service.ahaUnits(Number(parseId(gradeId ?? '')));
   }
 
-  /** A lesson's exercises with their Challenge tick, question / review state and the other weekly challenges using them. ?exclude= leaves out the challenge being edited. */
-  @Get('lesson/:lessonId')
+  /** A unit's AHA exercises for the weekly challenge form (Grade › Unit › exercise). ?exclude= leaves out the challenge being edited. */
+  @Get('unit/:unitId')
   @RequirePermission('read', 'weekly_challenges')
-  lessonExercises(@Param('lessonId') lessonId: string, @Query('exclude') exclude?: string) {
-    return this.service.lessonExercises(Number(parseId(lessonId)), exclude ? Number(parseId(exclude)) : undefined);
-  }
-
-  /** Body: { exerciseIds: number[], weeklyChallengeId?: number } — none means a new Draft. */
-  @Post('export')
-  @RequirePermission('manage', 'weekly_challenges')
-  export(@Body() body: Record<string, any>) {
-    return this.service.export(body ?? {});
+  unitAha(@Param('unitId') unitId: string, @Query('exclude') exclude?: string) {
+    return this.service.unitAha(Number(parseId(unitId)), exclude ? Number(parseId(exclude)) : undefined);
   }
 
   @Get(':id')
   @RequirePermission('read', 'weekly_challenges')
   list(@Param('id') id: string) {
     return this.service.list(Number(parseId(id)));
-  }
-
-  @Delete(':id/:exerciseId')
-  @RequirePermission('manage', 'weekly_challenges')
-  remove(@Param('id') id: string, @Param('exerciseId') exerciseId: string) {
-    return this.service.remove(Number(parseId(id)), Number(parseId(exerciseId)));
   }
 }

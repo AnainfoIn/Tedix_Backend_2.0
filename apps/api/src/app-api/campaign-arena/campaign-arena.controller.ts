@@ -8,7 +8,7 @@ import { ErrorCode } from '../common/app-error';
 import { EXERCISE_DOCS, EXERCISE_ERRORS, exerciseActionErrors } from '../common/exercise-session.docs';
 import { ApiData, ApiDataExamples, ApiErrors, ApiJsonBody, jsonSchema, parseOrThrow, ZodPipe } from '../common/validation';
 import { ARENA_EXAMPLES as EX } from './campaign-arena.examples';
-import { ARENAS, ArenaKind, LEARNING_SUBSCRIPTION_SHADOWS, LEARNING_SUBSCRIPTION_XP, MAX_ATTEMPTS, PERIODIC_FREE_ENTRIES } from './campaign-arena.rules';
+import { ARENAS, ArenaKind, LEARNING_SUBSCRIPTION_XP, MAX_ATTEMPTS, PERIODIC_FREE_ENTRIES, SPECIAL_ARENA_SHADOWS } from './campaign-arena.rules';
 import {
   accessSchema,
   actionResultSchema,
@@ -35,10 +35,11 @@ type E = [number, ErrorCode, string];
 const NOT_READY: E = [503, 'NEEDS_DB_CHANGE', 'Database changes 007, 012, 014 and 018 are not applied'];
 const { notFound: NOT_FOUND, closed: CLOSED, afterRetry: AFTER_RETRY } = EXERCISE_ERRORS;
 const ACTION = exerciseActionErrors(NOT_READY, EXERCISE_ERRORS.notCurrent);
-const SUBSCRIPTION = `a Paid subscription or the Learning subscription (${LEARNING_SUBSCRIPTION_XP} XP and ${LEARNING_SUBSCRIPTION_SHADOWS} Shadows, together); both count the same`;
+const SUBSCRIPTION = `Premium: the Paid Premium or the Learning Premium (${LEARNING_SUBSCRIPTION_XP} XP); both count the same`;
+const PROFILE = 'First name, last name, city and school must be set in the profile (checked for every new attempt). ';
 const ENTRY: Record<ArenaKind, string> = {
-  periodic: `Entry: ${PERIODIC_FREE_ENTRIES} free entries per account for life (one per competition, whatever the attempts); after them ${SUBSCRIPTION}. A subscriber never uses a free entry. `,
-  special: `Entry: ${SUBSCRIPTION} is required; there are no free entries. `,
+  periodic: `${PROFILE}Entry: ${PERIODIC_FREE_ENTRIES} free competitions per account for life (one per competition, whatever the attempts); after them ${SUBSCRIPTION}. A Premium student never uses a free entry. `,
+  special: `${PROFILE}Entry: ${SUBSCRIPTION}, AND ${SPECIAL_ARENA_SHADOWS} unlocked Shadows; there are no free entries. `,
 };
 const ATTEMPTS =
   `Up to ${MAX_ATTEMPTS} attempts per competition while it is live, one after the other; the BEST one counts (highest score, then lowest time). Starting uses the attempt, however it ends. `;
@@ -129,11 +130,16 @@ function arenaController(kind: ArenaKind): Type<unknown> {
     @ApiOperation({
       summary: `${label} leaderboard`,
       description:
-        'Each student once, with their best attempt: score (the joining XP does not count), then time, lowest first. Live while the competition runs (an attempt in progress counts with what it has); ' +
-        'final (`finalized`) once it ended and its results are built. The top 50 and the student\'s own row.',
+        'Each student once, with their best attempt: score (the joining XP does not count), then time, lowest first. Shown only once the competition has ended or was closed: ' +
+        'while it is live (or before it starts) LEADERBOARD_NOT_READY, and the student sees only their own score and league (in the competition). ' +
+        'Final (`finalized`) once its results are built (a minute or so after the end). The top 50 and the student\'s own row.',
     })
     @ApiData(200, 'The leaderboard', leaderboardSchema, EX.leaderboard)
-    @ApiErrors([[404, 'NOT_FOUND', 'No such competition for this student'], NOT_READY])
+    @ApiErrors([
+      [404, 'NOT_FOUND', 'No such competition for this student'],
+      [409, 'LEADERBOARD_NOT_READY', 'Not ended yet: `errors.endsAt`'],
+      NOT_READY,
+    ])
     async leaderboard(@Param() params: Record<string, string>, @CurrentPrincipal() me: AppPrincipal) {
       const { campaignId } = parseOrThrow(campaignParam, params);
       return { data: await this.service.leaderboard(kind, me.accountId, BigInt(campaignId)) };
@@ -154,12 +160,14 @@ function arenaController(kind: ArenaKind): Type<unknown> {
         ENTRY[kind] +
         CLOCKS +
         'Checked in this order, nothing created or used before all pass: the attempt asked for is the next one, live (CAMPAIGN_NOT_AVAILABLE, with the countdown when not started), questions available ' +
-        '(HTTP 200 `availability` NO_QUESTIONS, `session: null`), entry for attempt 1 (PAYMENT_REQUIRED).',
+        '(HTTP 200 `availability` NO_QUESTIONS, `session: null`), the profile (PROFILE_REQUIRED), entry for attempt 1 (PAYMENT_REQUIRED' + (kind === 'special' ? ', SHADOWS_REQUIRED' : '') + ').',
     })
     @ApiBody({ required: false, schema: jsonSchema(startSchema) })
     @ApiData(201, 'Created (200 when resumed, or NO_QUESTIONS)', startResultSchema, EX.start)
     @ApiErrors([
-      [402, 'PAYMENT_REQUIRED', `A subscription is needed: \`errors.reason\` ${kind === 'periodic' ? 'FREE_ENTRIES_USED' : 'SUBSCRIPTION_REQUIRED'}; show the paywall (GET /${base}/access)`],
+      [402, 'PAYMENT_REQUIRED', `Premium is needed: \`errors.reason\` ${kind === 'periodic' ? 'FREE_ENTRIES_USED' : 'SUBSCRIPTION_REQUIRED'}; show the paywall (GET /${base}/access)`],
+      [403, 'PROFILE_REQUIRED', 'First name, last name, city or school missing: `errors.missing` (firstName, lastName, city, school); show the profile form'],
+      ...(kind === 'special' ? [[403, 'SHADOWS_REQUIRED', `Premium, but fewer than ${SPECIAL_ARENA_SHADOWS} Shadows: \`errors.shadows\`, \`errors.shadowsNeeded\``] as E] : []),
       [404, 'NOT_FOUND', 'No such published competition for this student'],
       [409, 'ALREADY_ATTEMPTED', 'Already played, and not the next attempt asked for, or none left: `errors.attemptsUsed`, `errors.attemptsLeft`, `errors.nextAttempt` (when one is left), `errors.sessionId` and `errors.endedReason` of the last one'],
       [409, 'CAMPAIGN_NOT_AVAILABLE', 'Not live: `errors.reason` not_started (with `errors.startsInSeconds`, `errors.startsAt`), ended or closed'],

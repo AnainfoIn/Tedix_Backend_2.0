@@ -18,10 +18,11 @@ const INK_MUTED = '#898781';
 const GRID = '#e6e5e0';
 const TONES = { good: '#0ca30c', warn: '#c98500', bad: '#d03b3b' } as const;
 const EMPTY = 'No data for this period yet.';
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => dayIso(); // India time
 
 /** Menu entries of the Analytics group, in the old ActiveAdmin priority order. */
 import { ANALYTICS_PAGES } from './pages';
+import { dayIso } from '../time';
 
 export { ANALYTICS_PAGES };
 

@@ -33,7 +33,7 @@ export const summarySchema = z.object({
     example: null,
   }),
   unitId: z.number().int().meta({ example: 7 }),
-  xpEarned: sessionFields.xpEarned.meta({ description: 'Base XP of this run: joining + answers (before booster and shield)', example: 40 }),
+  xpEarned: sessionFields.xpEarned.meta({ description: 'Base XP of this run: joining + answers (before a Shield multiplies it)', example: 40 }),
   targetCorrect: z.number().int().meta({ description: 'Correct answers that earn the Shadow: always 10', example: 10 }),
   progress: progressSchema.extend({
     stillPossible: z.boolean().meta({ description: 'false: the remaining exercises can no longer reach targetCorrect (the run goes on, without the Shadow)', example: true }),

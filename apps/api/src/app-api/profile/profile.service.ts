@@ -25,7 +25,8 @@ export class ProfileService {
     private readonly emailChange: EmailChangeService,
   ) {}
 
-  async me(accountId: bigint) {
+  /** `guest`: the caller is a guest (Guest Flow): `isGuest` in the answer. */
+  async me(accountId: bigint, guest = false) {
     const [r] = await this.prisma.$queryRaw<Row[]>`
       SELECT a.id, a.email, a.total_xp, a.medals, a.learning_premium, a.payment_premium, a.login_count, a.last_sign_in_at, a.previous_sign_in_at,
              a.onboarding_challenge_completed, a.tedix_discovery_completed, a.streak_active_dates,
@@ -49,6 +50,7 @@ export class ProfileService {
     const favoriteColor = r.favorite_color?.trim() || null;
     return {
       id: Number(r.id),
+      isGuest: guest,
       email: r.email,
       userName: r.user_name ?? null,
       firstName: r.first_name ?? null,

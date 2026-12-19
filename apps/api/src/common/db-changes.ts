@@ -29,6 +29,10 @@ const CHECKS: Record<string, string> = {
   weeklyExercises: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'weekly_challenges' AND column_name = 'exercise_ids') AS ok`,
   // 013: weekly_challenge_session_items (+ weekly_challenge_sessions.flow_version, paused_at...): the Weekly Challenge flow; needs 007 and 010
   weeklyChallengeFlow: `SELECT to_regclass('weekly_challenge_session_items') IS NOT NULL AND to_regclass('content_versions') IS NOT NULL AS ok`,
+  // 021: share_records.reward_key (+ request_id, flow, session_id, exercise_id): sharing XP
+  shares: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'share_records' AND column_name = 'reward_key') AS ok`,
+  // 016: account_shields.xp_multiplier (the multiplier of a Shield activation)
+  shieldActivations: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'account_shields' AND column_name = 'xp_multiplier') AS ok`,
   // 014: campaigns.question_plan (+ one 2.0 arena session per student and campaign): Periodic and Special Arena; needs 007 and 012
   // 015: app_auth_tokens.new_email (+ purpose 'email_change'): login email change links; needs 006
   accountEdit: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'app_auth_tokens' AND column_name = 'new_email') AS ok`,

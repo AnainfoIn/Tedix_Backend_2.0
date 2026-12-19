@@ -1,7 +1,7 @@
 -- 017 Read-only check before up.sql. Run it as the API's database user (the DATABASE_URL of the 2.0 API).
 --   psql "$DATABASE_URL" -f check-before.sql
 --
--- 1. ready_not_applied_yet, change_008_applied, change_011_applied and knows_romania_time must be t.
+-- 1. ready_not_applied_yet, change_008_applied, change_011_applied and knows_india_time must be t.
 -- 2. can_alter_tables: ALTER TABLE needs the OWNER of puzzle_mix_sessions and puzzle_mix_session_items.
 --    t: run up.sql as this user.  f: run up.sql as the owner shown (or a superuser), then give the API user access
 --    to the new table (docs/DB_CHANGES.md, 017).
@@ -9,7 +9,7 @@
 SELECT to_regclass('public.puzzle_mix_session_lessons') IS NULL AS ready_not_applied_yet,
        to_regclass('public.puzzle_mix_session_items') IS NOT NULL AS change_008_applied,
        to_regclass('public.index_puzzle_mix_sessions_one_open_run') IS NOT NULL AS change_011_applied,
-       EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = 'Europe/Bucharest') AS knows_romania_time;
+       EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = 'Asia/Kolkata') AS knows_india_time;
 
 SELECT current_user AS run_as, t.tablename, t.tableowner,
        (pg_has_role(current_user, t.tableowner, 'MEMBER') OR (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)) AS can_alter_tables

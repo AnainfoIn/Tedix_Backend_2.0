@@ -160,9 +160,11 @@ export const LEADERSHIP: ResourceDef[] = [
     defaultSort: { field: 'id', order: 'DESC' },
     fields: [
       { name: 'title', label: 'Name', type: 'string', required: true, min: 2, max: 100, unique: {}, filter: true },
-      { name: 'weekStartDate', label: 'Start date', type: 'datetime', required: true, filter: true },
-      { name: 'weekEndDate', label: 'End date', type: 'datetime', required: true, filter: true },
-      ...CONTENT_REFS,
+      // Set by the server: the upcoming Monday to Sunday (admin/weekly-challenges/weekly-challenge-lifecycle.ts).
+      { name: 'weekStartDate', label: 'Start date', type: 'datetime', form: false, filter: true },
+      { name: 'weekEndDate', label: 'End date', type: 'datetime', form: false, filter: true },
+      // Taken from the one AHA exercise picked (exerciseIds; admin/weekly-challenges/weekly-challenge-exercises.rules.ts).
+      ...CONTENT_REFS.map((f) => ({ ...f, required: false, form: false })),
       { name: 'status', type: 'enum', choices: STATUS_CHOICES, required: true, defaultValue: 0, filter: true },
       // How many times students played it: 0 means a closed or ended one can still be edited.
       { name: 'played', label: 'Times played', expr: '(SELECT COUNT(*)::int FROM weekly_challenge_sessions s WHERE s.weekly_challenge_id = t.id)', type: 'integer', form: false, list: false },

@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { FieldErrors, throwIfErrors } from '../../common/validation-error';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService, UploadedFile } from '../../storage/storage.service';
+import { sqlDayEnd, sqlDayStart } from '../../common/time-zone';
 
 /**
  * Port of the ActiveAdmin "Notifications" page (app/admin/notifications.rb) and
@@ -18,7 +19,6 @@ const PUSH = 'BxBlockNotifications::AdminPushNotification';
 const EMAIL = 'BxBlockNotifications::AdminEmailNotification';
 
 export const SCHEDULE_TYPES = ['now', 'once', 'daily', 'weekly', 'monthly'];
-const SCHEDULE_LABELS: Record<string, string> = { now: 'Run Now', once: 'Schedule Once', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' };
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 /** targeting_settings keys, the panel field that edits each, and the label in summaries. */
@@ -102,8 +102,10 @@ export class NotificationsService {
     for (const [field, column] of [['scheduleTime', 'schedule_time'], ['createdAt', 'created_at']]) {
       const from = query.filters[`${field}_gte`];
       const to = query.filters[`${field}_lte`];
-      if (typeof from === 'string' && /^\d{4}-\d{2}-\d{2}/.test(from)) conds.push(`n.${column} >= ${add(from)}::timestamp`);
-      if (typeof to === 'string' && /^\d{4}-\d{2}-\d{2}/.test(to)) conds.push(`n.${column} < ${add(to.slice(0, 10))}::date + 1`);
+      // Whole days, India time (the columns hold UTC wall clock, as Rails); a full date-time is taken as it is.
+      if (typeof from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(from)) conds.push(`n.${column} >= ${sqlDayStart(add(from))}`);
+      else if (typeof from === 'string' && /^\d{4}-\d{2}-\d{2}/.test(from)) conds.push(`n.${column} >= ${add(from)}::timestamp`);
+      if (typeof to === 'string' && /^\d{4}-\d{2}-\d{2}/.test(to)) conds.push(`n.${column} < ${sqlDayEnd(add(to.slice(0, 10)))}`);
     }
     const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
     const sortable: Record<string, string> = { id: 'n.id', status: 'n.status', createdAt: 'n.created_at', scheduleTime: 'n.schedule_time' };
@@ -432,11 +434,12 @@ export class NotificationsService {
       account_ids: accountIds,
       status,
       schedule_type: scheduleType,
-      schedule_time: scheduleTime,
+      // UTC wall clock as text (as Rails): a Date parameter would be shifted by the database session's time zone.
+      schedule_time: scheduleTime ? (scheduleTime as Date).toISOString() : null,
       recurrence_interval: recurrenceInterval,
       recurrence_weekday: JSON.stringify(weekdays),
       recurrence_day_of_month: recurrenceDay,
-      end_time: endTime,
+      end_time: endTime ? (endTime as Date).toISOString() : null,
     };
     const casts: Row = { targeting_settings: 'jsonb', account_ids: 'int4[]', recurrence_weekday: 'jsonb', schedule_time: 'timestamp', end_time: 'timestamp', recurrence_interval: 'int4', recurrence_day_of_month: 'int4' };
     const keys = Object.keys(columns);

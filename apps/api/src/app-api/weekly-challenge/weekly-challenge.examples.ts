@@ -18,15 +18,21 @@ export const weeklySession = (o: Record<string, unknown> = {}) => ({
 });
 const exercises = exerciseListExample({ lessonId: 41 });
 const progress = {
-  month: '2026-12',
+  rule: 'TWO_CONSECUTIVE_CORRECT',
   timeZone: 'Asia/Kolkata',
-  completedChallenges: 3,
   challengesPerShadow: 2,
   progressToNextShadow: 1,
+  recent: [
+    { challengeId: 10, title: 'Fractions week', weekStartDate: '2026-12-20T18:30:00.000Z', weekEndDate: '2026-12-27T18:29:59.000Z', result: 'CORRECT' },
+    { challengeId: 11, title: 'Decimals week', weekStartDate: '2026-12-27T18:30:00.000Z', weekEndDate: '2027-01-03T18:29:59.000Z', result: 'CORRECT' },
+    { challengeId: 12, title: 'Ratios week', weekStartDate: '2027-01-03T18:30:00.000Z', weekEndDate: '2027-01-10T18:29:59.000Z', result: 'CORRECT' },
+  ],
   shadowsEarned: 1,
   shadowsClaimed: 0,
   unclaimedShadows: 1,
   canClaim: true,
+  month: '2027-01',
+  completedChallenges: 1,
 };
 const ended = (endedReason: string, status: string, o: Record<string, unknown> = {}) =>
   weeklySession({ status, endedReason, completedAt: '2026-12-14T10:07:11.000Z', nextExerciseId: null, nextPosition: null, remainingSeconds: 0, ...o });

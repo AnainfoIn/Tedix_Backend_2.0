@@ -67,10 +67,10 @@ export const summarySchema = z.object({
       example: null,
     }),
     lessonsUsedToday: z.array(z.number().int()).meta({
-      description: 'Lessons of the run that already gave a Shadow on its day: the day it was completed (Romania time), today while it is in progress',
+      description: 'Lessons of the run that already gave a Shadow on its day: the day it was completed (India time), today while it is in progress',
       example: [],
     }),
-    availableAt: z.string().nullable().meta({ description: 'When these lessons can give a Shadow again (midnight in Romania), when they are all used today', example: null }),
+    availableAt: z.string().nullable().meta({ description: 'When these lessons can give a Shadow again (midnight India time), when they are all used today', example: null }),
   }),
 });
 const puzzleExerciseSchema = exerciseViewSchema.extend({ lessonId: z.number().int().meta({ description: 'The lesson the exercise comes from', example: 42 }) });
@@ -107,7 +107,7 @@ export const lessonsSchema = z.object({
       ...runPoolFields,
       selectable: z.boolean().meta({ description: 'Can be picked in a mix: at least one usable question. `available` says whether it can make a run alone' }),
       shadowUnlocked: z.boolean().meta({ description: 'This lesson already gave a Shadow, on any day' }),
-      shadowUsedToday: z.boolean().meta({ description: 'It gave a Shadow today (Romania time): playing it still gives XP' }),
+      shadowUsedToday: z.boolean().meta({ description: 'It gave a Shadow today (India time): playing it still gives XP' }),
       shadowAvailableAt: z.string().nullable().meta({ description: 'When it can give a Shadow again; null when it can today' }),
       completedRuns: z.number().int(),
       activeSessionId: z.number().int().nullable().meta({ description: 'The run in progress of this lesson alone, to resume' }),

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
+import { safeHtml } from '../info/safe-html';
 
 type Tx = Prisma.TransactionClient;
 type Row = Record<string, any>;
@@ -75,7 +76,7 @@ export class ShadowRewardService {
         id: Number(out.shadow.id),
         name: out.shadow.name,
         tagline: out.shadow.tagline,
-        content: out.shadow.content,
+        content: safeHtml(out.shadow.content),
         shadowCategoryId: Number(out.shadow.shadow_category_id),
         shadowCategoryName: out.shadow.category_name,
         imageUrl: blob ? urls.get(String(blob.blob_id)) ?? null : null,

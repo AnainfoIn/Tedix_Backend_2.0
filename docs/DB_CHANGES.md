@@ -32,10 +32,13 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 013 | Weekly Challenge flow: frozen exercises per session, one session per student and challenge (needs 007, 010) | not applied yet | not applied yet |
 | 014 | Periodic / Special Arena: each campaign's 20 frozen questions, one 2.0 session per student and campaign (needs 012) | not applied yet | not applied yet |
 | 015 | Account editing: login email change links (needs 006) | not applied yet | not applied yet |
+| 016 | Shield activations: the multiplier of each activation | not applied yet | not applied yet |
 | 017 | Puzzle Mix with several lessons, one Shadow per lesson per day (needs 008, 011) | not applied yet | not applied yet |
 | 018 | Periodic / Special Arena: 3 attempts, leagues, results built by the API (needs 014) | not applied yet | not applied yet |
+| 020 | Weekly Challenge: one challenge per grade and week (unique index) | not applied yet | not applied yet |
+| 021 | Sharing XP: share_records request id, flow, session, exercise, reward key (+ 2 unique indexes) | not applied yet | not applied yet |
 
-016 (Shield activations) is separate work, not in this branch yet; 017 and 018 do not need it.
+016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
@@ -853,7 +856,7 @@ or deleted; Rails ignores all of it.
 
 | Object | Purpose |
 | --- | --- |
-| `puzzle_mix_session_lessons` | The lessons of a run, one row each: position (curriculum order), `planned_questions`, and, once its Shadow is claimed, `shadow_day` (date, Romania time) and `shadow_reward` (`shadow`, or `xp` when every Shadow was unlocked: it limits the 50 XP to once a day). Deleted with its session |
+| `puzzle_mix_session_lessons` | The lessons of a run, one row each: position (curriculum order), `planned_questions`, and, once its Shadow is claimed, `shadow_day` (date, India time) and `shadow_reward` (`shadow`, or `xp` when every Shadow was unlocked: it limits the 50 XP to once a day). Deleted with its session |
 | `index_puzzle_mix_session_lessons_one_shadow_a_day` | Unique (account, lesson, `shadow_day`): the database itself refuses a second Shadow of a lesson on one day |
 | `index_puzzle_mix_session_lessons_on_account_and_day`, `..._on_lesson` | The daily XP check; the admin's "is this lesson used" check |
 | `puzzle_mix_session_items.lesson_id` | The lesson of each question. Empty on older rows: the session's lesson |
@@ -861,7 +864,7 @@ or deleted; Rails ignores all of it.
 | `index_puzzle_mix_sessions_one_open_run` | Replaced: one open 2.0 run per student and selection (was: per lesson) |
 
 `puzzle_mix_sessions.lesson_id` stays required: the first lesson with a question in the run. Every existing run, Rails' included,
-gets one row in the new table; a Shadow it gave counts for the Romanian day it was completed.
+gets one row in the new table; a Shadow it gave counts for the day (India time) it was completed.
 
 ### Order of steps
 
@@ -1087,3 +1090,124 @@ On a throwaway copy of the prod data (Postgres 16): check-before, up, verify, a 
 up again, verify. `test/guest.e2e-spec.ts` (25 tests, on `db/rails-full-schema.sql` with 001 to 019) covers the 3 minutes, the AHA
 XP, registration by email and Google, login with an existing account, Start over and the cleanup: links at and after the
 deadline, locks, unknown tables, foreign keys, polymorphic rows, a failure mid-delete, two cleanups and two starts at once.
+
+## 020 Weekly Challenge: one per grade and week
+
+The 2.0 admin API saves a weekly challenge's week as Monday 00:00 to Sunday 23:59:59 and refuses a second challenge for a grade
+whose week is taken: a draft, scheduled, live or closed one keeps its week (a closed one is never replaced). **Additive:** one
+unique index, `index_weekly_challenges_one_per_grade_week` on `weekly_challenges (category_id, week_start_date)`, so two admins
+saving the same grade and week at the same moment cannot both succeed. No row or column changes; the API works the same before
+and after it.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/020-weekly-challenge-grade-week
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+
+# 0. Which database? Stop if it is not the one you mean
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port')
+echo "database=$DB port=$PORT"
+
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-020-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && ls -lh "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+
+# 2. Check (read-only): t | user | owner | (t or f) | 0, then no rows
+psql "$DATABASE_URL" -f $C/check-before.sql
+
+# 3. Apply (can_create_index f: as the owner or the superuser)
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 < $C/up.sql
+
+# 4. Verify (read-only): t | {category_id,week_start_date}
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+If step 2 shows duplicates (two challenges of one grade with the same week start), `up.sql` refuses to run and changes nothing:
+fix them by hand first (only an old Draft is safe to delete). Undo: `down.sql` the same way as step 3.
+
+### How it was tested
+
+On a throwaway copy of the prod data (Postgres 16, 4 weekly challenges, no duplicates): check-before, up, verify, a second up
+refused, a duplicate insert refused, down, a duplicate inserted, up refused with check-before listing it.
+
+## 016 Shield activations (the multiplier of an activation)
+
+Needed by `POST /api/v1/shields/{id}/activate` (see APP_API.md, "Activate a Shield"). `-- @kind additive`: one nullable column on the
+Rails table `account_shields`, without a default; no existing row is changed. Needs no other change.
+
+### What `up.sql` does
+
+| Object | Purpose |
+| --- | --- |
+| `account_shields.xp_multiplier` (integer, nullable) | The Shield's multiplier when the student activated it. NULL: not activated by 2.0; the Shield's own multiplier is then used |
+
+A Shield is claimed once and activated once per student, so its one `account_shields` row (unique per account and Shield) is the record
+of the activation: `shield_id`, `xp_multiplier`, `activated_at`, `active_until`, `active`. Rails ignores the new column.
+
+### Who runs it
+
+`ALTER TABLE` needs the **owner** of `account_shields` (on the local copy of prod data probably `rails`); `check-before.sql` shows it,
+and the privileges the API needs (all must be `t`).
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+# 1. Backup first (pg_dump of the server's major version)
+# 2. Check, as the API user (read-only)
+psql "$DATABASE_URL" -f db/changes/016-shield-activations/check-before.sql
+# 3. Apply, as the owner of account_shields
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/changes/016-shield-activations/up.sql
+# 4. Verify, as the API user (read-only): t | t | 0
+psql "$DATABASE_URL" -f db/changes/016-shield-activations/verify.sql
+```
+
+Until it is applied, activating answers `503 NEEDS_DB_CHANGE`; the Collection, claiming, and the boost of Shields activated by Rails
+work without it. No restart is needed.
+
+### Undo
+
+`down.sql` drops the column. Claims and activations stay; a running boost goes on with the Shield's own multiplier.
+
+### How it was tested
+
+On a throwaway Postgres 16 with `db/rails-full-schema.sql` and every change: check-before, up, verify, a second up refused, down, up
+again; the existing columns of every row identical (md5). `test/collection.e2e-spec.ts` covers activation, boost and expiry. Not run yet
+on a copy of prod data.
+
+## 021 Sharing XP (share_records)
+
+Needed by `POST /api/v1/shares` (see APP_API.md, "Sharing"). **Additive**: five nullable columns and two unique indexes on the Rails
+table `share_records`, and the four Rails share XP events only when missing (10 XP, socializer); no existing row changes.
+
+| Object | Purpose |
+| --- | --- |
+| `share_records.request_id` (uuid) | The app's id of a share request: a repeated request is answered once |
+| `share_records.flow`, `session_id`, `exercise_id` | Which flow, session and exercise the share is about |
+| `share_records.reward_key` | `image:<flow>:<session>:<exercise>` or `result:<flow>:<session>`, on the share that got the XP |
+| `index_share_records_one_request` | Unique `(account_id, request_id)` |
+| `index_share_records_one_reward` | Unique `(account_id, reward_key)` where rewarded: XP once per item |
+| event points `lesson_question_shared`, `lesson_scorecard_shared`, `competition_question_shared`, `competition_scorecard_shared` | Added only when missing (they exist on prod) |
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/021-share-records
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup
+BACKUP=~/before-021-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | user | owner | (t or f) | t | t | count, then the share events
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply as the owner of share_records
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 < $C/up.sql
+# 4. Verify (read-only): 5 | t | t | 4
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+Until it is applied, `POST /shares` answers `503 NEEDS_DB_CHANGE`; nothing else changes. The API user needs INSERT and UPDATE on
+`share_records` and USAGE on its id sequence (check-before shows them). Undo: `down.sql` (the share rows and the XP given stay).
+
+### How it was tested
+
+On a throwaway copy of the prod data (Postgres 16, 53 shares, the four events present): check-before, up (no event added), verify, a
+second up refused, down, up again. `test/weekly-challenge.e2e-spec.ts` (sharing) and `test/guest.e2e-spec.ts` (a guest's shares deleted
+with the guest) cover the API.

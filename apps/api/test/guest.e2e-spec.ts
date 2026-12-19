@@ -129,18 +129,14 @@ describeDb('Guest Flow (e2e)', () => {
     const key = item.content.options.find((o: any) => o.text === 'Yes').key;
     return as(token).post(`${base}/${sessionId}/exercises/${nextExerciseId}/answer`, { requestId: randomUUID(), answer: { optionKeys: [key] } });
   }
+  /**
+   * A live weekly challenge of grade 1 with three exercises of lesson 1, written straight to the table: the admin API now
+   * makes one-AHA-exercise challenges for the upcoming week only, and the app plays both shapes the same way.
+   */
   async function liveChallenge(title: string) {
-    const inMinutes = (m: number) => new Date(Date.now() + m * 60_000).toISOString();
-    const chain = { countryId: 1, categoryId: 1, subCategoryId: 1, courseId: 1, mainId: 1, unitId: 2, lessonId: 1 };
-    const r = await http()
-      .post('/admin/api/weekly_challenges')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ title, weekStartDate: inMinutes(1), weekEndDate: inMinutes(3 * 1440), ...chain, status: 0, exerciseIds: ex[1].slice(0, 3) });
-    expect([r.status, r.body.errors]).toEqual([201, undefined]);
-    const id = r.body.data.id as number;
-    await http().put(`/admin/api/weekly_challenges/${id}`).set('Authorization', `Bearer ${adminToken}`).send({ status: 1 }).expect(200);
-    await x(`UPDATE weekly_challenges SET week_start_date = ${now} - interval '1 minute' WHERE id = ${id}`);
-    return id;
+    const [{ id }] = await q<{ id: bigint }>(`INSERT INTO weekly_challenges (title, country_id, category_id, sub_category_id, course_id, main_id, unit_id, lesson_id, week_start_date, week_end_date, status, exercise_ids, created_at, updated_at)
+      VALUES ('${title}', 1, 1, 1, 1, 1, 2, 1, ${now} - interval '1 minute', ${now} + interval '3 days', 1, ARRAY[${ex[1].slice(0, 3).join(', ')}]::bigint[], ${now}, ${now}) RETURNING id`);
+    return Number(id);
   }
   /** Every row a guest owns, by table (only tables with rows). */
   async function rowsOf(id: bigint) {
@@ -263,6 +259,17 @@ describeDb('Guest Flow (e2e)', () => {
     // Sign-up never takes the reserved domain.
     const start = await http().post('/api/v1/signup/start').send({ email: 'x@guest.invalid', password: 'Tedix2026', passwordConfirmation: 'Tedix2026' });
     expect(start.status).toBe(422);
+  });
+
+  it('GET /me and /me/unit work for a guest (isGuest, its unit), never start the 3 minutes; changing the unit needs an account', async () => {
+    const g = await newGuest();
+    const me = await as(g.access).get('/me');
+    expect([me.status, me.body.data?.isGuest, me.body.data?.grade?.id]).toEqual([200, true, 1]);
+    expect(me.headers['x-guest-remaining-seconds']).toBe('180');
+    const unit = await as(g.access).get('/me/unit');
+    expect([unit.status, unit.body.data?.unit?.id]).toEqual([200, 2]);
+    expect((await guestRow(g.id)).window_started_at).toBeNull();
+    expect((await http().put('/api/v1/me/unit').set('Authorization', `Bearer ${g.access}`).send({ unitId: 2 })).body.code).toBe('ACCOUNT_REQUIRED');
   });
 
   it('AHA: 50 XP once; the 3 minutes start once, on the server clock; other sections need an account', async () => {
@@ -575,6 +582,9 @@ describeDb('Guest Flow (e2e)', () => {
     const key = item.content.options.find((o: any) => o.text === 'Yes').key;
     const wcAnswer = await as(g.access).post(`/weekly-challenge-sessions/${wcView.session.sessionId}/exercises/${item.exerciseId}/answer`, { requestId: randomUUID(), answer: { optionKeys: [key] } });
     expect(wcAnswer.status).toBe(200);
+    // A guest can share too (while its 3 minutes run): the share rows go with the guest.
+    const shared = await as(g.access).post('/shares', { requestId: randomUUID(), type: 'EXERCISE_IMAGE', flow: 'weekly_challenge', sessionId: wcView.session.sessionId, exerciseId: item.exerciseId });
+    expect([shared.status, shared.body.data?.rewarded]).toEqual([200, true]);
     await x(`INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, created_at, updated_at) VALUES ($1, 1, now(), now(), now())`, g.id);
     await x(`INSERT INTO push_notifications (push_notificable_type, push_notificable_id, remarks, created_at, updated_at) VALUES ('AccountBlock::Account', $1, 'hi', now(), now())`, g.id);
     // As on prod: email_notifications has a foreign key to notifications.
@@ -585,7 +595,7 @@ describeDb('Guest Flow (e2e)', () => {
     const before = await rowsOf(g.id);
     for (const t of [
       'lesson_sessions', 'puzzle_mix_sessions', 'puzzle_mix_attempts', 'arena_sessions', 'arena_attempts', 'weekly_challenge_sessions',
-      'bx_block_educational_gamification_accounts_event_points', 'account_shadows', 'push_notifications', 'notifications', 'email_notifications',
+      'bx_block_educational_gamification_accounts_event_points', 'account_shadows', 'push_notifications', 'notifications', 'email_notifications', 'share_records',
       'app_auth_tokens', 'bx_block_profile_profiles', 'app_guest_accounts',
     ]) {
       expect([t, (before[t] ?? 0) > 0]).toEqual([t, true]);

@@ -35,6 +35,10 @@ import { StripeCustomerService } from './account/stripe-customer.service';
 import { ContactService } from './info/contact.service';
 import { ContactController, PagesController } from './info/info.controller';
 import { PagesService } from './info/pages.service';
+import { CollectionController } from './collection/collection.controller';
+import { SharingController } from './sharing/sharing.controller';
+import { SharingService } from './sharing/sharing.service';
+import { CollectionService } from './collection/collection.service';
 import { ProfileController } from './profile/profile.controller';
 import { ProfileService } from './profile/profile.service';
 import { PuzzleMixController } from './puzzle-mix/puzzle-mix.controller';
@@ -64,7 +68,7 @@ import { GuestService } from './guest/guest.service';
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, SharingController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -102,6 +106,8 @@ import { GuestService } from './guest/guest.service';
     CampaignResultsService,
     SponsorsService,
     ShadowRewardService,
+    CollectionService,
+    SharingService,
     CurriculumService,
     GuestAccountsRepository,
     GuestDefaultsService,

@@ -160,12 +160,18 @@ describeDb('Periodic and Special Arena (e2e)', () => {
       const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, created_at, updated_at)
         VALUES ('${who}@tedix.test', '${HASH}', true, 'EmailAccount', 2, 1, 0, 0, ${NOW}, ${NOW}) RETURNING id`);
       accountIds[who] = Number(a.id);
-      await x(`INSERT INTO bx_block_profile_profiles (account_id, user_name, category_id, country_id, created_at, updated_at) VALUES (${a.id}, '${who}', ${grade}, ${country}, ${NOW}, ${NOW})`);
+      // A complete profile (first name, last name, city, school): both arenas need it.
+      await x(`INSERT INTO bx_block_profile_profiles (account_id, user_name, first_name, last_name, city, school, category_id, country_id, created_at, updated_at)
+        VALUES (${a.id}, '${who}', 'First ${who}', 'Last ${who}', 'Cluj-Napoca', 'School 1', ${grade}, ${country}, ${NOW}, ${NOW})`);
     }
     await x(`UPDATE accounts SET payment_premium = true WHERE id = ${accountIds.pay}`);
     await x(`UPDATE accounts SET total_xp = 1200, learning_premium = true WHERE id = ${accountIds.learn}`);
     // As a claim saves them: active = false (only the old app's "activate", here on the first one, set it to true).
     for (let i = 1; i <= 5; i++) await x(`INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, active, created_at, updated_at) VALUES (${accountIds.learn}, ${i}, ${NOW}, ${i === 1}, ${NOW}, ${NOW})`);
+    // The Special Arena players of the later tests have the 5 Shadows it needs besides Premium.
+    for (const who of ['dan', 'eva', 'fay', 'gus', 'hal', 'ivy']) {
+      for (let i = 1; i <= 5; i++) await x(`INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, active, created_at, updated_at) VALUES (${accountIds[who]}, ${i}, ${NOW}, false, ${NOW}, ${NOW})`);
+    }
 
     const dir = join(ROOT, 'db', 'changes');
     for (const change of readdirSync(dir).filter((d) => /^\d{3}-/.test(d)).sort()) {
@@ -282,7 +288,7 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect(row).toEqual({ arena_type: 1, campaign_id: BigInt(p1), free_arena_pass: true, flow_version: 2 });
   });
 
-  it('plays to the end: XP per answer, Rails attempt rows, completed; played once; leaderboard ranks answers XP then time', async () => {
+  it('plays to the end: XP per answer, Rails attempt rows, completed; played once; the leaderboard only after the end, answers XP then time', async () => {
     let last: any;
     for (let i = 0; i < 20; i++) last = (await answer('periodic', 'ana', s1)).body.data;
     expect(last.session).toMatchObject({ status: 'completed', endedReason: 'completed', xp: { entry: 50, answers: 200, total: 250 } });
@@ -301,13 +307,17 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect(done.body).toMatchObject({ code: 'ALREADY_ATTEMPTED', errors: { endedReason: ['completed'] } });
 
     await answer('periodic', 'ben', (await periodic.start('ben', p1)).body.data.session.sessionId);
+    // While it is live the leaderboard is not shown (each student sees their own score and league).
+    const early = await appApi('ben').get(`/periodic-arena/campaigns/${p1}/leaderboard`);
+    expect([early.status, early.body.code, early.body.errors.endsAt.length]).toEqual([409, 'LEADERBOARD_NOT_READY', 1]);
+    await x(`UPDATE campaigns SET to_date = (now() AT TIME ZONE 'UTC') - interval '1 second' WHERE id = ${p1}`);
     const board = (await appApi('ben').get(`/periodic-arena/campaigns/${p1}/leaderboard`)).body.data;
-    expect(board).toMatchObject({ state: 'live', finalized: false, participants: 2 });
+    expect(board).toMatchObject({ state: 'ended', participants: 2 });
     expect(board.entries.map((e: any) => [e.rank, e.userName ?? e.displayName, e.xp])).toEqual([[1, expect.anything(), 200], [2, expect.anything(), 10]]);
     expect(board.me).toMatchObject({ rank: 2, xp: 10, me: true });
   });
 
-  it('Periodic: after 3 free entries a subscription is needed (402, nothing used); Paid and Learning subscribers enter without using free entries', async () => {
+  it('Periodic: after 3 free competitions Premium is needed (402, nothing used); Paid and Learning Premium (1000 XP, no Shadows) enter without free entries', async () => {
     const p2 = await liveCampaign('Arena 2', 'periodic', [1, 2]);
     await x(`UPDATE accounts SET freemium_arena_attempts_count = 3 WHERE id = ${accountIds.cid}`);
     const paywall = await periodic.start('cid', p2);
@@ -315,14 +325,18 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect(paywall.body).toMatchObject({ code: 'PAYMENT_REQUIRED', errors: { reason: ['FREE_ENTRIES_USED'], freeEntriesUsed: ['3'] } });
     expect(await q(`SELECT 1 FROM arena_sessions WHERE account_id = ${accountIds.cid}`)).toEqual([]);
     expect((await appApi('cid').get('/periodic-arena/access')).body.data).toMatchObject({ canEnter: false, reason: 'FREE_ENTRIES_USED' });
-    for (const who of ['pay', 'learn']) {
+    // 1000 XP is Learning Premium, with no Shadow at all.
+    await x(`UPDATE accounts SET total_xp = 1000 WHERE id = ${accountIds.cid}`);
+    expect((await appApi('cid').get('/periodic-arena/access')).body.data).toMatchObject({ canEnter: true, reason: 'SUBSCRIBED', subscription: { learning: true, learningProgress: { shadows: 0, shadowsNeeded: 0 } } });
+    for (const who of ['pay', 'learn', 'cid']) {
       expect((await periodic.start(who, p2)).status).toBe(201);
       const [a] = await q(`SELECT freemium_arena_attempts_count AS n FROM accounts WHERE id = ${accountIds[who]}`);
-      expect(a.n).toBe(0);
+      expect(a.n).toBe(who === 'cid' ? 3 : 0);
     }
+    await x(`UPDATE accounts SET total_xp = 0 WHERE id = ${accountIds.cid}`);
   });
 
-  it('Special: a subscription only (no free entry); Paid and Learning count the same', async () => {
+  it('Special: Premium AND 5 Shadows (no free entry); Paid and Learning Premium count the same', async () => {
     const sp = await liveCampaign('Special Arena 1', 'special', [1, 2]);
     expect((await appApi('cid').get('/special-arena/access')).body.data).toMatchObject({ canEnter: false, reason: 'SUBSCRIPTION_REQUIRED', freeEntries: { limit: 0 } });
     const nope = await special.start('ana', sp);
@@ -330,11 +344,40 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect(nope.body.errors.reason).toEqual(['SUBSCRIPTION_REQUIRED']);
     // A Periodic campaign is not reachable through Special routes (and the other way round).
     expect((await special.start('pay', p1)).status).toBe(404);
+    // Paid Premium without the 5 Shadows: refused, nothing created.
+    expect((await appApi('pay').get('/special-arena/access')).body.data).toMatchObject({ canEnter: false, reason: 'SHADOWS_REQUIRED', subscription: { active: true, learningProgress: { shadows: 0, shadowsNeeded: 5 } } });
+    const few = await special.start('pay', sp);
+    expect([few.status, few.body.code, few.body.errors]).toEqual([403, 'SHADOWS_REQUIRED', { reason: ['SHADOWS_REQUIRED'], shadows: ['0'], shadowsNeeded: ['5'] }]);
+    expect(await q(`SELECT 1 FROM arena_sessions WHERE account_id = ${accountIds.pay} AND campaign_id = ${sp}`)).toEqual([]);
+    for (let i = 1; i <= 5; i++) await x(`INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, active, created_at, updated_at) VALUES (${accountIds.pay}, ${i}, ${NOW}, false, ${NOW}, ${NOW})`);
     const paid = await special.start('pay', sp);
     expect(paid.status).toBe(201);
     expect(paid.body.data.session.xp.entry).toBe(50);
     expect((await special.start('learn', sp)).status).toBe(201);
     expect((await periodic.view('pay', paid.body.data.session.sessionId)).status).toBe(404);
+  });
+
+  it('both arenas need first name, last name, city and school, for every new attempt (403, nothing used)', async () => {
+    const p = await liveCampaign('Profile check', 'periodic', [1, 2]);
+    const sp = await liveCampaign('Profile check special', 'special', [1, 2]);
+    await x(`UPDATE bx_block_profile_profiles SET last_name = ' ', city = NULL, city_id = NULL, school = '' WHERE account_id = ${accountIds.learn}`);
+    for (const [kind, id] of [['periodic', p], ['special', sp]] as const) {
+      expect((await appApi('learn').get(`/${kind}-arena/access`)).body.data).toMatchObject({ canEnter: false, reason: 'PROFILE_REQUIRED', profile: { complete: false, missing: ['lastName', 'city', 'school'] } });
+      const r = await arena(kind).start('learn', id);
+      expect([r.status, r.body.code, r.body.errors]).toEqual([403, 'PROFILE_REQUIRED', { missing: ['lastName', 'city', 'school'] }]);
+    }
+    expect(await q(`SELECT 1 FROM arena_sessions WHERE account_id = ${accountIds.learn} AND campaign_id IN (${p}, ${sp})`)).toEqual([]);
+    // Completed (a city and school picked from the lists count too): it enters.
+    await x(`UPDATE bx_block_profile_profiles SET last_name = 'Pop', city_id = 1, school_id = 1 WHERE account_id = ${accountIds.learn}`);
+    const first = await periodic.start('learn', p);
+    expect(first.status).toBe(201);
+    // Attempt 2 checks it again.
+    await appApi('learn').post(`/periodic-arena-sessions/${first.body.data.session.sessionId}/exit`);
+    await x(`UPDATE bx_block_profile_profiles SET first_name = NULL WHERE account_id = ${accountIds.learn}`);
+    await x(`UPDATE accounts SET first_name = NULL WHERE id = ${accountIds.learn}`);
+    const second = await startNo('periodic', 'learn', p, 2);
+    expect([second.status, second.body.code, second.body.errors?.missing]).toEqual([403, 'PROFILE_REQUIRED', ['firstName']]);
+    await x(`UPDATE bx_block_profile_profiles SET first_name = 'First learn', city = 'Cluj-Napoca', school = 'School 1', city_id = NULL, school_id = NULL WHERE account_id = ${accountIds.learn}`);
   });
 
   it('clocks: 5 minutes of active time, used up the session ends (time_limit); exit is final', async () => {
@@ -486,7 +529,9 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     c = await item(kind, 'dan', id);
     expect(c).toMatchObject({ attempts: { used: 3, left: 0, next: null, nextSeconds: null }, attempt: { attemptNumber: 3, score: 120 }, bestAttempt: { attemptNumber: 2, score: 140 }, league: { name: 'ELITE' }, resultStatus: 'WAITING', result: null, canStart: false });
     expect(c.attempts.list.map((a: any) => [a.attemptNumber, a.score, a.best])).toEqual([[1, 90, false], [2, 140, true], [3, 120, false]]);
-    // One row per student on the leaderboard, with the best attempt.
+    // The leaderboard waits for the end; then one row per student, with the best attempt.
+    expect((await appApi('dan').get(`/${kind}-arena/campaigns/${id}/leaderboard`)).body.code).toBe('LEADERBOARD_NOT_READY');
+    await endNow(id);
     const board = (await appApi('dan').get(`/${kind}-arena/campaigns/${id}/leaderboard`)).body.data;
     expect(board.entries.map((e: any) => [e.xp, e.league, e.me])).toEqual([[140, 'ELITE', true]]);
   });

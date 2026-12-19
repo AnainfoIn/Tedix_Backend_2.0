@@ -6,6 +6,7 @@ import { columnOf, FieldDef, ResourceDef } from './defs/types';
 import { HOOKS, HookContext } from './hooks';
 import { sanitizeHtml } from './sanitize';
 import './rules';
+import { sqlDayEnd, sqlDayStart } from '../../common/time-zone';
 
 type Row = Record<string, any>;
 export type Files = Record<string, UploadedFile[] | undefined>;
@@ -23,7 +24,6 @@ const FILE_TYPES = new Set(['image', 'file']);
 /** Join-table values that validate() hands to create/update (not columns of the table). */
 const THROUGH = Symbol('through');
 const isFile = (f: FieldDef) => FILE_TYPES.has(f.type);
-const isStored = (f: FieldDef) => !f.expr && !isFile(f) && !f.through;
 const quote = (identifier: string) => `"${identifier.replace(/"/g, '""')}"`;
 const attachmentName = (f: FieldDef) => f.attachment ?? columnOf(f);
 
@@ -281,8 +281,9 @@ export class RecordsService {
       if (op !== 'eq') {
         if (!['date', 'datetime', 'integer', 'decimal', 'duration'].includes(field.type)) continue;
         const cmp = op === 'gte' ? '>=' : '<=';
-        if (field.type === 'datetime' && op === 'lte' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
-          conds.push(`${sql} < (${add(value)}::date + 1)`);
+        if (field.type === 'datetime' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+          // A day on a date-time column: the whole day, India time (the column holds UTC wall clock, as Rails).
+          conds.push(op === 'lte' ? `${sql} < ${sqlDayEnd(add(value))}` : `${sql} >= ${sqlDayStart(add(value))}`);
         } else if (field.type === 'date' || field.type === 'datetime') {
           if (!/^\d{4}-\d{2}-\d{2}/.test(value)) continue;
           conds.push(`${sql} ${cmp} ${add(value)}::${field.type === 'date' ? 'date' : 'timestamp'}`);

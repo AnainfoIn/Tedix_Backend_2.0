@@ -1,7 +1,7 @@
 import { Body, Get, Put } from '@nestjs/common';
 import { ApiOperation } from '@nestjs/swagger';
 import { z } from 'zod';
-import { AppApiController, AppAuth, APP_TAGS } from '../common/app-api.decorators';
+import { AppApiController, AppAuth, APP_TAGS, GuestAccess } from '../common/app-api.decorators';
 import { AppPrincipal, CurrentPrincipal } from '../common/app-auth.guard';
 import { ApiData, ApiErrors, ApiJsonBody, ZodPipe } from '../common/validation';
 import { currentUnitSchema, meSchema, selectUnitSchema } from './profile.schemas';
@@ -17,19 +17,22 @@ export class ProfileController {
   constructor(private readonly profile: ProfileService) {}
 
   @Get()
+  @GuestAccess()
   @ApiOperation({
-    summary: 'The signed-in student',
+    summary: 'The signed-in student (or guest)',
     description:
       'Identity, role, language, country, grade, city, school, avatar, XP, goals, sign-in times, onboarding flags and the current unit. ' +
-      'No `displayName`: use `userName`. When the saved unit is missing or not in the student\'s grade, the default unit is assigned and saved.',
+      'No `displayName`: use `userName`. When the saved unit is missing or not in the student\'s grade, the default unit is assigned and saved. ' +
+      'Guests may call it too (`isGuest: true`, a placeholder email; GET /guest/me has their 3 minutes); it never starts their 3 minutes.',
   })
   @ApiData(200, 'The student', meSchema)
   @ApiErrors([], { validation: false })
   async me(@CurrentPrincipal() me: AppPrincipal) {
-    return { data: await this.profile.me(me.accountId) };
+    return { data: await this.profile.me(me.accountId, !!me.guest) };
   }
 
   @Get('unit')
+  @GuestAccess()
   @ApiOperation({
     summary: 'The current unit (assigns the default one when needed)',
     description:

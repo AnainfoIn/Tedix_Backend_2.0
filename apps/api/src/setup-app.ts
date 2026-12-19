@@ -32,7 +32,8 @@ export function setupApp(app: INestApplication, options: { serveAdmin?: boolean 
   app.enableCors({
     origin: env.corsOrigins.length ? env.corsOrigins : false,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    exposedHeaders: ['Content-Range'],
+    // Content-Range: admin lists; X-Guest-Remaining-Seconds: the guest's 3 minutes, on every guest answer (app-api/guest).
+    exposedHeaders: ['Content-Range', 'X-Guest-Remaining-Seconds'],
   });
   if (options.serveAdmin !== false) serveAdminPanel(app);
   app.enableShutdownHooks();

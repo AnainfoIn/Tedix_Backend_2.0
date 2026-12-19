@@ -28,9 +28,10 @@ const ended = (endedReason: string, status: string, o: Record<string, unknown> =
 const access = {
   canEnter: true,
   reason: 'FREE_ENTRY',
-  subscription: { active: false, paid: false, learning: false, learningProgress: { xp: 640, xpNeeded: 1000, shadows: 3, shadowsNeeded: 5 } },
+  subscription: { active: false, paid: false, learning: false, learningProgress: { xp: 640, xpNeeded: 1000, shadows: 3, shadowsNeeded: 0 } },
   freeEntries: { limit: 3, used: 1, left: 2 },
   usesFreeEntry: true,
+  profile: { complete: true, missing: [] },
 };
 export const sponsorExample = {
   id: 3,

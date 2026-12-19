@@ -3,7 +3,7 @@ import { registerHooks } from '../hooks';
 import { imageSize } from './image-size';
 import { lifecycleHooks } from './lifecycle';
 import { validateWeeklyExercises } from '../../weekly-challenges/weekly-challenge-exercises.rules';
-import { afterWeeklySave, refuseDeletePublished, validateWeeklyLock } from '../../weekly-challenges/weekly-challenge-lifecycle';
+import { afterWeeklySave, assignWeek, refuseDeletePublished, validateWeeklyLock } from '../../weekly-challenges/weekly-challenge-lifecycle';
 import { afterCampaignSave, closeEarly, validateCampaignPlan, validateCampaignSponsors } from '../../campaigns/campaign-lifecycle';
 
 const PROMO_COLUMNS = [
@@ -51,6 +51,8 @@ const campaignLifecycle = lifecycleHooks({
   startByDay: true,
   locked: ['name', 'arenaType', 'sponsorIds', 'lessonSelectionMode', 'countryIds', 'cityIds', 'schoolIds', 'gradeIds', 'subjectIds', 'masterIds', 'mainIds', 'unitIds', 'lessonIds', 'audience', 'fromDate'],
   activity: [{ table: 'arena_sessions', column: 'campaign_id' }],
+  // Goes live by itself at its start; editable (details, schedule) until then; once live it can only be force-closed.
+  frozenWhenLive: true,
 });
 
 const REWARD_TYPES: Array<[number, string]> = [[0, 'XP Points Ranking'], [1, 'Quick Solver'], [2, 'Five in a Row'], [3, 'Best per Minute']];
@@ -81,9 +83,13 @@ registerHooks('campaigns', {
 /** Rewards of a closed or ended campaign cannot change (restrict_reward_changes_after_lock). */
 async function guardCampaignRewards(prisma: any, campaignId: unknown) {
   if (campaignId == null) return;
-  const [c] = await prisma.$queryRawUnsafe('SELECT status, to_date FROM campaigns WHERE id = $1', BigInt(campaignId as number));
+  const [c] = await prisma.$queryRawUnsafe('SELECT status, from_date, to_date FROM campaigns WHERE id = $1', BigInt(campaignId as number));
   if (c && (Number(c.status) === 2 || (c.to_date && new Date(c.to_date) <= new Date()))) {
     baseError('Campaign rewards cannot be changed once the campaign is closed or has ended');
+  }
+  // Once live (published and started) a campaign is frozen: it can only be force-closed.
+  if (c && Number(c.status) === 1 && c.from_date && new Date(c.from_date) <= new Date()) {
+    baseError('Campaign rewards cannot be changed once the campaign is live: it can only be closed');
   }
 }
 
@@ -101,15 +107,20 @@ const weeklyLifecycle = lifecycleHooks({
   table: 'weekly_challenges',
   start: 'weekStartDate',
   end: 'weekEndDate',
-  locked: ['title', 'categoryId', 'subCategoryId', 'courseId', 'mainId', 'unitId', 'lessonId', 'countryId', 'weekStartDate'],
+  locked: ['title'],
   activity: [{ table: 'weekly_challenge_sessions', column: 'weekly_challenge_id' }],
+  // Scheduled until its week starts (editable), live in its week (close only), ended after it.
+  frozenWhenLive: true,
+  ignore: ['exerciseIds', 'weekStartDate', 'weekEndDate'],
 });
 
 registerHooks('weekly_challenges', {
   ...weeklyLifecycle,
   async validate(ctx, args) {
+    // The week: Monday to Sunday, set by the server from the week picked (the upcoming one by default), before the date checks.
+    assignWeek(args);
     await weeklyLifecycle.validate?.(ctx, args);
-    // Stricter than the other competitions: 7 days at most, locked once published (close only), closed is final.
+    // Published only for a week not started yet; closed is final.
     validateWeeklyLock(ctx, args);
     await validateWeeklyExercises(ctx, args);
   },

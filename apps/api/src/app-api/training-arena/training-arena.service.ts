@@ -19,7 +19,7 @@ import { correctAnswerOf } from '../lesson/grading';
 import { OptionKeys } from '../lesson/option-keys';
 import { ImageLinks, toPublic, withImages } from '../lesson/public-view';
 import { ShadowRewardService } from '../rewards/shadow-reward.service';
-import { XP_KEYS, XpService } from '../xp/xp.service';
+import { BASE_XP, XP_KEYS, XpService } from '../xp/xp.service';
 import {
   ARENA_STATUS,
   ARENA_STATUS_NAME,
@@ -80,7 +80,7 @@ interface ItemRow extends RunItemRow {
 
 const SESSION_COLUMNS = Prisma.sql`id, account_id, unit_id, status, started_at, completed_at, total_questions, shadow_unlocked, flow_version, language_id,
   ended_reason, ${CLOCK_COLUMNS},
-  (SELECT COALESCE(SUM(ap.xp), 0)::int FROM bx_block_educational_gamification_accounts_event_points ap
+  (SELECT COALESCE(SUM(${BASE_XP}), 0)::int FROM bx_block_educational_gamification_accounts_event_points ap
      JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id
     WHERE ap.account_id = arena_sessions.account_id AND e.key = ${XP_KEYS.trainingCompetitionJoined}
       AND ap.metadata->>'source_type' = 'ArenaSession' AND ap.metadata->>'source_id' = arena_sessions.id::text) AS entry_xp`;

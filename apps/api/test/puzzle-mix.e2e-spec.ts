@@ -1,6 +1,6 @@
 /**
  * End-to-end tests of Puzzle Mix against a real Postgres: runs of several lessons (equal split, fallback, one open run per
- * selection), the Shadow of each lesson once a day (Romania time, clock changes included, claims at the same time),
+ * selection), the Shadow of each lesson once a day (India time, claims at the same time),
  * runs made before change 017, the admin's lesson delete check, and the arena entry the claimed Shadows give. Needs TEST_DATABASE_URL pointing at a throwaway
  * database: the Rails tables are recreated from db/rails-full-schema.sql and every db/changes/<nnn>/up.sql is applied.
  */
@@ -130,7 +130,7 @@ describeDb('Puzzle Mix (e2e)', () => {
       const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, created_at, updated_at)
         VALUES ('${who}@tedix.test', '${HASH}', true, 'EmailAccount', 2, 1, 0, 0, ${now}, ${now}) RETURNING id`);
       accountIds[who] = Number(a.id);
-      await x(`INSERT INTO bx_block_profile_profiles (account_id, user_name, category_id, country_id, created_at, updated_at) VALUES (${a.id}, '${who}', 1, 1, ${now}, ${now})`);
+      await x(`INSERT INTO bx_block_profile_profiles (account_id, user_name, first_name, last_name, city, school, category_id, country_id, created_at, updated_at) VALUES (${a.id}, '${who}', 'First', 'Last', 'Cluj-Napoca', 'School 1', 1, 1, ${now}, ${now})`);
     }
 
     const dir = join(ROOT, 'db', 'changes');
@@ -161,8 +161,8 @@ describeDb('Puzzle Mix (e2e)', () => {
     await prisma?.$disconnect();
   });
 
-  it('change 017: the runs made before get their lesson and the day of their Shadow (Romania)', async () => {
-    expect(await q(`SELECT lesson_id::int AS lesson, position, (shadow_day = (now() AT TIME ZONE 'Europe/Bucharest')::date) AS today, shadow_day::text AS day, shadow_reward AS reward
+  it('change 017: the runs made before get their lesson and the day of their Shadow (India time)', async () => {
+    expect(await q(`SELECT lesson_id::int AS lesson, position, (shadow_day = (now() AT TIME ZONE 'Asia/Kolkata')::date) AS today, shadow_day::text AS day, shadow_reward AS reward
                     FROM puzzle_mix_session_lessons WHERE account_id = ${accountIds.old} ORDER BY lesson_id`)).toMatchObject([
       { lesson: 1, position: 1, today: true, reward: 'shadow' },
       { lesson: 2, position: 1, today: false, day: '2026-03-02', reward: 'shadow' },
@@ -264,20 +264,20 @@ describeDb('Puzzle Mix (e2e)', () => {
     expect((await usedDays('cid')).map((u: any) => u.lesson)).toEqual([1, 3]);
   });
 
-  it('days are Romania\'s, on both clock changes too, and a late claim counts for the day the run was completed', async () => {
+  it('days are India\'s (they turn at 18:30 UTC, all year: no clock change), and a late claim counts for the day the run was completed', async () => {
     const at: Array<[string, string]> = [
-      ['2026-03-28 21:59', '2026-03-28'], // 23:59 winter time
-      ['2026-03-28 22:00', '2026-03-29'], // midnight; the clocks go forward at 03:00
-      ['2026-03-29 21:00', '2026-03-30'], // midnight, summer time (one hour earlier in UTC)
-      ['2026-10-24 20:59', '2026-10-24'],
-      ['2026-10-24 21:00', '2026-10-25'], // midnight; the clocks go back at 04:00
-      ['2026-10-25 21:59', '2026-10-25'], // 23:59 winter time: the same 25-hour day
-      ['2026-10-25 22:00', '2026-10-26'],
+      ['2026-03-28 18:29', '2026-03-28'], // 23:59 IST
+      ['2026-03-28 18:30', '2026-03-29'], // midnight IST
+      ['2026-03-29 18:30', '2026-03-30'], // the same hour after Europe's clock change: India has none
+      ['2026-10-24 18:29', '2026-10-24'],
+      ['2026-10-24 18:30', '2026-10-25'],
+      ['2026-10-25 18:29', '2026-10-25'], // 23:59 IST, the same day as the run before: already used
+      ['2026-10-25 18:30', '2026-10-26'],
     ];
     for (const [utc, day] of at) {
       const run = await win('dan', [1], utc);
       const r = await claim('dan', run.sessionId);
-      expect([utc, r.status]).toEqual([utc, utc === '2026-10-25 21:59' ? 409 : 200]);
+      expect([utc, r.status]).toEqual([utc, utc === '2026-10-25 18:29' ? 409 : 200]);
       if (r.status === 409) expect(r.body.errors).toEqual({ reason: ['lesson_today'] }); // that day is over: no time to wait for
       expect((await usedDays('dan')).some((u: any) => u.day === day)).toBe(true);
     }
@@ -299,10 +299,10 @@ describeDb('Puzzle Mix (e2e)', () => {
     expect(await usedDays('eva')).toMatchObject([{ reward: 'xp' }]);
   });
 
-  it('claimed Shadows open the Special Arena: 4 are not enough, the 5th is, with 1000 XP; a claim changes no XP', async () => {
+  it('claimed Shadows open the Special Arena: with Premium (1000 XP), 4 are not enough, the 5th is; a claim changes no XP', async () => {
     const access = async () => (await api('fay').get('/special-arena/access')).body.data;
     await x(`UPDATE accounts SET total_xp = 2000 WHERE id = ${accountIds.fay}`);
-    expect(await access()).toMatchObject({ canEnter: false, reason: 'SUBSCRIPTION_REQUIRED', subscription: { learning: false, learningProgress: { xp: 2000, shadows: 0, shadowsNeeded: 5 } } });
+    expect(await access()).toMatchObject({ canEnter: false, reason: 'SHADOWS_REQUIRED', subscription: { learning: true, learningProgress: { xp: 2000, shadows: 0, shadowsNeeded: 5 } } });
     // One lesson, a Shadow a day: the days before today by moving the completion, then today.
     for (let i = 4; i >= 0; i--) {
       const run = await win('fay', [1], new Date(Date.now() - i * 86_400_000).toISOString().slice(0, 19));
@@ -319,10 +319,10 @@ describeDb('Puzzle Mix (e2e)', () => {
     // Claims save what they always saved (the old app's "activated" flag stays off), 10 XP per right answer and nothing else: 6 runs of 5.
     expect(await q(`SELECT DISTINCT active, activated_at FROM account_shadows WHERE account_id = ${accountIds.fay}`)).toEqual([{ active: false, activated_at: null }]);
     expect(await q(`SELECT total_xp FROM accounts WHERE id = ${accountIds.fay}`)).toEqual([{ total_xp: 2300 }]);
-    // Both conditions together: 5 Shadows with 999 XP do not open it.
+    // Both conditions together: 5 Shadows with 999 XP (no Premium) do not open it.
     await x(`UPDATE accounts SET total_xp = 999 WHERE id = ${accountIds.fay}`);
     expect(await access()).toMatchObject({ canEnter: false, reason: 'SUBSCRIPTION_REQUIRED' });
-    // Periodic: its 3 free entries first used up, then the same subscription.
+    // Periodic: its 3 free competitions first used up, then Premium (1000 XP, no Shadows needed).
     await x(`UPDATE accounts SET total_xp = 1000, freemium_arena_attempts_count = 3 WHERE id = ${accountIds.fay}`);
     expect((await api('fay').get('/periodic-arena/access')).body.data).toMatchObject({ canEnter: true, reason: 'SUBSCRIBED', usesFreeEntry: false });
   });
