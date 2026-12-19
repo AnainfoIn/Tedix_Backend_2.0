@@ -37,6 +37,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 018 | Periodic / Special Arena: 3 attempts, leagues, results built by the API (needs 014) | not applied yet | not applied yet |
 | 020 | Weekly Challenge: one challenge per grade and week (unique index) | not applied yet | not applied yet |
 | 021 | Sharing XP: share_records request id, flow, session, exercise, reward key (+ 2 unique indexes) | not applied yet | not applied yet |
+| 022 | TIP voting and parent consent: voting window, entry uploads, opened prizes, `tip_votes`, `parent_consents` | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1211,3 +1212,56 @@ Until it is applied, `POST /shares` answers `503 NEEDS_DB_CHANGE`; nothing else 
 On a throwaway copy of the prod data (Postgres 16, 53 shares, the four events present): check-before, up (no event added), verify, a
 second up refused, down, up again. `test/weekly-challenge.e2e-spec.ts` (sharing) and `test/guest.e2e-spec.ts` (a guest's shares deleted
 with the guest) cover the API.
+
+---
+
+## 022 TIP voting and parent consent
+
+Needed by TIP competitions with voting and by the parent's consent for physical prizes (see APP_API.md, "TIP Competitions" and
+"Parent consent"). **Additive**: nullable columns or columns with a default on three Rails TIP tables, and two new tables. No
+existing row changes meaning: every existing competition has no voting window, so it keeps the admin-review flow.
+
+| Object | Purpose |
+| --- | --- |
+| `tip_competitions.voting_start_date`, `voting_end_date` | The voting window (UTC wall clock, as Rails). Both empty: an old competition (admin review). Check: both or neither, end ≥ start |
+| `tip_submissions.upload_count` (default 1, 1–3), `replaced_at` | Uploads used by an entry (the first and up to 2 replacements, only before its first vote) |
+| `tip_competition_reward_allocations.opened_at` | When the student opened the prize chest in the app |
+| `tip_votes` | One row per voter and entry (unique `(account_id, tip_submission_id)`); a voter's 3 rows are replaced when they change their votes. Cascades with the competition and the entry |
+| `parent_consents` | One row per student account (unique): the parent's email and phone, `pending` / `accepted` / `declined`, the SHA-256 of the email link's token and its expiry (14 days) |
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/022-tip-voting-parent-consent
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-022-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | (t or f) | user, then the 3 TIP tables with their owner and can_alter, then t | t | t | t, then counts
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply: as this user when can_create_table and every can_alter are t; otherwise as the owner of the TIP tables
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 < $C/up.sql
+# 4. Only when step 3 ran as another user: the API user writes the two new tables (replace api_user)
+sudo -u postgres psql -p "$PORT" -d "$DB" -v ON_ERROR_STOP=1 -c "GRANT SELECT, INSERT, UPDATE, DELETE ON tip_votes, parent_consents TO api_user; GRANT USAGE ON SEQUENCE tip_votes_id_seq, parent_consents_id_seq TO api_user;"
+# 5. Verify (read-only): 2 | 2 | t | t | t | t
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+`up.sql` refuses to run twice (it stops when `tip_votes` or `parent_consents` already exists).
+
+**Before it is applied** the code works as today: every competition is an old one (no window fields on the admin form, no
+votes, no replacing), `PUT /votes` answers `409 VOTING_NOT_OPEN`, `PUT .../submission` `409 SUBMISSION_LOCKED`
+(`old_competition`), the parent-consent calls and `reward/open` `503 NEEDS_DB_CHANGE`, and gifts ship as before.
+**After it**, the admin form requires a voting window on new competitions (existing ones keep none), and a gift of a
+voting competition is shipped only once a parent accepted.
+
+The API notices 022 on its own (no restart needed after applying). Undo: `down.sql` as the owner, then **restart the API**
+(it remembers that 022 was there). The votes and the parents' answers are lost; `parent_verified` set by an accepted consent
+stays.
+
+### How it was tested
+
+On the e2e databases (the Rails schema, then every change 001–022): `test/tip-voting.e2e-spec.ts` (voting window on the
+admin form, replacing up to 3 uploads, votes and changes, ranking with ties, End now during voting, prizes, results, parent
+consent accept / decline and shipping, an old competition) and the whole e2e suite. `test/tip-competitions.e2e-spec.ts`,
+`guest`, `records`, `app-api` and `admin` also pass on a database **without** 022. Not yet run on a copy of the Dev or prod data.
