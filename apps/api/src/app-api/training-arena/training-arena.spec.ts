@@ -102,6 +102,12 @@ class FakeDb {
     if (t.includes('pg_advisory_xact_lock')) return 1;
     // Subject tier after a session ends (common/subject-tier, covered by the e2e tests): savepoint, then the session's owner.
     if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) subject_tier$/.test(t)) return (t.startsWith('SAVEPOINT') && this.tierChecks++, 1);
+    // The streak and daily goal check after a completed session (streak/streak.service.ts; the e2e tests cover it).
+    if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) streak_rewards$/.test(t)) return 1;
+    if (t.includes('pg_advisory_xact_lock') && t.includes('streak')) return 1;
+    if (t.startsWith('SELECT daily_goal, streak_goal FROM bx_block_profile_profiles')) return [];
+    if (t.startsWith('SELECT table_name AS name FROM information_schema.tables')) return [];
+    if (t.startsWith('SELECT COUNT(DISTINCT lesson_id)::int AS n FROM lesson_sessions')) return [{ n: 0 }];
     if (t.startsWith('SELECT account_id, status FROM arena_sessions WHERE id =')) return [];
     if (t.startsWith('SELECT country_id FROM bx_block_profile_profiles')) return [{ country_id: 1n }];
     if (t.startsWith('SELECT m.id, m.name FROM bx_block_profile_mains')) return v[0] === 5 ? [{ id: 5n, name: 'Main' }] : [];

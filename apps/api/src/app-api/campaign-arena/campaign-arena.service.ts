@@ -59,6 +59,7 @@ import { CreditMode } from '../common/challenge-clock';
 import { ARENA_CLOCK_COLUMNS, arenaCredit, arenaRemaining, endArenaSession, tierAfterAttempt } from './campaign-arena.sessions';
 import { PRIZE_STATUS, PRIZE_TYPE, REWARD_TYPE_NAME } from './campaign-results.rules';
 import { ALLOCATION_CLASS, CampaignResultsService, closingLock, rankedAttempts, SESSION_SCORE } from './campaign-results.service';
+import { afterLearningCompleted, CompletionGoals } from '../streak/streak.service';
 
 type Tx = Prisma.TransactionClient;
 type Db = Tx | PrismaService;
@@ -751,6 +752,7 @@ export class CampaignArenaService {
           exercise: this.state(target, this.keys(arena, target, content)),
           xpAwarded: 0,
           xpCredited: 0,
+          goals: null,
           session: this.summary(ended, all),
         };
         await saveNotTaken(tx, TABLES, target, target.time_spent_seconds, body.requestId, fingerprint, response);
@@ -793,11 +795,13 @@ export class CampaignArenaService {
         await tx.$executeRaw`UPDATE arena_sessions SET score_xp = score_xp + ${award.baseXp}, score_seconds = ${activeSeconds} WHERE id = ${sessionId}`;
       }
 
+      let goals: CompletionGoals | null = null;
       if (CLOSED.has(next.state) && merged.every((i) => CLOSED.has(i.state))) {
-        await tx.$executeRaw`
+        const n = await tx.$executeRaw`
           UPDATE arena_sessions SET status = ${ARENA_STATUS.completed}, completed_at = ${NOW}, ended_reason = 'completed', paused_at = NULL, updated_at = ${NOW}
           WHERE id = ${sessionId} AND status = ${ARENA_STATUS.started}`;
         await tierAfterAttempt(tx, sessionId);
+        if (n) goals = await afterLearningCompleted(tx, this.xp, accountId, 'arena');
       }
       await tx.$executeRaw`UPDATE arena_sessions SET last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
       const after = await this.ownSession(tx, arena, accountId, sessionId);
@@ -807,6 +811,7 @@ export class CampaignArenaService {
         exercise: this.state(next, keys),
         xpAwarded: award.baseXp,
         xpCredited: award.creditedXp,
+        goals,
         ...extra,
         session: this.summary(after, merged),
       };

@@ -4,6 +4,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { EmailChangeService } from '../account/email-change.service';
 import { DefaultUnitService, UnitView } from '../accounts/default-unit.service';
 import { AppError } from '../common/app-error';
+import { dailyGoalOf, streakGoalOf } from '../streak/streak.rules';
+import { currentStreakOf } from '../streak/streak.service';
 
 type Db = Prisma.TransactionClient | PrismaService;
 type Row = Record<string, any>;
@@ -29,7 +31,7 @@ export class ProfileService {
   async me(accountId: bigint, guest = false) {
     const [r] = await this.prisma.$queryRaw<Row[]>`
       SELECT a.id, a.email, a.total_xp, a.medals, a.learning_premium, a.payment_premium, a.login_count, a.last_sign_in_at, a.previous_sign_in_at,
-             a.onboarding_challenge_completed, a.tedix_discovery_completed, a.streak_active_dates,
+             a.onboarding_challenge_completed, a.tedix_discovery_completed,
              r.id AS role_id, r.name AS role_name, l.id AS language_id, l.name AS language_name, l.language_code,
              p.id AS profile_id, p.user_name, p.first_name, p.last_name, p.phone, p.parent_phone, p.parent_email, p.teacher_email,
              p.favorite_color, p.avatar_health, p.daily_goal, p.streak_goal, p.daily_goal_count, p.daily_notification,
@@ -46,6 +48,7 @@ export class ProfileService {
       WHERE a.id = ${accountId}`;
     if (!r) throw new AppError(401, 'SESSION_REVOKED');
     const unit = await this.currentUnit(accountId);
+    const streak = await currentStreakOf(this.prisma, accountId);
     const pendingEmailChange = await this.emailChange.pending(accountId);
     const favoriteColor = r.favorite_color?.trim() || null;
     return {
@@ -70,8 +73,11 @@ export class ProfileService {
       goals: {
         daily: r.daily_goal ?? null,
         streak: r.streak_goal ?? null,
+        dailyLessons: dailyGoalOf(r.daily_goal),
+        streakDays: streakGoalOf(r.streak_goal),
         dailyGoalCount: r.daily_goal_count ?? 0,
-        streakActiveDates: ((r.streak_active_dates ?? []) as Array<Date | string>).map((d) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10))),
+        currentStreak: streak.current,
+        streakActiveDates: streak.days,
       },
       notificationsAllowed: r.daily_notification ?? null,
       signIn: {

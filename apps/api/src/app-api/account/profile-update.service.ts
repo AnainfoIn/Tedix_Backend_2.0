@@ -9,6 +9,7 @@ import { ProfileService } from '../profile/profile.service';
 import { FieldErrors, Place, PlaceFacts, placeChanges, TEXT_FIELDS, TextField, textChanges } from './account.rules';
 import { unknownFieldErrors, updateProfileSchema } from './account.schemas';
 import { STRIPE_FIELDS, StripeCustomerService } from './stripe-customer.service';
+import { dailyGoalKeyOf, dailyGoalOf, streakGoalKeyOf, streakGoalOf } from '../streak/streak.rules';
 
 type Input = z.output<typeof updateProfileSchema>;
 
@@ -37,6 +38,8 @@ interface ProfileRow {
   city_id: bigint | null;
   school_id: bigint | null;
   daily_notification: boolean | null;
+  daily_goal: string | null;
+  streak_goal: string | null;
   app_language_id: bigint | null;
 }
 
@@ -118,6 +121,15 @@ export class ProfileUpdateService {
         sets.push(Prisma.sql`daily_notification = ${input.notificationsAllowed}`);
         fields.add('notificationsAllowed');
       }
+      // Goals: stored as the Rails enum values (the old app reads them too); a missing value counts as the default.
+      if (input.dailyGoal !== undefined && input.dailyGoal !== dailyGoalOf(p.daily_goal)) {
+        sets.push(Prisma.sql`daily_goal = ${dailyGoalKeyOf(input.dailyGoal)}`);
+        fields.add('dailyGoal');
+      }
+      if (input.streakGoal !== undefined && input.streakGoal !== streakGoalOf(p.streak_goal)) {
+        sets.push(Prisma.sql`streak_goal = ${streakGoalKeyOf(input.streakGoal)}`);
+        fields.add('streakGoal');
+      }
       if (sets.length) {
         await tx.$executeRaw`UPDATE bx_block_profile_profiles SET ${Prisma.join(sets, ', ')}, updated_at = now() WHERE id = ${p.id}`;
       }
@@ -134,7 +146,7 @@ export class ProfileUpdateService {
   private async load(tx: Prisma.TransactionClient, accountId: bigint): Promise<ProfileRow> {
     const [p] = await tx.$queryRaw<ProfileRow[]>`
       SELECT p.id, a.email AS account_email, p.user_name, p.first_name, p.last_name, p.phone, p.parent_phone, p.parent_email, p.teacher_email,
-             p.country_id, p.category_id, p.city_id, p.school_id, p.daily_notification, a.app_language_id
+             p.country_id, p.category_id, p.city_id, p.school_id, p.daily_notification, p.daily_goal, p.streak_goal, a.app_language_id
       FROM accounts a JOIN bx_block_profile_profiles p ON p.account_id = a.id
       WHERE a.id = ${accountId}
       ORDER BY p.id LIMIT 1

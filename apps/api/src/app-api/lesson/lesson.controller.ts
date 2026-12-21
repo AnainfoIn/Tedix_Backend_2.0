@@ -129,7 +129,7 @@ export class LessonController {
     summary: 'A micro lesson was opened (Lesson only)',
     description: 'Records the first opening in this session (curriculum progress). Repeats are ignored. Not timed. A Lesson without exercises completes when its last micro lesson is opened.',
   })
-  @ApiData(200, 'Recorded', openedSchema, { microLessonId: 77, firstTime: true })
+  @ApiData(200, 'Recorded', openedSchema, { microLessonId: 77, firstTime: true, goals: null })
   @ApiErrors([ML_NOT_FOUND, CLOSED, PAUSED, NOT_READY])
   async opened(@Param() params: Record<string, string>, @CurrentPrincipal() me: AppPrincipal) {
     const { sessionId, microLessonId } = parseOrThrow(microLessonParam, params);

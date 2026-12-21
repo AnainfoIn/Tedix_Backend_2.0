@@ -120,6 +120,20 @@ export const exerciseViewSchema = exerciseStateSchema.extend({
     .meta({ description: 'Only for finished exercises' }),
 });
 
+/**
+ * Every flow: what completing the session did to the student's streak and daily goal (see App - Streak). Only in the answer
+ * that completes the session; null in every other answer (and if the check could not run: the session is still completed).
+ */
+export const completionGoalsSchema = z
+  .object({
+    currentStreak: z.number().int().meta({ description: 'The streak after this completion (days in a row)', example: 3 }),
+    streakExtended: z.boolean().meta({ description: 'This was the first session completed today: the streak started or went up by one now', example: true }),
+    dailyGoalXp: z.number().int().meta({ description: 'Daily goal XP given now (Lessons only; once a day), else 0', example: 10 }),
+    streakGoalXp: z.number().int().meta({ description: 'Streak goal XP given now (once per streak), else 0', example: 0 }),
+  })
+  .nullable()
+  .meta({ description: 'Only in the answer that completes the session (show streak progress and goal XP on the result screen); null otherwise' });
+
 export const actionResultFields = {
   result: z.enum(['correct', 'wrong', 'step_correct', 'hint', 'solution', 'skipped', 'revealed', 'time_up']).meta({
     description:
@@ -130,6 +144,7 @@ export const actionResultFields = {
   exercise: exerciseStateSchema,
   xpAwarded: z.number().int().meta({ description: '10 correct first time, 5 correct after a wrong answer (with or without Hint), else 0', example: 10 }),
   xpCredited: z.number().int().meta({ description: 'XP added to the account (multiplied while a Shield is active)', example: 10 }),
+  goals: completionGoalsSchema,
   hint: z.string().optional().meta({ description: 'Hint only' }),
   solution: z.string().optional().meta({ description: 'Solution only' }),
   correctAnswer: z.unknown().optional().meta({ description: 'Solution only: the correct answer in the answer form, with the keys of `content`' }),

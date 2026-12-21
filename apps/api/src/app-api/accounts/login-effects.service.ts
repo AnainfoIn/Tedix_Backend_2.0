@@ -1,23 +1,20 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { AccountRow, startOfToday } from './accounts.repository';
-import { dayOf, daysBetween } from '../../common/time-zone';
+import { AccountRow } from './accounts.repository';
+import { daysBetween } from '../../common/time-zone';
 
 type Db = Prisma.TransactionClient;
 
-/** Rails BxBlockProfile::Profile::STREAK_GOAL_DATES_MAPPING */
-const STREAK_GOAL_DAYS: Record<string, number> = { easy: 2, dedicated: 4, super_dedicated: 7, wow_look_at_you: 10 };
 const INACTIVITY_LIMIT_DAYS = 7;
 const INACTIVITY_EVENT_KEY = 'week_of_inactivity';
 const LEARNING_PREMIUM_XP = 1000;
 
-const isoDay = (d: Date) => d.toISOString().slice(0, 10);
-
 /**
- * What Rails does at every sign-in (BxBlockLogin services), ported so both backends behave the same:
- * avatar health, the "week of inactivity" XP penalty, streak days and medals, then the sign-in
- * counters. Runs in the sign-in transaction with the account row locked. Days are counted in India time, as Rails
- * (config.time_zone = 'Asia/Kolkata': Date.current).
+ * What Rails does at every sign-in (BxBlockLogin services), ported so both backends behave the same: avatar health and
+ * the "week of inactivity" XP penalty, then the sign-in counters. Runs in the sign-in transaction with the account row
+ * locked. Days are counted in India time, as Rails (config.time_zone = 'Asia/Kolkata': Date.current).
+ * The streak is NOT a sign-in effect in 2.0: it counts days with a completed learning session (streak/streak.service.ts).
+ * Rails' sign-in streak (accounts.streak_active_dates and medals, UpdateStreakGoalsService) is left to the old app.
  */
 @Injectable()
 export class LoginEffectsService {
@@ -25,11 +22,10 @@ export class LoginEffectsService {
 
   async apply(tx: Db, account: AccountRow): Promise<void> {
     const now = new Date();
-    const today = startOfToday();
     const last = account.last_sign_in_at;
     const daysAway = last ? Math.max(0, daysBetween(last, now)) : null;
-    const [profile] = await tx.$queryRaw<{ id: bigint; daily_goal: string | null; streak_goal: string | null }[]>`
-      SELECT id, daily_goal, streak_goal FROM bx_block_profile_profiles WHERE account_id = ${account.id} ORDER BY id LIMIT 1`;
+    const [profile] = await tx.$queryRaw<{ id: bigint }[]>`
+      SELECT id FROM bx_block_profile_profiles WHERE account_id = ${account.id} ORDER BY id LIMIT 1`;
 
     // 1. Avatar health (UpdateAvatarHealthService)
     if (daysAway !== null && profile) {
@@ -43,24 +39,10 @@ export class LoginEffectsService {
       totalXp = await this.inactivityPenalty(tx, account, daysAway, totalXp);
     }
 
-    // 3. Streak (UpdateStreakGoalsService)
-    let dates = (account.streak_active_dates ?? []).map((d) => (d instanceof Date ? isoDay(d) : String(d).slice(0, 10)));
-    let medals = account.medals ?? 0;
-    if (daysAway !== null && daysAway > 1) dates = [];
-    const todayIso = dayOf(now);
-    if (!dates.includes(todayIso)) dates.push(todayIso);
-    const goalDays = profile?.daily_goal && profile.streak_goal ? STREAK_GOAL_DAYS[profile.streak_goal] : undefined;
-    if (goalDays) {
-      if (dates.length === goalDays && last && last.getTime() < today.getTime()) medals += goalDays;
-      if (dates.length > goalDays) dates = [todayIso];
-    }
-
-    // 4. Sign-in counters (AccountAdapter). The columns are `timestamp without time zone` holding UTC
+    // 3. Sign-in counters (AccountAdapter). The columns are `timestamp without time zone` holding UTC
     //    (as Rails writes them): plain now() would store the database session's local time.
     await tx.$executeRaw`
       UPDATE accounts SET
-        streak_active_dates = ${dates}::date[],
-        medals = ${medals},
         login_count = COALESCE(login_count, 0) + 1,
         previous_sign_in_at = last_sign_in_at,
         last_sign_in_at = (now() AT TIME ZONE 'UTC'),

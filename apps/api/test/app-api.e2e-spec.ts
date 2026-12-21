@@ -353,7 +353,8 @@ describeDb('app API (e2e)', () => {
     const email = 'ion@tedix.test';
     await signUpVerified(email, 'Tedix2026');
     const id = Number((await one<{ id: bigint }>(`SELECT id FROM accounts WHERE email = '${email}'`)).id);
-    // Ten days away (India days) with 50 XP: the -100 penalty is capped at 50, health becomes "healthy", the streak restarts.
+    // Ten days away (India days) with 50 XP: the -100 penalty is capped at 50, health becomes "healthy". Signing in no longer
+    // touches the streak (2.0 counts days with a completed learning session): the old app's streak_active_dates stay as they are.
     // Stored as Rails stores it: UTC wall clock, whatever the session time zone.
     await prisma.$executeRawUnsafe(
       `UPDATE accounts SET last_sign_in_at = (now() AT TIME ZONE 'UTC') - interval '10 days', total_xp = 50,
@@ -365,8 +366,11 @@ describeDb('app API (e2e)', () => {
     expect(Math.round((Date.parse(remembered.accessTokenExpiresAt) - Date.now()) / 60000)).toBe(15);
     expect(remembered.user).toMatchObject({ loginCount: 2, avatarHealth: 'healthy', activeSessionLoginAt: expect.any(String), priorSessionLoginAt: expect.any(String) });
     expect(Date.parse(remembered.user.priorSessionLoginAt)).toBeLessThan(Date.parse(remembered.user.activeSessionLoginAt));
-    const after = await one<{ total_xp: number; streak: string; learning_premium: boolean }>(`SELECT total_xp, array_length(streak_active_dates, 1)::text AS streak, learning_premium FROM accounts WHERE id = ${id}`);
-    expect(after).toEqual({ total_xp: 0, streak: '1', learning_premium: false });
+    const after = await one<{ total_xp: number; streak: string; learning_premium: boolean; untouched: boolean }>(
+      `SELECT total_xp, array_length(streak_active_dates, 1)::text AS streak, learning_premium,
+              streak_active_dates[1] = ((now() AT TIME ZONE 'Asia/Kolkata') - interval '10 days')::date AS untouched FROM accounts WHERE id = ${id}`,
+    );
+    expect(after).toEqual({ total_xp: 0, streak: '1', learning_premium: false, untouched: true });
     expect(await one(`SELECT xp, metadata FROM bx_block_educational_gamification_accounts_event_points WHERE account_id = ${id}`)).toEqual({ xp: -50, metadata: { inactive_days: 10, capped_from: -100 } });
 
     const normal = (await api().post('/api/v1/auth/login').send({ email, password: 'Tedix2026' }).expect(200)).body.data;

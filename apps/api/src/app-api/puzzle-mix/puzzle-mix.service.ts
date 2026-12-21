@@ -33,6 +33,7 @@ import {
   ShadowBlock,
   shadowOf,
 } from './puzzle-mix.rules';
+import { afterLearningCompleted, CompletionGoals } from '../streak/streak.service';
 
 type Tx = Prisma.TransactionClient;
 type Db = Tx | PrismaService;
@@ -459,11 +460,13 @@ export class PuzzleMixService {
       const correct = merged.filter((i) => i.state === 'correct').length;
       const target = PUZZLE_TARGET_CORRECT;
       let ended: SessionRow = session;
+      let goals: CompletionGoals | null = null;
       if (CLOSED.has(next.state)) {
         if (correct >= target) {
           await tx.$executeRaw`
             UPDATE puzzle_mix_sessions SET status = ${PUZZLE_STATUS.completed}, completed_at = ${NOW}, ended_reason = 'completed', updated_at = ${NOW} WHERE id = ${sessionId}`;
           ended = { ...session, status: PUZZLE_STATUS.completed, ended_reason: 'completed', completed_at: new Date() };
+          goals = await afterLearningCompleted(tx, this.xp, accountId, 'puzzle_mix');
         } else if (merged.every((i) => CLOSED.has(i.state))) {
           await tx.$executeRaw`
             UPDATE puzzle_mix_sessions SET status = ${PUZZLE_STATUS.exited}, completed_at = ${NOW}, ended_reason = 'out_of_questions', updated_at = ${NOW} WHERE id = ${sessionId}`;
@@ -478,6 +481,7 @@ export class PuzzleMixService {
         exercise: this.state(next, keys),
         xpAwarded: award.baseXp,
         xpCredited: award.creditedXp,
+        goals,
         ...extra,
         session: await this.summary(tx, ended, merged),
       };

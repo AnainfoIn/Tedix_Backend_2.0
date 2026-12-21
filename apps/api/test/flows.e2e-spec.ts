@@ -68,6 +68,7 @@ describeDb('The six flows, guest and registered (e2e)', () => {
     return {
       get: (url: string) => http().get(`/api/v1${url}`).set('Authorization', `Bearer ${token}`),
       post: (url: string, body: object = {}) => http().post(`/api/v1${url}`).set('Authorization', `Bearer ${token}`).send(body),
+      patch: (url: string, body: object = {}) => http().patch(`/api/v1${url}`).set('Authorization', `Bearer ${token}`).send(body),
     };
   };
   const now = "(now() AT TIME ZONE 'UTC')";
@@ -107,6 +108,8 @@ describeDb('The six flows, guest and registered (e2e)', () => {
    * Plays a Puzzle Mix / Training Arena / Weekly Challenge run from its start view: each question right at once, or per
    * `plan(index)`: 'retry' (wrong, then right), 'skip' (wrong, then Skip). Stops when the run ends or `until` says so.
    */
+  /** The `goals` of the answer that completed the last run played (play() below). */
+  let lastGoals: any = null;
   async function play(p: Player, base: string, view: any, plan: (i: number) => 'right' | 'retry' | 'skip' = () => 'right', until?: (s: any) => boolean) {
     let session = view.session;
     for (let i = 0; session.status === 'started' && session.nextExerciseId && !(until && until(session)); i++) {
@@ -121,6 +124,10 @@ describeDb('The six flows, guest and registered (e2e)', () => {
           ? await act(p, base, session.sessionId, item.exerciseId, 'skip')
           : await act(p, base, session.sessionId, item.exerciseId, 'answer', { answer: { optionKeys: [keyOf(item, true)] } });
       expect([r.status, r.body.code, r.body.message]).toEqual([200, undefined, undefined]);
+      // The answer that completes the run says what it did to the streak (no daily goal XP: not a Lesson); other answers: null.
+      if (r.body.data.session.status === 'completed') lastGoals = r.body.data.goals;
+      if (r.body.data.session.status === 'completed') expect(r.body.data.goals).toMatchObject({ currentStreak: expect.any(Number), streakExtended: expect.any(Boolean), dailyGoalXp: 0, streakGoalXp: expect.any(Number) });
+      else expect(r.body.data.goals).toBeNull();
       session = r.body.data.session;
     }
     return session;
@@ -237,6 +244,8 @@ describeDb('The six flows, guest and registered (e2e)', () => {
         }
         const r = await act(p, '/lesson-sessions', session.sessionId, item.exerciseId, 'answer', { answer: { optionKeys: [keyOf(item, true)] } });
         expect([p.name, r.status, r.body.data.result, r.body.data.xpAwarded]).toEqual([p.name, 200, 'correct', i === 0 ? 5 : 10]);
+        if (r.body.data.session.status === 'completed') expect(r.body.data.goals).toEqual({ currentStreak: 1, streakExtended: true, dailyGoalXp: 0, streakGoalXp: 0 });
+        else expect(r.body.data.goals).toBeNull();
         session = r.body.data.session;
       }
       expect([p.name, session.status, session.xpEarned, session.progress.correctFirstTry, session.progress.correctAfterRetry]).toEqual([p.name, 'completed', 95, 9, 1]);
@@ -424,5 +433,122 @@ describeDb('The six flows, guest and registered (e2e)', () => {
     for (const kind of ['periodic', 'special']) expect(await access(kind)).toMatchObject({ canEnter: false, reason: 'PROFILE_REQUIRED' });
     await x(`UPDATE bx_block_profile_profiles SET school = 'School 1' WHERE account_id = $1`, eli.id);
     expect((await as(eli).get('/special-arena/access')).body.data.canEnter).toBe(true);
+  });
+
+  // ------------------------------------------------------------------ 6. Streak and daily goal
+
+  it('Streak and daily goal: completed sessions count (not sign-in), once a day; XP once; a missed day resets; goals from the profile', async () => {
+    await x(`INSERT INTO bx_block_educational_gamification_event_points (category_type, key, description, xp, created_at, updated_at) VALUES
+      (0, 'daily_goal_1_lesson', 'Daily goal 1', 10, ${now}, ${now}), (0, 'daily_goal_2_lessons', 'Daily goal 2', 20, ${now}, ${now}),
+      (0, 'daily_goal_3_lessons', 'Daily goal 3', 30, ${now}, ${now}), (0, 'daily_goal_4_lessons', 'Daily goal 4', 40, ${now}, ${now}),
+      (0, 'streak_goal_2_days', 'Streak 2', 20, ${now}, ${now}), (0, 'streak_goal_4_days', 'Streak 4', 50, ${now}, ${now}),
+      (0, 'streak_goal_7_days', 'Streak 7', 100, ${now}, ${now}), (0, 'streak_goal_10_days', 'Streak 10', 150, ${now}, ${now})`);
+    for (const who of ['fay', 'gil', 'hal']) {
+      const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, created_at, updated_at)
+        VALUES ('${who}@tedix.test', '${HASH}', true, 'EmailAccount', 2, 1, 0, 0, ${now}, ${now}) RETURNING id`);
+      accountIds[who] = a.id;
+      await x(`INSERT INTO bx_block_profile_profiles (account_id, user_name, category_id, country_id, created_at, updated_at) VALUES (${a.id}, '${who}', 1, 1, ${now}, ${now})`);
+    }
+    /** A moment `n` India days ago, as Rails stores it (UTC wall clock). */
+    const daysAgo = (n: number) => `((((now() AT TIME ZONE 'Asia/Kolkata') - interval '${n} days') AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'UTC')`;
+    const dayAgo = async (n: number) => (await q<{ d: string }>(`SELECT to_char((now() AT TIME ZONE 'Asia/Kolkata') - interval '${n} days', 'YYYY-MM-DD') AS d`))[0].d;
+    /** A completed run made earlier (in either app): a Puzzle Mix session n days ago. */
+    const pastRun = (id: bigint, n: number, status = 1) =>
+      x(`INSERT INTO puzzle_mix_sessions (account_id, lesson_id, status, total_questions, started_at, completed_at, created_at, updated_at)
+         VALUES ($1, 1, ${status}, 5, ${daysAgo(n)}, ${daysAgo(n)}, ${daysAgo(n)}, ${daysAgo(n)})`, id);
+    const playLesson = async (p: Player) => {
+      const view = (await as(p).post('/lessons/1/sessions')).body.data;
+      const items = view.microLessons.flatMap((m: any) => m.exercises);
+      let session = view.session;
+      let goals: any;
+      while (session.status === 'started' && session.nextExerciseId) {
+        const item = items.find((e: any) => e.exerciseId === session.nextExerciseId);
+        const data = (await act(p, '/lesson-sessions', session.sessionId, item.exerciseId, 'answer', { answer: { optionKeys: [keyOf(item, true)] } })).body.data;
+        session = data.session;
+        goals = data.goals;
+      }
+      expect(session.status).toBe('completed');
+      return { ...session, goals };
+    };
+    const awards = async (id: bigint) =>
+      q<{ key: string; xp: number; metadata: any }>(
+        `SELECT e.key, ap.xp, ap.metadata FROM bx_block_educational_gamification_accounts_event_points ap JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id
+         WHERE ap.account_id = $1 AND (e.key LIKE 'daily_goal_%' OR e.key LIKE 'streak_goal_%') ORDER BY ap.id`,
+        id,
+      );
+    const [today, yesterday] = [await dayAgo(0), await dayAgo(1)];
+
+    // fay: active yesterday (a run of the old app counts too); defaults 1 lesson and 2 days.
+    const fay = await login('fay');
+    await pastRun(fay.id, 1);
+    const before = (await as(fay).get('/me/streak')).body.data;
+    expect(before).toMatchObject({
+      today, currentStreak: 1, streakStartedOn: yesterday, todayActive: false,
+      streakGoal: { days: 2, reached: false, rewarded: false, options: [2, 4, 7, 10] },
+      dailyGoal: { lessons: 1, completedToday: 0, reached: false, rewarded: false, options: [1, 2, 3, 4] },
+    });
+    // Signing in again does not count.
+    await login('fay');
+    expect((await as(fay).get('/me/streak')).body.data).toMatchObject({ currentStreak: 1, todayActive: false });
+
+    // A lesson completed today: the daily goal (1 lesson, 10 XP) and the 2-day streak (20 XP), each once.
+    const xpBefore = await totalXp(fay.id);
+    const first = await playLesson(fay);
+    expect(first.goals).toEqual({ currentStreak: 2, streakExtended: true, dailyGoalXp: 10, streakGoalXp: 20 });
+    expect(await totalXp(fay.id)).toBe(xpBefore + first.xpEarned + 10 + 20);
+    expect(await awards(fay.id)).toEqual([
+      { key: 'daily_goal_1_lesson', xp: 10, metadata: { day: today, goal_lessons: 1, lessons_completed: 1, source: 'app_v2' } },
+      { key: 'streak_goal_2_days', xp: 20, metadata: { streak_started_on: yesterday, streak_days: 2, goal_days: 2, day: today, trigger: 'lesson', source: 'app_v2' } },
+    ]);
+    const after = (await as(fay).get(`/me/streak?month=${today.slice(0, 7)}`)).body.data;
+    expect(after).toMatchObject({
+      currentStreak: 2, longestStreak: 2, todayActive: true,
+      streakGoal: { days: 2, reached: true, rewarded: true }, dailyGoal: { lessons: 1, completedToday: 1, reached: true, rewarded: true },
+    });
+    expect(after.calendar.activeDays).toEqual(yesterday.slice(0, 7) === today.slice(0, 7) ? [yesterday, today] : [today]);
+    expect((await as(fay).get(`/me/streak?month=${yesterday.slice(0, 7)}`)).body.data.calendar.activeDays).toContain(yesterday);
+    // Another lesson the same day: the day counts once, no XP again.
+    const second = await playLesson(fay);
+    expect(second.goals).toEqual({ currentStreak: 2, streakExtended: false, dailyGoalXp: 0, streakGoalXp: 0 });
+    const xpNow = await totalXp(fay.id);
+    expect(xpNow).toBe(xpBefore + first.xpEarned + second.xpEarned + 30);
+    expect(await awards(fay.id)).toHaveLength(2);
+
+    // Goals: changed from the profile (only the options), shown on GET /me and /me/streak.
+    const bad = await as(fay).patch('/me', { dailyGoal: 5, streakGoal: 3 });
+    expect([bad.status, bad.body.errors?.dailyGoal, bad.body.errors?.streakGoal]).toEqual([422, ['dailyGoal must be 1, 2, 3 or 4 lessons'], ['streakGoal must be 2, 4, 7 or 10 days']]);
+    const set = await as(fay).patch('/me', { dailyGoal: 2, streakGoal: 4 });
+    expect([set.status, set.body.data.changed]).toEqual([200, ['dailyGoal', 'streakGoal']]);
+    expect(await q(`SELECT daily_goal, streak_goal FROM bx_block_profile_profiles WHERE account_id = $1`, fay.id)).toEqual([{ daily_goal: 'easy', streak_goal: 'dedicated' }]);
+    expect(set.body.data.profile.goals).toMatchObject({ daily: 'easy', streak: 'dedicated', dailyLessons: 2, streakDays: 4, currentStreak: 2, streakActiveDates: [yesterday, today] });
+    expect((await as(fay).get('/me/streak')).body.data).toMatchObject({ streakGoal: { days: 4, reached: false, rewarded: false }, dailyGoal: { lessons: 2, completedToday: 1, reached: false } });
+    // The same lesson again does not reach 2 different lessons: no daily goal XP twice a day either way.
+    expect((await playLesson(fay)).goals).toEqual({ currentStreak: 2, streakExtended: false, dailyGoalXp: 0, streakGoalXp: 0 });
+    expect(await awards(fay.id)).toHaveLength(2);
+
+    // gil: 5 days in a row ending 2 days ago, then a missed day: the streak is 0 (longest 5); exited runs and today's
+    // sign-in do not count; a Puzzle Mix completed today starts again at 1.
+    const gil = await login('gil');
+    for (const n of [6, 5, 4, 3, 2]) await pastRun(gil.id, n);
+    await pastRun(gil.id, 0, 3); // exited today
+    expect((await as(gil).get('/me/streak')).body.data).toMatchObject({ currentStreak: 0, longestStreak: 5, streakStartedOn: null, lastActiveOn: await dayAgo(2), todayActive: false });
+    const run = (await as(gil).post('/puzzle-mix/1/sessions')).body.data;
+    const done = await play(gil, '/puzzle-mix-sessions', run);
+    expect(done.status).toBe('completed');
+    expect(lastGoals).toEqual({ currentStreak: 1, streakExtended: true, dailyGoalXp: 0, streakGoalXp: 0 });
+    expect((await as(gil).get('/me/streak')).body.data).toMatchObject({ currentStreak: 1, streakStartedOn: today, todayActive: true, longestStreak: 5, dailyGoal: { completedToday: 0 } });
+    expect(await awards(gil.id)).toEqual([]); // 1 day of 2, and a Puzzle Mix is not a lesson for the daily goal
+
+    // hal: a 2-day streak reached through a Puzzle Mix today (yesterday active): the streak XP, not the daily goal one.
+    const hal = await login('hal');
+    await pastRun(hal.id, 1);
+    const hrun = (await as(hal).post('/puzzle-mix/1/sessions')).body.data;
+    const hdone = await play(hal, '/puzzle-mix-sessions', hrun);
+    expect(lastGoals).toEqual({ currentStreak: 2, streakExtended: true, dailyGoalXp: 0, streakGoalXp: 20 });
+    expect((await awards(hal.id)).map((a) => [a.key, a.metadata.trigger, a.metadata.streak_started_on])).toEqual([['streak_goal_2_days', 'puzzle_mix', yesterday]]);
+
+    // Bad month: 422.
+    const wrong = await as(fay).get('/me/streak?month=2026-13');
+    expect([wrong.status, wrong.body.code]).toEqual([422, 'VALIDATION_FAILED']);
   });
 });

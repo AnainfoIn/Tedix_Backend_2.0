@@ -3,6 +3,7 @@ import { ApiParam } from '@nestjs/swagger';
 import { z } from 'zod';
 import {
   actionResultFields,
+  completionGoalsSchema,
   actionSchema,
   answerSchema,
   exerciseParam,
@@ -69,7 +70,11 @@ export const actionResultSchema = z.object({
 });
 /** Exit answers the session, as in Puzzle Mix and Training Arena. */
 export const exitSchema = sessionSummarySchema;
-export const openedSchema = z.object({ microLessonId: z.number().int(), firstTime: z.boolean() });
+export const openedSchema = z.object({
+  microLessonId: z.number().int(),
+  firstTime: z.boolean(),
+  goals: completionGoalsSchema.meta({ description: 'A lesson without exercises completes when its last micro lesson is opened: then the streak and goal XP, else null' }),
+});
 export const summaryViewedSchema = z.object({
   microLessonId: z.number().int(),
   alreadyViewed: z.boolean(),

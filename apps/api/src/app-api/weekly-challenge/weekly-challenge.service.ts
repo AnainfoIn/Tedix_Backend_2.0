@@ -48,6 +48,7 @@ import {
   weekResultOf,
 } from './weekly-challenge.rules';
 import { endSession } from './weekly-challenge.sessions';
+import { afterLearningCompleted, CompletionGoals } from '../streak/streak.service';
 
 type Tx = Prisma.TransactionClient;
 type Db = Tx | PrismaService;
@@ -416,6 +417,7 @@ export class WeeklyChallengeService {
           exercise: this.state(target, this.keys(target, content)),
           xpAwarded: 0,
           xpCredited: 0,
+          goals: null,
           session: this.summary(ended, all),
         };
         await saveNotTaken(tx, TABLES, target, target.time_spent_seconds, body.requestId, fingerprint, response);
@@ -453,10 +455,12 @@ export class WeeklyChallengeService {
 
       // Completed when its last exercise is finished, whatever the score: one completed challenge for the progress.
       const merged = all.map((i) => (i.id === item.id ? next : i));
+      let goals: CompletionGoals | null = null;
       if (CLOSED.has(next.state) && merged.every((i) => CLOSED.has(i.state))) {
-        await tx.$executeRaw`
+        const n = await tx.$executeRaw`
           UPDATE weekly_challenge_sessions SET status = ${WEEKLY_STATUS.completed}, completed_at = ${NOW}, ended_reason = 'completed', paused_at = NULL, updated_at = ${NOW}
           WHERE id = ${sessionId} AND status = ${WEEKLY_STATUS.started}`;
+        if (n) goals = await afterLearningCompleted(tx, this.xp, accountId, 'weekly_challenge');
       }
       await tx.$executeRaw`UPDATE weekly_challenge_sessions SET last_activity_at = ${NOW}, updated_at = ${NOW} WHERE id = ${sessionId}`;
       const after = await this.ownSession(tx, accountId, sessionId);
@@ -466,6 +470,7 @@ export class WeeklyChallengeService {
         exercise: this.state(next, keys),
         xpAwarded: award.baseXp,
         xpCredited: award.creditedXp,
+        goals,
         ...extra,
         session: this.summary(after, merged),
       };

@@ -110,7 +110,14 @@ class FakeDb {
       });
       return op('update lesson_session_items', 1);
     }
-    if (t.startsWith('UPDATE lesson_sessions SET status')) return ((this.completedCalls += 1), 1);
+    // Completing returns the session's account (then the streak check runs, see below).
+    if (t.startsWith('UPDATE lesson_sessions SET status')) return ((this.completedCalls += 1), [{ account_id: 7n }]);
+    // The streak and daily goal check after a completed session (streak/streak.service.ts; the e2e tests cover it).
+    if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) streak_rewards$/.test(t)) return 1;
+    if (t.includes('pg_advisory_xact_lock') && t.includes('streak')) return 1;
+    if (t.startsWith('SELECT daily_goal, streak_goal FROM bx_block_profile_profiles')) return [];
+    if (t.startsWith('SELECT table_name AS name FROM information_schema.tables')) return [];
+    if (t.startsWith('SELECT COUNT(DISTINCT lesson_id)::int AS n FROM lesson_sessions')) return [{ n: 0 }];
     if (t.startsWith('UPDATE lesson_sessions SET') || t.startsWith('UPDATE bx_block_educational_gamification_lesson_progresses')) return 1;
     throw new Error(`unexpected SQL: ${t}`);
   }
