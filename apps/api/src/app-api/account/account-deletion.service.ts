@@ -4,6 +4,7 @@ import { randomBytes } from 'crypto';
 import { z } from 'zod';
 import { hashPassword } from '../../admin/auth/password';
 import { MailService } from '../../mail/mail.service';
+import { baseError } from '../../common/validation-error';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccountsRepository } from '../accounts/accounts.repository';
 import { GoogleIdTokenService } from '../auth/google-id-token.service';
@@ -82,6 +83,27 @@ export class AccountDeletionService {
     return { deleted: true as const, message: 'Your account was deleted. We are sorry to see you go.' };
   }
 
+  /**
+   * Delete by an admin (App Users › Delete): the same anonymisation, with the same refusals (an active subscription, a
+   * physical prize on its way). No password check, and no email: the notice says the user asked for it.
+   */
+  async deleteByAdmin(accountId: bigint): Promise<void> {
+    await this.tokens.ensureReady();
+    const tables = await this.existingTables();
+    const randomDigest = await hashPassword(randomBytes(32).toString('base64url'));
+    const stripeId = await this.prisma.$transaction(async (tx) => {
+      const locked = await this.accounts.findById(tx, accountId, true);
+      if (!locked) throw new AppError(404, 'NOT_FOUND', 'App user not found');
+      if (locked.status === STATUS_DELETED) baseError('This account is already deleted.');
+      await this.ensureDeletable(tx, accountId, tables, 'admin');
+      const [before] = await tx.$queryRaw<{ stripe_id: string | null }[]>`SELECT stripe_id FROM accounts WHERE id = ${accountId}`;
+      await this.anonymise(tx, accountId, randomDigest, tables);
+      return before.stripe_id;
+    });
+    this.logger.log(`Account ${accountId} deleted (anonymised) by an admin`);
+    this.stripe.anonymise(stripeId, accountId).catch(() => undefined);
+  }
+
   /** A fresh Google sign-in with the Google account linked to this account. */
   private async confirmWithGoogle(accountId: bigint, idToken: string) {
     this.rate.hit([[RATE_RULES.googlePerIp, `delete:${accountId}`]], 'Too many attempts. Please wait and try again.');
@@ -93,12 +115,14 @@ export class AccountDeletionService {
     }
   }
 
-  private async ensureDeletable(tx: Tx, accountId: bigint, tables: Set<string>) {
+  private async ensureDeletable(tx: Tx, accountId: bigint, tables: Set<string>, by: 'user' | 'admin' = 'user') {
     if (tables.has('bx_block_stripe_integration_subscriptions')) {
       const [sub] = await tx.$queryRaw<{ n: number }[]>`
         SELECT COUNT(*)::int AS n FROM bx_block_stripe_integration_subscriptions WHERE account_id = ${accountId} AND status IN ('active', 'pending')`;
       if (sub.n) {
-        throw new AppError(409, 'SUBSCRIPTION_ACTIVE', 'You have an active subscription. Cancel it first, then delete the account.');
+        throw new AppError(409, 'SUBSCRIPTION_ACTIVE', by === 'admin'
+          ? 'This user has an active subscription. Cancel it first, then delete the account.'
+          : 'You have an active subscription. Cancel it first, then delete the account.');
       }
     }
     for (const table of PRIZE_TABLES) {
@@ -108,7 +132,9 @@ export class AccountDeletionService {
         SELECT COUNT(*)::int AS n FROM ${Prisma.raw(table)}
         WHERE account_id = ${accountId} AND ${physical} AND claimed_at IS NOT NULL AND delivered_at IS NULL`;
       if (row.n) {
-        throw new AppError(409, 'PRIZE_IN_DELIVERY', 'A prize you claimed is on its way. You can delete the account once it is delivered.');
+        throw new AppError(409, 'PRIZE_IN_DELIVERY', by === 'admin'
+          ? 'A physical prize this user claimed is not delivered yet. Delete the account once it is delivered.'
+          : 'A prize you claimed is on its way. You can delete the account once it is delivered.');
       }
     }
   }

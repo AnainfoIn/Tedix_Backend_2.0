@@ -51,8 +51,8 @@ const SECTIONS: Array<{ name: string; resources: string[] }> = [
   { name: 'Legal & About', resources: ['terms_and_conditions', 'about_us', 'authors_and_contributors', 'contact_messages'] },
   // A section with one page is shown as a plain link, without a dropdown.
   { name: 'Languages', resources: ['languages'] },
-  // Who can sign in to this panel, and the fixed roles. App users (students, teachers) will join this section.
-  { name: 'User Management', resources: ['admin_users', 'roles'] },
+  // The app's students and teachers, then who can sign in to this panel and the fixed roles.
+  { name: 'User Management', resources: ['app_users', 'admin_users', 'roles'] },
 ];
 /** Old groups whose pages now sit in SECTIONS. */
 const REPLACED_GROUPS = new Set(['Leadership', 'Cities and Schools', 'Languages', 'Support and Legal', 'User Management']);

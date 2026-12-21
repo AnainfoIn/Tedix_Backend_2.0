@@ -6,7 +6,8 @@ import { AccountsRepository } from '../accounts/accounts.repository';
 import { AppError } from '../common/app-error';
 import { RATE_RULES, RateLimiterService } from '../common/rate-limiter.service';
 import { ProfileService } from '../profile/profile.service';
-import { FieldErrors, Place, PlaceFacts, placeChanges, TEXT_FIELDS, TextField, textChanges } from './account.rules';
+import { FieldErrors, Place, placeChanges, TEXT_FIELDS, TextField, textChanges } from './account.rules';
+import { placeFacts, placeNames } from './place-lookup';
 import { unknownFieldErrors, updateProfileSchema } from './account.schemas';
 import { STRIPE_FIELDS, StripeCustomerService } from './stripe-customer.service';
 import { dailyGoalKeyOf, dailyGoalOf, streakGoalKeyOf, streakGoalOf } from '../streak/streak.rules';
@@ -74,7 +75,7 @@ export class ProfileUpdateService {
         p.account_email,
       );
       const current: Place = { countryId: num(p.country_id), gradeId: num(p.category_id), cityId: num(p.city_id), schoolId: num(p.school_id) };
-      const place = placeChanges(current, input, await this.placeFacts(tx, current, input));
+      const place = placeChanges(current, input, await placeFacts(tx, current, input));
       const errors: FieldErrors = { ...unknownFieldErrors(input), ...text.errors, ...place.errors };
       let languageId: number | null = null;
       if (input.appLanguageId !== undefined && input.appLanguageId !== num(p.app_language_id)) {
@@ -105,7 +106,7 @@ export class ProfileUpdateService {
       if (fields.has('parentPhone') || fields.has('parentEmail')) sets.push(Prisma.sql`parent_verified = false`);
       if (place.place) {
         const n = place.place;
-        const names = await this.placeNames(tx, n);
+        const names = await placeNames(tx, n);
         sets.push(
           Prisma.sql`country_id = ${n.countryId}, country = ${names.country}, app_country_id = ${n.countryId}`,
           Prisma.sql`category_id = ${n.gradeId}, grade = ${names.grade}`,
@@ -153,38 +154,5 @@ export class ProfileUpdateService {
       FOR UPDATE OF p`;
     if (!p) throw new AppError(404, 'NOT_FOUND', 'The account has no profile yet: complete the sign-up profile first.');
     return p;
-  }
-
-  /** The countries, grades, cities and schools the check needs (current and new ids). */
-  private async placeFacts(tx: Prisma.TransactionClient, current: Place, input: z.output<typeof updateProfileSchema>): Promise<PlaceFacts> {
-    const ids = (...values: Array<number | null | undefined>) => [...new Set(values.filter((v): v is number => typeof v === 'number'))];
-    const countryIds = ids(current.countryId, input.countryId);
-    const gradeIds = ids(current.gradeId, input.gradeId);
-    const cityIds = ids(current.cityId, input.cityId);
-    const schoolIds = ids(current.schoolId, input.schoolId);
-    const list = (v: number[]) => (v.length ? Prisma.join(v) : Prisma.sql`NULL`);
-    const [countries, grades, cities, schools] = await Promise.all([
-      tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM account_block_countries WHERE id IN (${list(countryIds)})`,
-      tx.$queryRaw<{ id: bigint; country_id: bigint | null }[]>`SELECT id, country_id FROM categories WHERE id IN (${list(gradeIds)})`,
-      tx.$queryRaw<{ id: bigint; country_id: bigint | null }[]>`SELECT id, country_id FROM account_block_cities WHERE id IN (${list(cityIds)})`,
-      tx.$queryRaw<{ id: bigint; city_id: bigint | null }[]>`SELECT id, city_id FROM account_block_schools WHERE id IN (${list(schoolIds)})`,
-    ]);
-    return {
-      countries: new Set(countries.map((r) => Number(r.id))),
-      gradeCountry: new Map(grades.filter((r) => r.country_id != null).map((r) => [Number(r.id), Number(r.country_id)])),
-      cityCountry: new Map(cities.filter((r) => r.country_id != null).map((r) => [Number(r.id), Number(r.country_id)])),
-      schoolCity: new Map(schools.filter((r) => r.city_id != null).map((r) => [Number(r.id), Number(r.city_id)])),
-    };
-  }
-
-  /** Rails keeps the names next to the ids (sync_dependent_fields): the old app and the admin read them. */
-  private async placeNames(tx: Prisma.TransactionClient, n: Place) {
-    const name = async (sql: Prisma.Sql) => (await tx.$queryRaw<{ name: string | null }[]>(sql))[0]?.name ?? null;
-    return {
-      country: n.countryId == null ? null : await name(Prisma.sql`SELECT name FROM account_block_countries WHERE id = ${n.countryId}`),
-      grade: n.gradeId == null ? null : await name(Prisma.sql`SELECT name FROM categories WHERE id = ${n.gradeId}`),
-      city: n.cityId == null ? null : await name(Prisma.sql`SELECT name FROM account_block_cities WHERE id = ${n.cityId}`),
-      school: n.schoolId == null ? null : await name(Prisma.sql`SELECT name FROM account_block_schools WHERE id = ${n.schoolId}`),
-    };
   }
 }

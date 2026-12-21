@@ -1,3 +1,4 @@
+import { APP_USER_STATE_SQL, APP_USER_STATES } from '../../app-users/app-users.rules';
 import { indexEnum, REF, ref } from './refs';
 import { ResourceDef, timestamps } from './types';
 
@@ -25,14 +26,16 @@ export const PEOPLE: ResourceDef[] = [
     group: 'User Management',
     priority: 3,
     permission: 'accounts',
-    actions: ['edit'],
-    search: ['email', 'userName'],
+    // The user's page, editing and the account actions (suspend, delete, emails...) are admin/app-users, which answers
+    // GET/PUT/DELETE /app_users/:id before this resource; here: the list, its search and filters, and lookups by id.
+    actions: [],
+    search: ['email', 'userName', 'firstName', 'lastName'],
     representation: 'email',
     defaultSort: { field: 'id', order: 'DESC' },
     // Guests of the app (3 minutes without an account, app-api/guest) are not users until they register; the API deletes
     // them within about half an hour. Registered guests have their own email and show as usual.
     scope: `NOT (t.email LIKE 'guest-%@guest.invalid' AND t.activated IS NOT TRUE)`,
-    note: 'Adding and deleting app users moves over in a later step (it sends the welcome email and removes the user from every table). Guests of the app (not registered) are not listed.',
+    note: 'Students and teachers sign up in the app. Guests of the app (not registered) are not listed.',
     fields: [
       ref('roleId', REF.role, { label: 'Role', form: false }),
       { name: 'email', type: 'string', filter: true, form: 'readonly' },
@@ -41,21 +44,24 @@ export const PEOPLE: ResourceDef[] = [
       { name: 'gradeId', label: 'Grade', type: 'reference', ref: REF.grade, expr: 'p.category_id', filter: true },
       { name: 'totalXp', label: 'XP', type: 'integer', form: false, filter: true },
       { name: 'premium', label: 'Premium', type: 'boolean', expr: 'COALESCE(t.payment_premium, false) OR COALESCE(t.learning_premium, false)', filter: true },
-      { name: 'status', type: 'enum', choices: indexEnum('regular', 'suspended', 'deleted'), filter: true, required: true },
-      { name: 'activated', type: 'boolean', filter: true },
+      // Active / Not verified / Suspended / Deleted, as the app decides at sign-in (app-users.rules.ts).
+      { name: 'state', label: 'Status', type: 'enum', choices: APP_USER_STATES, expr: APP_USER_STATE_SQL, filter: true, form: false, sortable: false },
+      { name: 'status', label: 'Rails status', type: 'enum', choices: indexEnum('regular', 'suspended', 'deleted'), filter: false, list: false, form: false },
+      { name: 'activated', label: 'Email verified', type: 'boolean', filter: true, form: false },
+      { name: 'suspendUntil', label: 'Suspended until', type: 'date', list: false, form: false },
       { name: 'lastSignInAt', type: 'datetime', form: false, filter: true },
-      ref('appLanguageId', REF.language, { label: 'App language', list: false, filter: false }),
-      { name: 'firstName', type: 'string', expr: 'p.first_name', list: false },
-      { name: 'lastName', type: 'string', expr: 'p.last_name', list: false },
+      ref('appLanguageId', REF.language, { label: 'App language', list: false, filter: false, form: false }),
+      { name: 'firstName', type: 'string', expr: 'p.first_name', list: false, filter: false },
+      { name: 'lastName', type: 'string', expr: 'p.last_name', list: false, filter: false },
       { name: 'phone', label: 'Student phone', type: 'string', expr: 'p.phone', list: false },
       { name: 'parentPhone', type: 'string', expr: 'p.parent_phone', list: false },
       { name: 'parentEmail', type: 'string', expr: 'p.parent_email', list: false },
       { name: 'teacherEmail', type: 'string', expr: 'p.teacher_email', list: false },
       { name: 'cityId', label: 'City', type: 'reference', ref: REF.city, expr: 'p.city_id', list: false },
       { name: 'schoolId', label: 'School', type: 'reference', ref: REF.school, expr: 'p.school_id', list: false },
-      { name: 'isBlacklisted', type: 'boolean', list: false },
-      { name: 'learningPremium', type: 'boolean', list: false },
-      { name: 'paymentPremium', type: 'boolean', list: false },
+      { name: 'isBlacklisted', type: 'boolean', list: false, form: false },
+      { name: 'learningPremium', type: 'boolean', list: false, form: false },
+      { name: 'paymentPremium', type: 'boolean', list: false, form: false },
       ...timestamps(),
     ],
   },
