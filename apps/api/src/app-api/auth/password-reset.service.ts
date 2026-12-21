@@ -59,17 +59,27 @@ export class PasswordResetService {
     );
     const account = await this.accounts.findByEmail(this.prisma, input.email);
     // Verified, enabled accounts only (Google accounts too: this is how they set a password).
-    if (account?.activated && !this.accounts.isDisabled(account)) {
-      const link = await this.tokens.issueOneTime(this.prisma, account.id, 'password_reset', account.password_digest, client);
-      const [profile] = await this.prisma.$queryRaw<{ user_name: string | null }[]>`SELECT user_name FROM bx_block_profile_profiles WHERE account_id = ${account.id} ORDER BY id LIMIT 1`;
-      const sent = await this.mail.sendTemplate(account.email, 'reset-password', {
-        name: profile?.user_name?.trim() || 'there',
-        url: appLink(this.env, this.env.app.resetPasswordPath, link.token),
-        validFor: `${TOKEN_POLICY.passwordResetSeconds / 60} minutes`,
-      });
-      if (!sent) this.logger.warn(`Reset email to ${account.email} not sent`);
-    }
+    if (account?.activated && !this.accounts.isDisabled(account)) await this.sendLink(account, client);
     return { message: SENT_MESSAGE, resendAvailableInSeconds: RATE_RULES.emailCooldown.windowSeconds };
+  }
+
+  /**
+   * A new reset link by email (the older ones stop working). The caller checks that the account may use it: verified and
+   * enabled. Also used by the admin panel (App Users › Send password reset). False when the email could not be sent.
+   */
+  async sendLink(account: AccountRow, client: ClientInfo): Promise<boolean> {
+    this.access.secret();
+    requireWebUrl(this.env);
+    await this.tokens.ensureReady();
+    const link = await this.tokens.issueOneTime(this.prisma, account.id, 'password_reset', account.password_digest, client);
+    const [profile] = await this.prisma.$queryRaw<{ user_name: string | null }[]>`SELECT user_name FROM bx_block_profile_profiles WHERE account_id = ${account.id} ORDER BY id LIMIT 1`;
+    const sent = await this.mail.sendTemplate(account.email, 'reset-password', {
+      name: profile?.user_name?.trim() || 'there',
+      url: appLink(this.env, this.env.app.resetPasswordPath, link.token),
+      validFor: `${TOKEN_POLICY.passwordResetSeconds / 60} minutes`,
+    });
+    if (!sent) this.logger.warn(`Reset email to ${account.email} not sent`);
+    return sent;
   }
 
   /** Checks the link before the app shows the new-password form (does not use it up). */

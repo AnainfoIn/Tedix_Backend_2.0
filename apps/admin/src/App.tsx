@@ -69,7 +69,13 @@ const MonthlyRewardEdit = lazyPage(() => import('./resources/leadership/monthlyR
 const MonthlyRewardList = lazyPage(() => import('./resources/leadership/monthlyRewards').then((m) => m.MonthlyRewardList));
 const MonthlyRewardShow = lazyPage(() => import('./resources/leadership/monthlyRewards').then((m) => m.MonthlyRewardShow));
 
+const AppUserEdit = lazyPage(() => import('./resources/appUsers').then((m) => m.AppUserEdit));
+const AppUserList = lazyPage(() => import('./resources/appUsers').then((m) => m.AppUserList));
+const AppUserShow = lazyPage(() => import('./resources/appUsers').then((m) => m.AppUserShow));
+
 const CUSTOM_PAGES: Record<string, object> = {
+  // App Users: list, page and edit (no create: students and teachers sign up in the app).
+  app_users: { list: AppUserList, show: AppUserShow, edit: AppUserEdit, create: undefined },
   // Cities & Schools, Languages, Student Feedback, Legal & About. Problem reports and feedback keep
   // the generic create / edit forms; ratings are read-only.
   cities: { list: CityList, show: CityShow, create: CityCreate, edit: CityEdit },

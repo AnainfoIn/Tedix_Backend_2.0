@@ -214,10 +214,12 @@ describeDb('generic admin resources (e2e)', () => {
     expect(list.body.total).toBe(1);
     expect(list.body.data[0]).toMatchObject({ email: 'kid@tedix.test', userName: 'kiddo', countryIdLabel: 'Romania', gradeIdLabel: 'Grade 5', status: 0, totalXp: 120 });
     const id = list.body.data[0].id;
+    expect(list.body.data[0].state).toBe('active');
+    expect((await api().get('/app_users?state=suspended')).body.data.map((r: { email: string }) => r.email)).toEqual(['other@tedix.test']);
+    // Editing is the App Users API (admin/app-users, app-users.e2e-spec.ts): the status is changed by its actions only.
     const edit = await api().put(`/app_users/${id}`, { status: 1, email: 'changed@tedix.test', isBlacklisted: true });
-    expect(edit.body.data).toMatchObject({ status: 1, email: 'kid@tedix.test', isBlacklisted: true });
+    expect(edit.body.data).toMatchObject({ status: 0, state: 'active', email: 'changed@tedix.test', changed: ['email'] });
     expect((await api().get('/app_users?q=kidd')).body.total).toBe(1);
-    expect((await api().del(`/app_users/${id}`)).status).toBe(405);
   });
 
   const PNG = Buffer.from(

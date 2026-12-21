@@ -239,14 +239,24 @@ export class SignupService {
       'Please wait before asking for another email.',
     );
     const account = await this.accounts.findByEmail(this.prisma, input.email);
-    if (account && !account.activated && !this.accounts.isDisabled(account)) {
-      const expiresAt = await this.guestLinkExpiry(this.prisma, account.id);
-      if (expiresAt && expiresAt.getTime() <= Date.now()) return { message: RESEND_MESSAGE, resendAvailableInSeconds: RATE_RULES.emailCooldown.windowSeconds };
-      const link = await this.tokens.issueOneTime(this.prisma, account.id, 'email_verification', account.password_digest, client, undefined, expiresAt);
-      const [profile] = await this.prisma.$queryRaw<{ user_name: string | null }[]>`SELECT user_name FROM bx_block_profile_profiles WHERE account_id = ${account.id} ORDER BY id LIMIT 1`;
-      await this.sendVerification(account.email, profile?.user_name ?? null, link.token);
-    }
+    if (account && !account.activated && !this.accounts.isDisabled(account)) await this.sendVerificationLink(account, client);
     return { message: RESEND_MESSAGE, resendAvailableInSeconds: RATE_RULES.emailCooldown.windowSeconds };
+  }
+
+  /**
+   * A new verification link by email (the older ones stop working) for an account that is not verified yet; the caller
+   * checks that. A guest's link ends with the guest's deadline, and nothing is sent once that has passed ('expired').
+   * Also used by the admin panel (App Users › Resend verification email).
+   */
+  async sendVerificationLink(account: AccountRow, client: ClientInfo): Promise<'sent' | 'not_sent' | 'expired'> {
+    this.access.secret();
+    requireWebUrl(this.env);
+    await this.tokens.ensureReady();
+    const expiresAt = await this.guestLinkExpiry(this.prisma, account.id);
+    if (expiresAt && expiresAt.getTime() <= Date.now()) return 'expired';
+    const link = await this.tokens.issueOneTime(this.prisma, account.id, 'email_verification', account.password_digest, client, undefined, expiresAt);
+    const [profile] = await this.prisma.$queryRaw<{ user_name: string | null }[]>`SELECT user_name FROM bx_block_profile_profiles WHERE account_id = ${account.id} ORDER BY id LIMIT 1`;
+    return (await this.sendVerification(account.email, profile?.user_name ?? null, link.token)) ? 'sent' : 'not_sent';
   }
 
   // ------------------------------------------------------------------ helpers

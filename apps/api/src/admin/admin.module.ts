@@ -1,4 +1,7 @@
 import { Module } from '@nestjs/common';
+import { AppApiModule } from '../app-api/app-api.module';
+import { AppUsersController } from './app-users/app-users.controller';
+import { AppUsersService } from './app-users/app-users.service';
 import { AdminUsersController } from './admin-users/admin-users.controller';
 import { AdminUsersService } from './admin-users/admin-users.service';
 import { AdminAuthController } from './auth/admin-auth.controller';
@@ -45,7 +48,9 @@ import { AccountService } from './account/account.service';
 
 /** Admin panel API (replaces ActiveAdmin). Each migrated module adds its admin controllers here. */
 @Module({
-  controllers: [AdminAuthController, AccountController, DashboardController, AnalyticsController, RolesController, AdminUsersController, NotificationsController, LatexController, TranslationsController, PageTranslationsController, ExerciseEditorController, GenerateQuestionController, CurriculumController, WeeklyChallengeExercisesController, CampaignPlanController, TipRewardsController, CampaignRewardsController, MonthlyRewardWinnersController, LanguageUsageController, ...CONTENT_CONTROLLERS, ...RECORD_CONTROLLERS],
-  providers: [AdminTokenService, AdminAuthGuard, AdminAuthService, LoginRateLimiter, RolesService, AdminUsersService, ContentsService, RecordsService, NotificationsService, LatexService, TranslationsService, ExerciseEditorService, GenerateQuestionService, ExerciseWriter, CurriculumService, WeeklyChallengeExercisesService, CampaignPlanService, ContentStatsService, TipRewardsService, RewardClaimsService, LanguageUsageService, PageTranslationsService, AccountService],
+  // App Users reuse the app's account services (exported by AppApiModule).
+  imports: [AppApiModule],
+  controllers: [AdminAuthController, AccountController, DashboardController, AnalyticsController, RolesController, AdminUsersController, NotificationsController, LatexController, TranslationsController, PageTranslationsController, ExerciseEditorController, GenerateQuestionController, CurriculumController, WeeklyChallengeExercisesController, CampaignPlanController, TipRewardsController, CampaignRewardsController, MonthlyRewardWinnersController, LanguageUsageController, AppUsersController, ...CONTENT_CONTROLLERS, ...RECORD_CONTROLLERS],
+  providers: [AdminTokenService, AdminAuthGuard, AdminAuthService, LoginRateLimiter, RolesService, AdminUsersService, ContentsService, RecordsService, NotificationsService, LatexService, TranslationsService, ExerciseEditorService, GenerateQuestionService, ExerciseWriter, CurriculumService, WeeklyChallengeExercisesService, CampaignPlanService, ContentStatsService, TipRewardsService, RewardClaimsService, LanguageUsageService, PageTranslationsService, AccountService, AppUsersService],
 })
 export class AdminModule {}
