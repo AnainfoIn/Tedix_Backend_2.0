@@ -58,6 +58,7 @@ export const WEEKLY_EXAMPLES = {
     exercise: exerciseExample({ state: 'correct', attempts: 1, xpAwarded: 10, timeSpentSeconds: 14, position: 2 }),
     xpAwarded: 10,
     xpCredited: 10,
+    goals: null,
     session: weeklySession({ nextExerciseId: 815, nextPosition: 3, timeSpentSeconds: 35, timeSpent: '0m 35s', remainingSeconds: 265, xpEarned: 20, progress: progressExample({ total: 6, answered: 2, remaining: 4, correct: 2, correctFirstTry: 2 }) }),
   },
   completed: {
@@ -65,6 +66,7 @@ export const WEEKLY_EXAMPLES = {
     exercise: exerciseExample({ state: 'correct', attempts: 2, retryCount: 1, xpAwarded: 5, timeSpentSeconds: 30, position: 6 }),
     xpAwarded: 5,
     xpCredited: 5,
+    goals: null,
     session: ended('completed', 'completed', { timeSpentSeconds: 171, timeSpent: '2m 51s', xpEarned: 45, countsForProgress: true, progress: progressExample({ total: 6, answered: 6, remaining: 0, correct: 5, correctFirstTry: 4, correctAfterRetry: 1, skipped: 1 }) }),
   },
   timeUp: {
@@ -72,6 +74,7 @@ export const WEEKLY_EXAMPLES = {
     exercise: exerciseExample({ position: 5, timeSpentSeconds: 41 }),
     xpAwarded: 0,
     xpCredited: 0,
+    goals: null,
     session: ended('time_limit', 'timeout', { timeSpentSeconds: 300, timeSpent: '5m 0s', xpEarned: 40, progress: progressExample({ total: 6, answered: 4, remaining: 2, correct: 4, correctFirstTry: 4 }) }),
   },
   challengeEnded: {
@@ -79,6 +82,7 @@ export const WEEKLY_EXAMPLES = {
     exercise: exerciseExample({ position: 3, timeSpentSeconds: 12 }),
     xpAwarded: 0,
     xpCredited: 0,
+    goals: null,
     session: ended('window_ended', 'timeout', { timeSpentSeconds: 64, timeSpent: '1m 4s', xpEarned: 20, progress: progressExample({ total: 6, answered: 2, remaining: 4, correct: 2, correctFirstTry: 2 }) }),
   },
   hint: {
@@ -86,6 +90,7 @@ export const WEEKLY_EXAMPLES = {
     exercise: exerciseExample({ state: 'retrying', attempts: 1, retryCount: 1, hintUsed: true, timeSpentSeconds: 18, position: 2 }),
     xpAwarded: 0,
     xpCredited: 0,
+    goals: null,
     hint: 'A prime has exactly two divisors.',
     session: weeklySession({ timeSpentSeconds: 39, timeSpent: '0m 39s', remainingSeconds: 261 }),
   },
@@ -94,6 +99,7 @@ export const WEEKLY_EXAMPLES = {
     exercise: exerciseExample({ state: 'solution', attempts: 1, retryCount: 1, timeSpentSeconds: 25, position: 2 }),
     xpAwarded: 0,
     xpCredited: 0,
+    goals: null,
     solution: '7 has no divisor but 1 and itself.',
     correctAnswer: { optionKeys: ['kR4tVb8QmZ2'] },
     session: weeklySession({ nextExerciseId: 815, nextPosition: 3, timeSpentSeconds: 46, timeSpent: '0m 46s', remainingSeconds: 254, progress: progressExample({ total: 6, answered: 2, remaining: 4, solutionViewed: 1 }) }),
@@ -103,6 +109,7 @@ export const WEEKLY_EXAMPLES = {
     exercise: exerciseExample({ state: 'skipped', attempts: 1, retryCount: 1, timeSpentSeconds: 25, position: 2 }),
     xpAwarded: 0,
     xpCredited: 0,
+    goals: null,
     session: weeklySession({ nextExerciseId: 815, nextPosition: 3, timeSpentSeconds: 46, timeSpent: '0m 46s', remainingSeconds: 254, progress: progressExample({ total: 6, answered: 2, remaining: 4, skipped: 1 }) }),
   },
   pause: weeklySession({ paused: true, pausedAt: '2026-12-14T10:04:05.000Z', remainingSeconds: 186 }),

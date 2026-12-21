@@ -29,6 +29,14 @@ export const updateProfileSchema = z.looseObject({
   schoolId: z.union([idField('school'), z.null()]).optional().meta({ description: 'A school of the city; null clears it' }),
   appLanguageId: idField('language').optional().meta({ description: 'The app language (Settings)' }),
   notificationsAllowed: z.boolean({ error: 'notificationsAllowed must be true or false' }).optional().meta({ description: 'The Notifications switch (Settings)' }),
+  dailyGoal: z
+    .union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)], { error: 'dailyGoal must be 1, 2, 3 or 4 lessons' })
+    .optional()
+    .meta({ description: 'Lessons a day (Your streak › Daily goal); counts from the next completed lesson', example: 2 }),
+  streakGoal: z
+    .union([z.literal(2), z.literal(4), z.literal(7), z.literal(10)], { error: 'streakGoal must be 2, 4, 7 or 10 days' })
+    .optional()
+    .meta({ description: 'Days in a row (Your streak › Streak goal); counts from the next completed session', example: 4 }),
 });
 
 /** The fields PATCH /me accepts; anything else is refused field by field (the login email has its own flow). */

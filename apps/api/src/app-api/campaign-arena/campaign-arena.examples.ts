@@ -102,6 +102,7 @@ export const ARENA_EXAMPLES = {
     exercise: exerciseExample({ state: 'correct', attempts: 1, xpAwarded: 10, timeSpentSeconds: 9, position: 2 }),
     xpAwarded: 10,
     xpCredited: 10,
+    goals: null,
     session: arenaSession({ nextExerciseId: 815, nextPosition: 3, timeSpentSeconds: 21, timeSpent: '0m 21s', remainingSeconds: 268, score: 20, bestScore: 20, xpEarned: 70, xp: { entry: 50, answers: 20, credited: 20, total: 70 }, progress: progressExample({ total: 20, answered: 2, remaining: 18, correct: 2, correctFirstTry: 2 }) }),
   },
   completed: {
@@ -109,6 +110,7 @@ export const ARENA_EXAMPLES = {
     exercise: exerciseExample({ state: 'correct', attempts: 1, xpAwarded: 10, timeSpentSeconds: 8, position: 20 }),
     xpAwarded: 10,
     xpCredited: 10,
+    goals: null,
     session: ended('completed', 'completed', { timeSpentSeconds: 251, timeSpent: '4m 11s', score: 180, bestScore: 180, xpEarned: 230, xp: { entry: 50, answers: 180, credited: 180, total: 230 }, progress: progressExample({ total: 20, answered: 20, remaining: 0, correct: 18, correctFirstTry: 17, correctAfterRetry: 1, skipped: 2 }) }),
   },
   timeUp: {
@@ -116,6 +118,7 @@ export const ARENA_EXAMPLES = {
     exercise: exerciseExample({ position: 16, timeSpentSeconds: 12 }),
     xpAwarded: 0,
     xpCredited: 0,
+    goals: null,
     session: ended('time_limit', 'timeout', { timeSpentSeconds: 300, timeSpent: '5m 0s', score: 150, bestScore: 150, xpEarned: 200, xp: { entry: 50, answers: 150, credited: 150, total: 200 }, progress: progressExample({ total: 20, answered: 15, remaining: 5, correct: 15, correctFirstTry: 15 }) }),
   },
   campaignEnded: {
@@ -123,6 +126,7 @@ export const ARENA_EXAMPLES = {
     exercise: exerciseExample({ position: 4, timeSpentSeconds: 5 }),
     xpAwarded: 0,
     xpCredited: 0,
+    goals: null,
     session: ended('campaign_closed', 'timeout', { timeSpentSeconds: 52, timeSpent: '0m 52s', score: 30, bestScore: 30, xpEarned: 80, xp: { entry: 50, answers: 30, credited: 30, total: 80 }, progress: progressExample({ total: 20, answered: 3, remaining: 17, correct: 3, correctFirstTry: 3 }) }),
   },
   hint: {
@@ -130,6 +134,7 @@ export const ARENA_EXAMPLES = {
     exercise: exerciseExample({ state: 'retrying', attempts: 1, retryCount: 1, hintUsed: true, timeSpentSeconds: 18, position: 2 }),
     xpAwarded: 0,
     xpCredited: 0,
+    goals: null,
     hint: 'A prime has exactly two divisors.',
     session: arenaSession({ timeSpentSeconds: 30, timeSpent: '0m 30s', remainingSeconds: 270 }),
   },
@@ -138,6 +143,7 @@ export const ARENA_EXAMPLES = {
     exercise: exerciseExample({ state: 'solution', attempts: 1, retryCount: 1, timeSpentSeconds: 25, position: 2 }),
     xpAwarded: 0,
     xpCredited: 0,
+    goals: null,
     solution: '7 has no divisor but 1 and itself.',
     correctAnswer: { optionKeys: ['kR4tVb8QmZ2'] },
     session: arenaSession({ nextExerciseId: 815, nextPosition: 3, timeSpentSeconds: 37, timeSpent: '0m 37s', remainingSeconds: 263, progress: progressExample({ total: 20, answered: 2, remaining: 18, correct: 1, correctFirstTry: 1, solutionViewed: 1 }) }),
@@ -147,6 +153,7 @@ export const ARENA_EXAMPLES = {
     exercise: exerciseExample({ state: 'skipped', attempts: 1, retryCount: 1, timeSpentSeconds: 25, position: 2 }),
     xpAwarded: 0,
     xpCredited: 0,
+    goals: null,
     session: arenaSession({ nextExerciseId: 815, nextPosition: 3, timeSpentSeconds: 37, timeSpent: '0m 37s', remainingSeconds: 263, progress: progressExample({ total: 20, answered: 2, remaining: 18, correct: 1, correctFirstTry: 1, skipped: 1 }) }),
   },
   pause: arenaSession({ paused: true, pausedAt: '2026-12-14T10:04:05.000Z', remainingSeconds: 186 }),

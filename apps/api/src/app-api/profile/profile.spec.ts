@@ -48,6 +48,8 @@ class FakeDb {
         avatar_health: null, daily_goal: null, streak_goal: null, daily_goal_count: 0, daily_notification: true,
         country_id: 1n, country_name: 'Romania', ...grade, city_id: null, city_name: null, school_id: null, school_name: null }];
     }
+    // The streak (streak/streak.service.ts): no session tables in this fake database, so no active days.
+    if (t.startsWith('SELECT table_name AS name FROM information_schema.tables')) return [];
     if (t.includes('FROM bx_block_profile_units u')) return UNITS[Number(v[0])] ? [UNITS[Number(v[0])]] : [];
     if (t.startsWith('SELECT id, name FROM sub_categories')) return [{ id: 3n, name: 'Matematică' }];
     if (t.startsWith('SELECT l.unit_id FROM bx_block_profile_lessons')) return Number(v[1]) === 9 ? [{ unit_id: 90n }] : [];

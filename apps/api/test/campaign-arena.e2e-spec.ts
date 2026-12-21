@@ -478,6 +478,8 @@ describeDb('Periodic and Special Arena (e2e)', () => {
         last = (await answer(kind, who, sid)).body.data;
       }
     } else if (right < 20) last = { session: (await appApi(who).post(`/${kind}-arena-sessions/${sid}/exit`)).body.data };
+    // The answer that completes the attempt says what it did to the streak (an arena is no Lesson: no daily goal XP).
+    if (last.session.status === 'completed') expect(last.goals).toMatchObject({ currentStreak: expect.any(Number), streakExtended: expect.any(Boolean), dailyGoalXp: 0, streakGoalXp: expect.any(Number) });
     if (seconds != null) await x(`UPDATE arena_sessions SET score_seconds = ${seconds} WHERE id = ${sid}`);
     return { sid, session: last.session, exercises: started.body.data.exercises as any[] };
   }

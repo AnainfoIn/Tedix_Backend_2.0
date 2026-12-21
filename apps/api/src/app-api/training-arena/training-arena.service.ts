@@ -32,6 +32,7 @@ import {
   TRAINING_TARGET_CORRECT,
   TRAINING_TIME_LIMIT_SECONDS,
 } from './training-arena.rules';
+import { afterLearningCompleted, CompletionGoals } from '../streak/streak.service';
 
 type Tx = Prisma.TransactionClient;
 type Db = Tx | PrismaService;
@@ -414,6 +415,7 @@ export class TrainingArenaService {
           exercise: this.state(next, keys),
           xpAwarded: 0,
           xpCredited: 0,
+          goals: null,
           session: this.summary(ended, merged, await this.unitShadowUnlocked(tx, ended)),
         };
         await saveNotTaken(tx, TABLES, item, next.time_spent_seconds, body.requestId, fingerprint, response);
@@ -445,11 +447,13 @@ export class TrainingArenaService {
       // The run completes when its last question is finished (all 15 are asked, whatever the score).
       const merged = all.map((i) => (i.id === item.id ? next : i));
       let ended: SessionRow = session;
+      let goals: CompletionGoals | null = null;
       if (CLOSED.has(next.state) && merged.every((i) => CLOSED.has(i.state))) {
         await tx.$executeRaw`
           UPDATE arena_sessions SET status = ${ARENA_STATUS.completed}, completed_at = ${NOW}, ended_reason = 'completed', paused_at = NULL, updated_at = ${NOW} WHERE id = ${sessionId}`;
         ended = { ...session, status: ARENA_STATUS.completed, ended_reason: 'completed', completed_at: new Date() };
         await afterSessionEnded(tx, 'arena', sessionId);
+        goals = await afterLearningCompleted(tx, this.xp, accountId, 'training_arena');
       }
       if (attemptId != null) ended = { ...ended, total_questions: (session.total_questions ?? 0) + 1 };
       // The time since the last call is now counted (in merged): nothing is open on the clock any more.
@@ -460,6 +464,7 @@ export class TrainingArenaService {
         exercise: this.state(next, keys),
         xpAwarded: award.baseXp,
         xpCredited: award.creditedXp,
+        goals,
         ...extra,
         session: this.summary(ended, merged, await this.unitShadowUnlocked(tx, ended)),
       };

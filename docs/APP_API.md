@@ -10,7 +10,7 @@ The whole application uses **one time zone, India (`Asia/Kolkata`, IST, UTC+05:3
 (`config.time_zone`): the API (`APP_TIME_ZONE`, `apps/api/src/common/time-zone.ts`), the admin (`apps/admin/src/time.ts`: it
 shows and takes India time whatever the admin's computer is set to) and every day, week and month the API counts: Weekly
 Challenge weeks (Monday 00:00 to Sunday 23:59:59) and the old monthly Shadow rule, Puzzle Mix days, Training Arena daily XP, campaign
-start days, sign-in streaks, admin date filters, analytics. Times in the API are instants: ISO strings in UTC
+start days, the streak and the daily goal, admin date filters, analytics. Times in the API are instants: ISO strings in UTC
 (`2026-12-20T18:30:00.000Z` is Monday 21 Dec 00:00 IST); the app shows them in India time.
 
 ## Setup
@@ -160,6 +160,38 @@ screen) → email opens `{APP_WEB_URL}/CreateNewPassword?token=pr_...` → `POST
 4. `PUT /me/unit` `{ unitId }` when the student picks another unit: any grade of their country (e.g. a
    Grade 9 student picks a Grade 12 unit). The account grade stays as it is.
 5. Start a lesson: `POST /lessons/{lessonId}/sessions` (below). Only lessons of the student's country.
+
+## Streak and daily goal
+
+The profile's "Your streak" screen (the flame). No DB change: the days come from the completed sessions themselves.
+
+| Call | What it does |
+|---|---|
+| `GET /me/streak?month=YYYY-MM` | `currentStreak`, `longestStreak`, `streakStartedOn`, `lastActiveOn`, `todayActive`; `streakGoal` (`days`, `reached`, `rewarded`, `options` 2/4/7/10); `dailyGoal` (`lessons`, `completedToday`, `reached`, `rewarded`, `options` 1-4); `calendar` (`month`, `activeDays` of that month, YYYY-MM-DD). Without `month`: the current month. Guests too |
+| `PATCH /me` `{ dailyGoal, streakGoal }` | Change the goals at any time (Profile): `dailyGoal` 1, 2, 3 or 4 lessons, `streakGoal` 2, 4, 7 or 10 days; other values `422`. Stored as the Rails enum (`super_easy`… / `easy`…), so the old app shows them too |
+
+`GET /me` → `goals` also has `dailyLessons`, `streakDays`, `currentStreak` and `streakActiveDates` (the days of the current streak).
+
+**On the result screen** (no extra call): the answer that completes a session, in every flow (Lesson, Puzzle Mix, Training Arena,
+Weekly Challenge, Periodic and Special Arena), has `goals`: `currentStreak` (after this completion), `streakExtended` (true when it was
+the first session completed today: the streak started or went up by one now), `dailyGoalXp` and `streakGoalXp` (the XP each goal gave
+now, 0 when none). Every other answer has `goals: null` (also if the check could not run; the session is completed anyway). A Lesson
+without exercises completes when its last micro lesson is opened: that answer (`.../micro-lessons/{id}/opened`) has `goals` too.
+
+Rules:
+
+- **Active day**: a day (India time, midnight to midnight) with at least one **completed** learning session: Lesson, Puzzle Mix, Training
+  Arena, Weekly Challenge, Periodic or Special Arena, in this app or the old one. Counted once however many. Exited, timed-out and restarted
+  sessions do not count, and **signing in does not count** (Rails counted sign-ins; 2.0 no longer writes `streak_active_dates` or `medals`).
+- **Streak**: active days in a row ending today, or yesterday while today is still open. A whole day without one resets it to 0; the next
+  active day starts it again at 1. It keeps counting after the goal is reached.
+- **Daily goal**: different Lessons completed today (repeating a lesson counts once; other flows do not count here).
+- **Defaults**: 1 lesson a day and 2 days (also the database defaults).
+- **XP** (the existing event points, not boosted by Shields, as other rewards): when a completed session reaches a goal, in the same
+  transaction: the daily goal event matching the goal (`daily_goal_1_lesson` 10 … `daily_goal_4_lessons` 40) **once a day**, and the
+  streak goal event (`streak_goal_2_days` 20, `_4_days` 50, `_7_days` 100, `_10_days` 150) **once per streak** (metadata
+  `streak_started_on`). A goal changed later counts from the next completed session; a streak that already passed a new, lower goal gets
+  that goal's XP at its next active day. Both are written to accounts_event_points like every other XP.
 
 ## Exercise flows: one shape (Lesson, Puzzle Mix, Training Arena, Weekly Challenge, Periodic and Special Arena)
 
@@ -951,7 +983,7 @@ profile and shows `pendingEmailChange`. The email change needs DB change 015; th
 
 | Call | What it does |
 |---|---|
-| `PATCH /me` | Saves the form and the Settings switches: `userName`, `firstName`, `lastName`, `phone`, `parentPhone`, `parentEmail`, `teacherEmail`, `countryId`, `gradeId`, `cityId`, `schoolId`, `appLanguageId`, `notificationsAllowed`. A missing field stays as it is; `null` or "" clears an optional one. Returns `{ profile, changed }` (`profile` as `GET /me`) |
+| `PATCH /me` | Saves the form and the Settings switches: `userName`, `firstName`, `lastName`, `phone`, `parentPhone`, `parentEmail`, `teacherEmail`, `countryId`, `gradeId`, `cityId`, `schoolId`, `appLanguageId`, `notificationsAllowed`, `dailyGoal` (1-4 lessons), `streakGoal` (2, 4, 7 or 10 days; see "Streak and daily goal"). A missing field stays as it is; `null` or "" clears an optional one. Returns `{ profile, changed }` (`profile` as `GET /me`) |
 | `POST /me/email-change` `{newEmail, currentPassword}` | Sends a confirmation link to the NEW address (202). The login email does not change yet |
 | `DELETE /me/email-change` | Cancels the pending change (its link stops working); `404 EMAIL_CHANGE_NOT_PENDING` when there is none |
 | `POST /auth/email-change/verify` `{token}` | The page the link opens (APP_EMAIL_CHANGE_PATH, default `/ConfirmEmailChange?token=`): checks the link without using it (the new address, partly hidden) |
@@ -1069,6 +1101,7 @@ Counters are in memory (one server).
 - TIP Competitions (new, see "TIP Competitions"): list, detail, one entry as multipart (`file`, `description`), others' entries after sending one (`TIP_ENTRIES_HIDDEN`), results only once `final`, the gift claim. Handle `TIP_COMPETITION_NOT_OPEN` (`errors.reason`) and `ALREADY_SUBMITTED`. Rails `tip_competitions`, `tip_competitions/leaderboards`, `tip_competitions/{id}/leaderboard`, `tip_submissions` and `reward_allocations/{type}/{id}/claim` (for TIP rewards) are replaced (the leaderboard is now `results`, empty until finalized).
 - TIP voting and parent consent (new, see "TIP voting" and "Parent consent"): drive the screens from `mode` and `phase` with the `phaseEndsAt` countdown; replace the entry with `PUT .../submission` while `canReplace` (show `uploadsLeft`); vote with `PUT .../votes` (exactly `myVotes.required` entries, changeable until voting ends; `votedByMe` on the entries); show `ranking` (place and votes) in the results; call `reward/open` when the prize chest is opened; for a gift, ask for a parent's email and phone (`PUT /me/parent-consent`) and show `myResult.parentConsent`; the new page `/ParentConsent?token=` calls `parent-consent/view`, then `decide`. Do not show authors' names while voting.
 - About Us, Terms & Conditions and Contact Us (new, see that section): `GET /pages/about-us` and `GET /pages/terms` with `?languageId=` (the student's language; show a note when `fallback` is true, and render `content` as rich text), `POST /contact` with `name` and `message` (the form's Email shows the account email read-only and is not sent: the answer goes there; handle `DUPLICATE_MESSAGE` and `RATE_LIMITED`). Rails `bx_block_about_us/about_uses` (all languages at once), `terms_and_conditions` and `bx_block_contact_us/contacts` are replaced.
+- Streak and daily goal (new, see that section): the flame and "Your streak" screen from `GET /me/streak` (calendar per `month`), the result screen from `goals` in the answer that completes a session, the goals saved with `PATCH /me` `dailyGoal` / `streakGoal`. Rails `bx_block_profile/profiles/goal_progress` is replaced; the streak now grows with completed sessions, not sign-ins.
 - Edit account (new, see "Edit account"): the form saves with `PATCH /me` (send the fields; `null` clears), the login email with `POST /me/email-change` and the new page `/ConfirmEmailChange?token=` (verify, then confirm; then sign in again), the password with `POST /me/password` (store the new tokens it returns), Delete account with `POST /me/delete` (password, or Google for Google accounts; handle `SUBSCRIPTION_ACTIVE` and `PRIZE_IN_DELIVERY`). Show `pendingEmailChange` from `GET /me` with a Cancel button. Rails `account_block/accounts` update, `change_email_address`, `change_password`, `destroy` and `bx_block_profile/profiles/update_user_profile` are replaced; the change-password screen must ask for the current password.
 - Guest Flow (new, see "Guest Flow"): Explore > the static AHA exercise (checked in the app, then `POST /guest/aha-completed`) > `POST /guest/start` with a stored `deviceId` > `POST /guest/timer/start` when the landing screen has loaded. Show the countdown from `X-Guest-Remaining-Seconds` / `GET /guest/me`; on `GUEST_WINDOW_ENDED` or `ACCOUNT_REQUIRED` show Create account / Log in. Send `guestToken` with sign-up, login and Google; handle `ACCOUNT_ALREADY_EXISTS` (then `loginExisting: true`). On logout or a failed guest refresh, forget the guest session.
 - Puzzle Mix, several lessons: pick lessons with `selectable` (at most `maxLessons`), start with `POST /puzzle-mix/sessions { lessonIds }`, show `session.lessons[]` on the result screen, and take the Shadow state from `session.shadow` (`canClaim`, `blockedReason`, `availableAt`): a lesson gives one once a day now, not once ever. `errors.reason` `lesson` is now `lesson_today`. The one-lesson start route still works.

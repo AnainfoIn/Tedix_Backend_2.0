@@ -16,6 +16,7 @@ import { AnswerShapeError, correctAnswerOf, grade, StepProgress } from './gradin
 import { OptionKeys } from './option-keys';
 import { ImageLinks, toPublic, withImages } from './public-view';
 import { ATTEMPT_STATUS, lessonAttemptXpMetadata, railsGrade, SESSION_STATUS, setLessonAttemptXp, writeLessonAttempt } from './rails-compat';
+import { afterLearningCompleted, CompletionGoals } from '../streak/streak.service';
 
 type Tx = Prisma.TransactionClient;
 type Row = Record<string, any>;
@@ -215,11 +216,16 @@ export class LessonService {
     };
   }
 
-  /** Completes the session (the Rails status completed counts it for daily goals and the curriculum). */
-  private async markCompleted(tx: Tx, sessionId: bigint) {
-    await tx.$executeRaw`
+  /**
+   * Completes the session (the Rails status completed counts it for daily goals and the curriculum), then checks the
+   * student's daily goal and streak (streak/streak.service.ts) when it really changed now.
+   */
+  private async markCompleted(tx: Tx, sessionId: bigint): Promise<CompletionGoals | null> {
+    const [done] = await tx.$queryRaw<{ account_id: bigint }[]>`
       UPDATE lesson_sessions SET status = ${SESSION_STATUS.completed}, completed_at = ${NOW}, ended_reason = 'completed', paused_at = NULL, last_activity_at = ${NOW}, updated_at = ${NOW}
-      WHERE id = ${sessionId} AND status = ${SESSION_STATUS.started}`;
+      WHERE id = ${sessionId} AND status = ${SESSION_STATUS.started}
+      RETURNING account_id`;
+    return done ? afterLearningCompleted(tx, this.xp, done.account_id, 'lesson') : null;
   }
 
   async exit(accountId: bigint, sessionId: bigint) {
@@ -289,12 +295,13 @@ export class LessonService {
       // Theory and videos are not timed: the mark moves, nothing is credited.
       await tx.$executeRaw`UPDATE lesson_sessions SET last_activity_at = ${NOW} WHERE id = ${sessionId}`;
       // A lesson without exercises completes when its last micro lesson is opened (with exercises: at the last one).
+      let goals: CompletionGoals | null = null;
       if (!(await this.items(tx, sessionId)).length) {
         const [n] = await tx.$queryRaw<{ n: number }[]>`
           SELECT COUNT(DISTINCT micro_lesson_id)::int AS n FROM bx_block_educational_gamification_lesson_progresses WHERE progress_group = ${group}`;
-        if ((n?.n ?? 0) >= Object.keys(session.micro_lesson_versions ?? {}).length) await this.markCompleted(tx, sessionId);
+        if ((n?.n ?? 0) >= Object.keys(session.micro_lesson_versions ?? {}).length) goals = await this.markCompleted(tx, sessionId);
       }
-      return { microLessonId, firstTime: !seen };
+      return { microLessonId, firstTime: !seen, goals };
     });
   }
 
@@ -441,8 +448,9 @@ export class LessonService {
       }
       // The last exercise finished: the lesson completes (as Puzzle Mix and Training Arena); the session gives the result.
       let ended: SessionRow = session;
+      let goals: CompletionGoals | null = null;
       if (!closed && CLOSED.has(next.state) && merged.every((i) => CLOSED.has(i.state))) {
-        await this.markCompleted(tx, sessionId);
+        goals = await this.markCompleted(tx, sessionId);
         ended = { ...session, status: SESSION_STATUS.completed, ended_reason: 'completed', completed_at: new Date(), paused_at: null };
       }
       const response: Row = {
@@ -450,6 +458,7 @@ export class LessonService {
         exercise: this.state(next as ItemRow, keys),
         xpAwarded: award.baseXp,
         xpCredited: award.creditedXp,
+        goals,
         ...extra,
         session: this.summary(ended, merged, []),
       };
