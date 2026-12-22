@@ -1,6 +1,6 @@
 # XP and Monthly Rewards: rules, gaps, and the designs of changes 023 (XP history events), 024 (monthly XP collection) and 025 (monthly job)
 
-Status: **review draft, revision 9** (step 2b, the monthly job and Admin thresholds, implemented: §8). Revision 8: step 2, the monthly titles API (§7), the job's db change renumbered 025. Revision 7 (reward event XP locked in Admin, the 50 XP fixed in code, §5.3 / §6.5; revision 6: Booster removed, §1.2; final audit §6). Revision 5: (XP rules at a glance §0 and the XP tracking implementation plan §5 added; monthly
+Status: **review draft, revision 10** (the nine titles redesigned and agreed, a student can win several titles: §9). Revision 9: step 2b, the monthly job and Admin thresholds (§8). Revision 8: step 2, the monthly titles API (§7), the job's db change renumbered 025. Revision 7 (reward event XP locked in Admin, the 50 XP fixed in code, §5.3 / §6.5; revision 6: Booster removed, §1.2; final audit §6). Revision 5: (XP rules at a glance §0 and the XP tracking implementation plan §5 added; monthly
 rewards db change renumbered 024; revision 4: data review §2c, Booster kept §1.2)
 
 **Decision (22 Dec): old XP data is preserved as it is, never corrected or back-filled. From now on every XP change
@@ -8,7 +8,7 @@ is tracked with a complete history (§5).** (branch `feature/student-of-the-mont
 or applied yet. Every statement was checked in the Node 2.0 code (`apps/api`), the Rails repository (`Tedix_Backend`),
 the 2.0 prototype (`tedix2.0_frontend`) and the old app (`Tedix_Frontend`).
 
-Decisions already taken (21 Dec): one reward per student per month, strict cap, deterministic ties; eligible = registered,
+Decisions already taken (21 Dec; **22 Dec: a student can win several titles in a month, each title once, §9**): one reward per student per month (superseded), strict cap, deterministic ties; eligible = registered,
 verified, active students; 9 metrics with *Challenger of the Month* shown as **Most Consistent**; thresholds in Admin,
 defaults after the data review; labels and images on the FE by metric key; own rewards only (no public list); gift claim
 with the existing parent consent; **monthly XP prizes are collected by a tap**; historical Rails XP prizes are not
@@ -644,6 +644,9 @@ are step 2b (db change 025). APP_API.md "Monthly titles (Achievements)" document
   collected by the student, §7; gifts claimed), the winners' popup flag and Rails' `last_processed_*`. A failure saves nothing,
   is recorded (`failed`, attempts, last error) and tried again up to 5 attempts; "Process now" in Admin goes on after that.
   No XP is credited by the job.
+> **Superseded by §9 (22 Dec):** the titles' metrics, thresholds, winner counts and the "one reward per student per month" rule
+> below were replaced. §8 keeps the job, Admin and app parts.
+
 - **Counting** (as the data review, §2b): completed sessions by `completed_at` India time; Lessons, Puzzle Mix, Training
   Arena (arena_type 0, no campaign), Weekly Challenge; Periodic/Special Arena not counted; base XP of the answers; eligible =
   student role, verified, regular status, not blacklisted, not suspended on the run day, not a guest.
@@ -671,3 +674,52 @@ are step 2b (db change 025). APP_API.md "Monthly titles (Achievements)" document
   students and arena attempts not counted, the app shows the run's settings after a config change, XP collected through XpService).
 - **Before turning it on**: docs/DB_CHANGES.md 025 "Turning the job on" (stop Rails' job first). Re-run the data review on
   production-like data and confirm concerns 1–2 of §2c (Training and Weekly XP) before activating those titles.
+
+---
+
+## 9. The nine monthly titles (agreed 22 Dec; implemented and tested locally, not committed)
+
+Reviewed against Rails' `MonthlyMetricWinnerCalculator` (used as a reference only: its flaws are not kept). Each title is
+decided **on its own**: a student who qualifies for several titles can win each of them in the same month; a title gives at most
+its number of winners (counting those it already has in the month) and never the same student twice (unique index of 025).
+Campaign competitions (Periodic and Special Arena) keep their own rewards: no title reads their sessions, attempts,
+leaderboards or prizes, and a student can win both.
+
+**What counts** (`monthly-job.service.ts` `students`, `monthly-job.rules.ts` `buildStudents`):
+- Lessons (finished), Puzzle Mix, Training Arena (arena_type 0, no campaign) and Weekly Challenge sessions that **ended in
+  the month (India time) by finishing or by the time limit**; exited sessions never. (The first version counted finished
+  sessions only, which dropped most Training Arena runs: they end on the 5-minute clock. That explained the low Training XP
+  of the data review.)
+- Answers: the Rails attempt rows. **First try** = status 0 (correct, no hint) with no wrong answer before (retry 0);
+  **correct** = status 0 or 1 (after a mistake or hint). XP = the answers' base XP (no joining or prize XP, no Shield).
+- **Active day**: a day with an ended session that has at least one finished exercise. Month parts: days 1–7, 8–14, 15–21,
+  22–end.
+- Weekly Challenges belong to the month of their week's start; offered to a student = published for their country and
+  grade, or played by them; solved = every exercise ends correct (as the Weekly Shadow).
+- Eligible: student role, verified, regular status, not blacklisted, not suspended on the run day, not a guest.
+
+| Order | Title | Purpose | Score (metric_value) | Must have (proposed) | Max winners | Ties after the score |
+|---|---|---|---|---|---|---|
+| 1 | Best Achiever | most learning achieved | XP of answers | 300 XP, 4 active days | 3 | first-try %, less time |
+| 2 | Training Champion | best Training Arena player | correct answers (after a mistake = ½) | 4 runs, 30 correct, 60% accuracy | 3 | accuracy, less time |
+| 3 | Finest Weekly Challenger | solves the weekly challenge week after week | challenges solved | 3 solved, at most 1 missed | 3 | solved at the first try, less time |
+| 4 | Best Puzzle Mixer | strongest Puzzle Mix player | Puzzle Mix XP | 3 runs, 150 XP, 60% accuracy | 3 | accuracy, less time |
+| 5 | Performer of the Month | best lesson results | average of each lesson's best grade (1–10) | 4 different lessons, average 8.0 | 3 | more lessons, lesson XP, less time |
+| 6 | Best Focused Student | careful, focused work | % of exercises right at the first try | 80 exercises, 75%, 4 active days | 1 | more exercises, less time |
+| 7 | Improver of the Month | got better | gain in first-try % on the month before (points) | 40 exercises each month, +10 points, 60% now, 3 active days | 1 | more exercises, less time |
+| 8 | Most Consistent | learns regularly all month | active days | 8 active days, active in all 4 parts of the month | 3 | longest run of days, XP, less time |
+| 9 | Best Shadow Finder | unlocks the most Shadows | Shadows unlocked | 3 Shadows | 1 | the first to reach them |
+
+A remaining tie: the earlier last activity, then the smaller account id. Lesson grade = the app's grade (10 × first-try
+correct ÷ exercises, 1 to 10). The thresholds and winner counts are Admin settings: **Apply proposed settings** (Admin ›
+Monthly Rewards › Job & thresholds, `POST /admin/api/monthly_reward_job/apply-proposed`) writes these values and the order on
+every configured title (prizes and Active unchanged); each stays editable. No title is "provisional" any more.
+
+Rails' flaws not kept: Training Champion and Finest Weekly Challenger ranked raw XP (Weekly: one exercise a week, so everyone
+tied at 10 XP); Best Focused Student counted Training Arena only with 3 answers; Improver used XP growth % from any base (10 →
+30 XP = +200%); Challenger of the Month counted sessions; Performer ranked lesson XP (volume); Best Shadow Finder counted
+campaign sessions.
+
+Tests: `monthly-job.rules.spec.ts` (every title, building the month, several titles per student, caps); `test/monthly-job.e2e-spec.ts`
+(10 tests: each title's winners from seeded activity, several titles for one student, time-up runs counted and exited runs and
+campaign attempts not, India-time edges, Apply proposed settings, the same title twice refused).

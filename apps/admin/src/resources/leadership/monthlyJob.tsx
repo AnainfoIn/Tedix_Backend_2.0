@@ -10,11 +10,11 @@ import { ApiError, apiFetch } from '../../api';
 import { METRICS, MONTHS } from './monthlyWinners';
 import { Facts, Muted, Rec, Section, fmtDateTime } from './shared';
 
-interface Field { key: string; label: string; min: number; max: number; proposed: number }
+interface Field { key: string; label: string; min: number; max: number; step: number; proposed: number }
 interface Title {
   configId: number; metricKey: string; metricType: number; priority: number; active: boolean; winnerCount: number;
   prize: { type: 'gift' | 'xp'; giftName: string | null; xp: number | null };
-  criteria: Record<string, number> | null; criteriaReady: boolean; criteriaFields: Field[]; provisional: boolean;
+  criteria: Record<string, number> | null; criteriaReady: boolean; criteriaFields: Field[]; proposedWinners: number;
 }
 interface Run { id: number; year: number; month: number; source: 'node' | 'rails'; status: 'completed' | 'failed'; attempts: number; startedAt: string | null; finishedAt: string | null; lastError: string | null; stats: Rec | null }
 interface Overview { enabled: boolean; ready: boolean; dueMonth: { year: number; month: number }; dueRun: Run | null; maxAttempts: number; titles: Title[]; runs: Run[] }
@@ -60,6 +60,20 @@ export function MonthlyJobPanel() {
     }
   };
 
+  const applyProposed = async () => {
+    if (!window.confirm('Set the agreed thresholds, numbers of winners and order on every title? Prizes and the Active switch are not changed.')) return;
+    setBusy(true);
+    try {
+      const r = await apiFetch<{ data: { missing: string[]; overview: Overview } }>('/monthly_reward_job/apply-proposed', { method: 'POST', body: '{}' });
+      setData(r.data.overview);
+      notify(r.data.missing.length ? `Applied. Not configured yet: ${r.data.missing.length} title(s); create them in Configuration.` : 'Proposed settings applied', { type: 'success' });
+    } catch (e) {
+      notify(errorText(e), { type: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const processNow = async () => {
     if (!data || !window.confirm(`Give the titles of ${monthName(data.dueMonth)} now, with the thresholds shown? This cannot be undone.`)) return;
     setBusy(true);
@@ -87,7 +101,7 @@ export function MonthlyJobPanel() {
   const due = data.dueRun;
   return (
     <Box>
-      <Section title="Job" subtitle="Last month's titles are given once the month has ended (India time). Each student gets at most one title a month.">
+      <Section title="Job" subtitle="Last month's titles are given once the month has ended (India time). Each title is decided on its own: a student can win several titles.">
         {!data.enabled && (
           <Alert severity="warning" sx={{ mb: 2 }}>
             <AlertTitle>The 2.0 job is off</AlertTitle>
@@ -103,7 +117,11 @@ export function MonthlyJobPanel() {
         <Button variant="contained" sx={{ mt: 1 }} disabled={busy || !data.enabled || due?.status === 'completed'} onClick={processNow}>Process {monthName(data.dueMonth)} now</Button>
       </Section>
 
-      <Section title="Titles: order and thresholds" subtitle="Titles are given in this order. A student who meets every threshold of a title can win it; at most the number of winners do.">
+      <Section
+        title="Titles: order and thresholds"
+        subtitle="A student who meets every threshold of a title can win it; at most its number of winners do. Each title is decided on its own."
+        action={<Button size="small" variant="outlined" disabled={busy} onClick={applyProposed}>Apply proposed settings</Button>}
+      >
         <Table size="small">
           <TableHead>
             <TableRow><TableCell>Order</TableCell><TableCell>Title</TableCell><TableCell>Prize</TableCell><TableCell>Winners (max)</TableCell><TableCell>Thresholds</TableCell><TableCell /></TableRow>
@@ -120,11 +138,10 @@ export function MonthlyJobPanel() {
                   <Typography variant="body2" sx={{ fontWeight: 600 }}>{nameOf(t.metricType)}</Typography>
                   <Stack direction="row" spacing={0.5} sx={{ mt: 0.5 }}>
                     {!t.active && <Chip size="small" label="Inactive" />}
-                    {t.provisional && <Tooltip title="Its calculation is not validated yet: keep it inactive until it is."><Chip size="small" color="warning" label="Provisional" /></Tooltip>}
                   </Stack>
                 </TableCell>
                 <TableCell>{prizeText(t.prize)}</TableCell>
-                <TableCell>{t.winnerCount}</TableCell>
+                <TableCell>{t.winnerCount}{t.winnerCount !== t.proposedWinners && <Muted> (proposed {t.proposedWinners})</Muted>}</TableCell>
                 <TableCell>
                   {t.criteriaReady
                     ? t.criteriaFields.map((f) => <Typography key={f.key} variant="caption" sx={{ display: 'block' }}>{f.label}: {t.criteria?.[f.key]}</Typography>)
@@ -188,7 +205,6 @@ function CriteriaDialog({ title, onClose, onSaved }: { title: Title; onClose: ()
     <Dialog open onClose={onClose} maxWidth="xs" fullWidth>
       <DialogTitle>Thresholds · {nameOf(title.metricType)}</DialogTitle>
       <DialogContent>
-        {title.provisional && <Alert severity="warning" sx={{ mb: 2 }}>Provisional: its calculation is not validated yet. Keep the title inactive until it is.</Alert>}
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>A student must meet every threshold. Changes apply to the months given after them; given months keep their settings.</Typography>
         <Stack spacing={2}>
           {title.criteriaFields.map((f) => (
@@ -198,9 +214,9 @@ function CriteriaDialog({ title, onClose, onSaved }: { title: Title; onClose: ()
               type="number"
               value={values[f.key]}
               onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
-              inputProps={{ min: f.min, max: f.max, step: 1 }}
+              inputProps={{ min: f.min, max: f.max, step: f.step }}
               error={!!errors[f.key]}
-              helperText={errors[f.key] ?? `Whole number, ${f.min}–${f.max.toLocaleString()} · proposed: ${f.proposed}`}
+              helperText={errors[f.key] ?? `${f.step === 1 ? 'Whole number' : 'One decimal at most'}, ${f.min}–${f.max.toLocaleString()} · proposed: ${f.proposed}`}
             />
           ))}
         </Stack>

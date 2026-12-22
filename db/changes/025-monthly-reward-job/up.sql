@@ -4,12 +4,12 @@
 --
 -- The 2.0 API gives the monthly titles itself (docs/XP_AND_MONTHLY_REWARDS.md §3–4; MonthlyJobService, behind
 -- MONTHLY_REWARDS_ENABLED=true). This change adds:
---   monthly_reward_configs.priority     the order titles are given in (a student gets one reward a month); starts as Rails' order
+--   monthly_reward_configs.priority     the order titles are processed and shown in; starts as Rails' order
 --   monthly_reward_configs.criteria     the thresholds of each title, set in Admin ({} = not set: the title is skipped)
 --   monthly_reward_runs                 one row per month processed, with the settings used (shown by the app for that month)
 --   monthly_reward_allocations.run_id   the run that gave the reward (null for Rails' rewards)
---   unique indexes: one config per metric; one reward per student per month (the last guard against a second reward,
---   from the 2.0 job or from Rails' job if it were ever left on).
+--   unique indexes: one config per metric; one reward per student per title per month (a student can win several titles;
+--   the last guard against the same title twice, from the 2.0 job or from Rails' job if it were ever left on).
 -- Every month Rails already handled (an allocation exists, or a config's last_processed_*) gets a 'rails' run: the 2.0
 -- job never processes it again. Stuck `processing` flags are cleared (the 2.0 job does not use them).
 --
@@ -74,8 +74,8 @@ SELECT DISTINCT year, month, 'rails', 'completed', now() FROM (
          WHERE last_processed_month BETWEEN 1 AND 12 AND last_processed_year BETWEEN 2020 AND 2100
 ) m;
 
--- Allocations: the run, and one reward per student per month.
+-- Allocations: the run, and each title at most once per student per month.
 ALTER TABLE monthly_reward_allocations ADD COLUMN run_id bigint REFERENCES monthly_reward_runs (id);
-CREATE UNIQUE INDEX index_monthly_reward_allocations_one_per_month ON monthly_reward_allocations (account_id, year, month);
+CREATE UNIQUE INDEX index_monthly_reward_allocations_one_per_title ON monthly_reward_allocations (account_id, year, month, metric_type);
 
 COMMIT;

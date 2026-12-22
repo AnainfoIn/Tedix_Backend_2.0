@@ -9,19 +9,19 @@ import { ClaimItem, GiftClaimsSection, WinnersList, plural } from './rewardClaim
 import { Facts, Muted, Rec, Section } from './shared';
 
 /**
- * Metrics, what the monthly job ranks students by (docs/XP_AND_MONTHLY_REWARDS.md §2c), and what metric_value holds.
- * Counted: completed Lessons, Puzzle Mix, Training Arena and Weekly Challenges of the month (India time), base XP.
- * Months given by the previous app keep the value Rails saved.
+ * Metrics, what the monthly job ranks students by (docs/XP_AND_MONTHLY_REWARDS.md §9), and what metric_value holds.
+ * Counted: Lessons, Puzzle Mix, Training Arena and Weekly Challenges that ended in the month (India time), finished or
+ * stopped by the time limit; never campaigns. Months given by the previous app keep the value Rails saved.
  */
 export const METRICS = [
-  { id: 0, name: 'Best Focused Student', hint: 'Highest share of answers correct at the first try (provisional)', score: (v: number) => `${v}% correct at the first try` },
-  { id: 1, name: 'Improver of the Month', hint: 'Biggest XP growth compared with the previous month (provisional)', score: (v: number) => `+${v.toLocaleString()}% on the month before` },
-  { id: 2, name: 'Finest Weekly Challenger', hint: 'Most XP from Weekly Challenges (more challenges, then less time, wins a tie)', score: (v: number) => `${v.toLocaleString()} XP from weekly challenges` },
-  { id: 3, name: 'Best Puzzle Mixer', hint: 'Most XP from Puzzle Mix (more runs, then less time, wins a tie)', score: (v: number) => `${v.toLocaleString()} XP from Puzzle Mix` },
-  { id: 4, name: 'Training Champion', hint: 'Most XP in the Training Arena (more runs, then less time, wins a tie)', score: (v: number) => `${v.toLocaleString()} XP in the Training Arena` },
-  { id: 5, name: 'Most Consistent', hint: 'Most active days: days with a completed session (formerly Challenger of the Month)', score: (v: number) => `${v.toLocaleString()} active days` },
-  { id: 6, name: 'Performer of the Month', hint: 'Most XP from lessons, with enough distinct lessons (accuracy breaks a tie)', score: (v: number) => `${v.toLocaleString()} XP from lessons` },
-  { id: 7, name: 'Best Achiever', hint: 'Most XP in the month from Lessons, Puzzle Mix, Training Arena and Weekly Challenges', score: (v: number) => `${v.toLocaleString()} XP in the month` },
+  { id: 0, name: 'Best Focused Student', hint: 'Highest share of exercises correct at the first try, over enough exercises and days', score: (v: number) => `${v}% correct at the first try` },
+  { id: 1, name: 'Improver of the Month', hint: 'Biggest gain in first-try accuracy on the month before, with enough exercises in both months', score: (v: number) => `+${v.toLocaleString()} points of accuracy` },
+  { id: 2, name: 'Finest Weekly Challenger', hint: 'Most Weekly Challenges of the month solved, with few missed', score: (v: number) => `${v.toLocaleString()} weekly challenges solved` },
+  { id: 3, name: 'Best Puzzle Mixer', hint: 'Most Puzzle Mix XP, with enough runs and accuracy', score: (v: number) => `${v.toLocaleString()} XP from Puzzle Mix` },
+  { id: 4, name: 'Training Champion', hint: 'Most correct answers in the Training Arena (after a mistake counts half), with enough runs and accuracy', score: (v: number) => `${v.toLocaleString()} correct answers in the Training Arena` },
+  { id: 5, name: 'Most Consistent', hint: 'Most active days, spread over the whole month (formerly Challenger of the Month)', score: (v: number) => `${v.toLocaleString()} active days` },
+  { id: 6, name: 'Performer of the Month', hint: 'Best average lesson grade (each lesson\'s best grade of the month), over enough lessons', score: (v: number) => `average lesson grade ${v.toLocaleString()}` },
+  { id: 7, name: 'Best Achiever', hint: 'Most XP from answers in Lessons, Puzzle Mix, Training Arena and Weekly Challenges', score: (v: number) => `${v.toLocaleString()} XP in the month` },
   { id: 8, name: 'Best Shadow Finder', hint: 'Most Shadows unlocked in the month (the first to reach them wins a tie)', score: (v: number) => `${v.toLocaleString()} shadows unlocked` },
 ];
 export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];

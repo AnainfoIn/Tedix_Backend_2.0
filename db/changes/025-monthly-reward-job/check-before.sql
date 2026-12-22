@@ -14,11 +14,11 @@ SELECT to_regclass('monthly_reward_runs') IS NULL AS ready_not_applied_yet,
        (SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'monthly_reward_allocations') = current_user AS is_owner,
        current_user AS run_as;
 
--- STOP if any row: a student with two rewards in one month (the unique index can't be created). Nothing is deleted by
--- this change: decide what to do with them first.
-SELECT account_id, year, month, COUNT(*) AS rewards, array_agg(id ORDER BY id) AS allocation_ids,
+-- STOP if any row: a student with the same title twice in one month (the unique index can't be created). Several
+-- different titles in one month are fine. Nothing is deleted by this change: decide what to do with them first.
+SELECT account_id, year, month, metric_type, COUNT(*) AS rewards, array_agg(id ORDER BY id) AS allocation_ids,
        array_agg(prize_type ORDER BY id) AS prize_types, array_agg(status ORDER BY id) AS statuses
-  FROM monthly_reward_allocations GROUP BY account_id, year, month HAVING COUNT(*) > 1;
+  FROM monthly_reward_allocations GROUP BY account_id, year, month, metric_type HAVING COUNT(*) > 1;
 
 -- STOP if any row: two configs for one metric (Rails checks it in Ruby only; the unique index can't be created).
 SELECT metric_type, COUNT(*) AS configs, array_agg(id ORDER BY id) AS config_ids

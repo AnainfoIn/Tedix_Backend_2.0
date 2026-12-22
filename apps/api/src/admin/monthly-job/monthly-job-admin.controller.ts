@@ -33,6 +33,13 @@ export class MonthlyJobAdminController {
     return { data: await this.job.saveOrder(body ?? {}) };
   }
 
+  @Post('apply-proposed')
+  @HttpCode(200)
+  @RequirePermission('manage', 'monthly_reward_configs')
+  async applyProposed() {
+    return { data: await this.job.applyProposed() };
+  }
+
   @Post('process')
   @HttpCode(200)
   @RequirePermission('manage', 'monthly_reward_configs')

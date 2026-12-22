@@ -12,7 +12,7 @@ BEGIN
     RAISE EXCEPTION 'the 2.0 monthly job already processed a month: kept (nothing was changed)';
   END IF;
 END $$;
-DROP INDEX IF EXISTS index_monthly_reward_allocations_one_per_month;
+DROP INDEX IF EXISTS index_monthly_reward_allocations_one_per_title;
 ALTER TABLE monthly_reward_allocations DROP COLUMN run_id;
 DROP TABLE monthly_reward_runs;
 DROP INDEX IF EXISTS index_monthly_reward_configs_on_metric_type;

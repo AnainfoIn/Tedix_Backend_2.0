@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { throwIfErrors } from '../../common/validation-error';
 import { PrismaService } from '../../prisma/prisma.service';
 import { isGift, METRIC_KEYS, metricKeyOf, Ym, ymAt, ymIndex } from '../../app-api/achievements/monthly-achievements.rules';
-import { CRITERIA, criteriaErrors, MAX_JOB_ATTEMPTS, PROVISIONAL, validCriteria } from '../../app-api/achievements/monthly-job.rules';
+import { CRITERIA, criteriaErrors, MAX_JOB_ATTEMPTS, PROPOSED_ORDER, PROPOSED_WINNERS, proposedCriteria, validCriteria } from '../../app-api/achievements/monthly-job.rules';
 import { monthlyJobEnabled, MonthlyJobService } from '../../app-api/achievements/monthly-job.service';
 
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
@@ -53,7 +53,7 @@ export class MonthlyJobAdminService {
           criteria: c.criteria && typeof c.criteria === 'object' && Object.keys(c.criteria).length ? c.criteria : null,
           criteriaReady: !!validCriteria(key, c.criteria),
           criteriaFields: CRITERIA[key],
-          provisional: PROVISIONAL.has(key),
+          proposedWinners: PROPOSED_WINNERS[key],
         };
       }),
       runs: runList,
@@ -74,7 +74,7 @@ export class MonthlyJobAdminService {
     return this.overview();
   }
 
-  /** The order titles are given in: every config once (1 = first). A student gets one reward a month, from the first title they win. */
+  /** The order titles are processed and shown in: every config once (1 = first). Each title is decided on its own. */
   async saveOrder(body: Record<string, unknown>) {
     await this.ready();
     const ids = Array.isArray(body?.configIds) ? body.configIds.map((v) => Number(v)) : null;
@@ -86,6 +86,32 @@ export class MonthlyJobAdminService {
       for (const [i, id] of ids!.entries()) await tx.$executeRaw`UPDATE monthly_reward_configs SET priority = ${i + 1}, updated_at = ${NOW} WHERE id = ${BigInt(id)}`;
     });
     return this.overview();
+  }
+
+  /**
+   * "Apply proposed settings": the agreed thresholds, winner counts and order (monthly-job.rules.ts) on every configured
+   * title. Prizes and the Active flag are not changed; titles without a config are listed (create them in Configuration).
+   */
+  async applyProposed() {
+    await this.ready();
+    const rows = await this.prisma.$queryRaw<{ id: bigint; metricType: number }[]>`SELECT id, metric_type AS "metricType" FROM monthly_reward_configs`;
+    const byKey = new Map(rows.map((r) => [metricKeyOf(r.metricType), r.id]));
+    const others = rows.filter((r) => !PROPOSED_ORDER.includes(metricKeyOf(r.metricType)!));
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SET CONSTRAINTS monthly_reward_configs_priority DEFERRED`;
+      let priority = 0;
+      for (const key of PROPOSED_ORDER) {
+        const id = byKey.get(key);
+        if (id == null) continue;
+        priority++;
+        await tx.$executeRaw`
+          UPDATE monthly_reward_configs SET priority = ${priority}, winner_count = ${PROPOSED_WINNERS[key]},
+                 criteria = ${JSON.stringify(proposedCriteria(key))}::jsonb, updated_at = ${NOW}
+           WHERE id = ${id}`;
+      }
+      for (const r of others) await tx.$executeRaw`UPDATE monthly_reward_configs SET priority = ${++priority}, updated_at = ${NOW} WHERE id = ${r.id}`;
+    });
+    return { missing: PROPOSED_ORDER.filter((k) => !byKey.has(k)), overview: await this.overview() };
   }
 
   /** The winners a month would get with today's settings, nothing saved. Any month from 2020 to the current one. */
@@ -110,7 +136,7 @@ export class MonthlyJobAdminService {
       month: m.month,
       inProgress: ymIndex(m) === ymIndex(now),
       studentsWithActivity: p.students.length,
-      alreadyRewarded: p.existing.length,
+      alreadyRewarded: p.alreadyRewarded,
       titles: p.results.map((r) => ({
         configId: Number(r.configId),
         metricKey: r.metricKey,

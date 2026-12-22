@@ -5,7 +5,7 @@ import { APP_TIME_ZONE } from '../../common/time-zone';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
 import { isGift, MetricKey, metricKeyOf, Ym, ymAt, ymIndex, ymOf } from './monthly-achievements.rules';
-import { ConfigForRun, MAX_JOB_ATTEMPTS, selectWinners, StudentMonth, TitleResult } from './monthly-job.rules';
+import { buildStudents, ConfigForRun, MAX_JOB_ATTEMPTS, selectWinners, SessionRow, StudentMonth, TitleResult } from './monthly-job.rules';
 
 type Db = Prisma.TransactionClient | PrismaService;
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
@@ -52,7 +52,7 @@ export type RunOutcome =
 /**
  * The monthly rewards job (docs/XP_AND_MONTHLY_REWARDS.md §3). Every 10 minutes, when `MONTHLY_REWARDS_ENABLED=true`
  * and db change 025 is applied, it processes **last month** (India time) once it has ended and has no completed run:
- * in ONE transaction, the run row (with the settings used), the allocations (a copy of the prize; XP prizes pending
+ * in ONE transaction, the run row (with the settings used), the allocations (each title on its own: a student can win several) (a copy of the prize; XP prizes pending
  * until the student collects them, gifts pending until claimed), the popup flag of the winners, and Rails'
  * last_processed_* on the configs. A failure saves nothing, is recorded on the run (attempts, last_error) and tried again
  * at the next check, up to MAX_JOB_ATTEMPTS; older months are never processed. No XP is credited here.
@@ -145,7 +145,8 @@ export class MonthlyJobService implements OnModuleInit, OnModuleDestroy {
     const configs = await this.configs(this.prisma);
     const students = await this.students(this.prisma, m);
     const existing = await this.rewardedIn(this.prisma, m);
-    return { configs, students, existing, results: selectWinners(configs.map(forRun), students, existing) };
+    const alreadyRewarded = new Set([...existing.values()].flatMap((ids) => [...ids])).size;
+    return { configs, students, alreadyRewarded, results: selectWinners(configs.map(forRun), students, existing) };
   }
 
   // ------------------------------------------------------------------ writing a month
@@ -206,23 +207,31 @@ export class MonthlyJobService implements OnModuleInit, OnModuleDestroy {
        ORDER BY c.priority, c.id`;
   }
 
-  /** Accounts that already have a reward in the month (Rails, or given another way): never a second one. */
-  private async rewardedIn(db: Db, m: Ym): Promise<bigint[]> {
-    const rows = await db.$queryRaw<{ id: bigint }[]>`SELECT DISTINCT account_id AS id FROM monthly_reward_allocations WHERE year = ${m.year} AND month = ${m.month}`;
-    return rows.map((r) => r.id);
+  /** The titles already given in the month (Rails, or given another way): the same student never gets the same title twice. */
+  private async rewardedIn(db: Db, m: Ym): Promise<Map<MetricKey, Set<string>>> {
+    const rows = await db.$queryRaw<{ id: bigint; metricType: number }[]>`
+      SELECT DISTINCT account_id AS id, metric_type AS "metricType" FROM monthly_reward_allocations WHERE year = ${m.year} AND month = ${m.month}`;
+    const out = new Map<MetricKey, Set<string>>();
+    for (const r of rows) {
+      const key = metricKeyOf(r.metricType);
+      if (!key) continue;
+      if (!out.has(key)) out.set(key, new Set());
+      out.get(key)!.add(r.id.toString());
+    }
+    return out;
   }
 
   /**
-   * What each eligible student did in the month, from completed sessions (status 1, by completed_at in India time) of
-   * Lessons, Puzzle Mix, Training Arena (arena_type 0 without a campaign) and Weekly Challenge; Periodic and Special Arena
-   * attempts are not counted. XP = the answers' xp_earned (before any Shield). "First try" (provisional, §2b): an answer
-   * that earned XP and is not a retry. Eligible: student role, verified, status regular, not blacklisted, not suspended
-   * today, not a guest.
+   * What each eligible student did in the month (monthly-job.rules.ts buildStudents): the sessions of the month and the
+   * month before that ended by finishing or by the time limit (Lessons: finished; Puzzle Mix, Training Arena without a
+   * campaign, Weekly Challenge: finished or timed out), with their answers; the Weekly Challenges of the month (by the
+   * challenge's week); the Shadows unlocked. Periodic and Special Arena (campaigns) are never read. Eligible: student role,
+   * verified, regular status, not blacklisted, not suspended today, not a guest.
    */
   async students(db: Db, m: Ym): Promise<StudentMonth[]> {
     const tz = Prisma.raw(`'${APP_TIME_ZONE}'`);
-    const rows = await db.$queryRaw<Record<string, unknown>[]>`
-      WITH b AS (
+    const bounds = Prisma.sql`
+      b AS (
         SELECT (make_timestamp(${m.year}::int, ${m.month}::int, 1, 0, 0, 0) AT TIME ZONE ${tz}) AT TIME ZONE 'UTC' AS from_utc,
                ((make_timestamp(${m.year}::int, ${m.month}::int, 1, 0, 0, 0) + interval '1 month') AT TIME ZONE ${tz}) AT TIME ZONE 'UTC' AS to_utc,
                ((make_timestamp(${m.year}::int, ${m.month}::int, 1, 0, 0, 0) - interval '1 month') AT TIME ZONE ${tz}) AT TIME ZONE 'UTC' AS prev_utc
@@ -231,97 +240,99 @@ export class MonthlyJobService implements OnModuleInit, OnModuleDestroy {
          WHERE LOWER(TRIM(r.name)) = 'student' AND a.activated IS TRUE AND COALESCE(a.status, 0) = 0 AND a.is_blacklisted IS NOT TRUE
            AND (a.suspend_until IS NULL OR a.suspend_until < (now() AT TIME ZONE ${tz})::date)
            AND a.email NOT LIKE 'guest-%@guest.invalid'
-      ), sess AS (
-        SELECT 'lesson' AS kind, s.account_id, s.completed_at, s.lesson_id, COALESCE(SUM(t.xp_earned), 0) AS xp, COUNT(t.id) AS answers,
-               COUNT(t.id) FILTER (WHERE t.xp_earned > 0 AND t.is_retry IS NOT TRUE) AS first_try, COALESCE(SUM(t.time_taken_in_seconds), 0) AS seconds
-          FROM b JOIN lesson_sessions s ON s.completed_at >= b.prev_utc AND s.completed_at < b.to_utc
-          LEFT JOIN lesson_attempts t ON t.lesson_session_id = s.id
-         WHERE s.status = 1 GROUP BY s.id
-        UNION ALL
-        SELECT 'puzzle_mix', s.account_id, s.completed_at, NULL, COALESCE(SUM(t.xp_earned), 0), COUNT(t.id),
-               COUNT(t.id) FILTER (WHERE t.xp_earned > 0 AND t.is_retry IS NOT TRUE), COALESCE(SUM(t.time_taken_in_seconds), 0)
-          FROM b JOIN puzzle_mix_sessions s ON s.completed_at >= b.prev_utc AND s.completed_at < b.to_utc
-          LEFT JOIN puzzle_mix_attempts t ON t.puzzle_mix_session_id = s.id
-         WHERE s.status = 1 GROUP BY s.id
-        UNION ALL
-        SELECT 'training', s.account_id, s.completed_at, NULL, COALESCE(SUM(t.xp_earned), 0), COUNT(t.id),
-               COUNT(t.id) FILTER (WHERE t.xp_earned > 0 AND t.is_retry IS NOT TRUE), COALESCE(SUM(t.time_taken_in_seconds), 0)
-          FROM b JOIN arena_sessions s ON s.completed_at >= b.prev_utc AND s.completed_at < b.to_utc
-          LEFT JOIN arena_attempts t ON t.arena_session_id = s.id
-         WHERE s.status = 1 AND s.arena_type = 0 AND s.campaign_id IS NULL GROUP BY s.id
-        UNION ALL
-        SELECT 'weekly', s.account_id, s.completed_at, NULL, COALESCE(SUM(t.xp_earned), 0), COUNT(t.id),
-               COUNT(t.id) FILTER (WHERE t.xp_earned > 0 AND t.is_retry IS NOT TRUE), COALESCE(SUM(t.time_taken_in_seconds), 0)
-          FROM b JOIN weekly_challenge_sessions s ON s.completed_at >= b.prev_utc AND s.completed_at < b.to_utc
-          LEFT JOIN weekly_challenge_attempts t ON t.weekly_challenge_session_id = s.id
-         WHERE s.status = 1 GROUP BY s.id
-      ), cur AS (
-        SELECT x.* FROM sess x, b WHERE x.completed_at >= b.from_utc AND x.account_id IN (SELECT id FROM eligible)
-      ), prev AS (
-        SELECT x.account_id, SUM(x.xp) AS xp FROM sess x, b WHERE x.completed_at < b.from_utc GROUP BY 1
-      ), sh AS (
-        SELECT s.account_id, COUNT(*) AS n, MAX(COALESCE(s.unlocked_at, s.created_at)) AS last_at FROM account_shadows s, b
-         WHERE COALESCE(s.unlocked_at, s.created_at) >= b.from_utc AND COALESCE(s.unlocked_at, s.created_at) < b.to_utc
-           AND s.account_id IN (SELECT id FROM eligible) GROUP BY 1
-      ), who AS (SELECT account_id FROM cur UNION SELECT account_id FROM sh)
-      SELECT w.account_id AS "accountId",
-             COALESCE(SUM(c.xp), 0)::int AS xp,
-             COUNT(DISTINCT ((c.completed_at AT TIME ZONE 'UTC') AT TIME ZONE ${tz})::date)::int AS "activeDays",
-             COALESCE(SUM(c.seconds), 0)::int AS seconds,
-             MAX(c.completed_at) AS "lastAt",
-             COALESCE(SUM(c.answers), 0)::int AS answers,
-             COALESCE(SUM(c.first_try), 0)::int AS "firstTry",
-             COUNT(c.kind) FILTER (WHERE c.kind = 'training')::int AS "trainingRuns",
-             COALESCE(SUM(c.xp) FILTER (WHERE c.kind = 'training'), 0)::int AS "trainingXp",
-             COALESCE(SUM(c.seconds) FILTER (WHERE c.kind = 'training'), 0)::int AS "trainingSeconds",
-             COUNT(c.kind) FILTER (WHERE c.kind = 'weekly')::int AS "weeklyDone",
-             COALESCE(SUM(c.xp) FILTER (WHERE c.kind = 'weekly'), 0)::int AS "weeklyXp",
-             COALESCE(SUM(c.seconds) FILTER (WHERE c.kind = 'weekly'), 0)::int AS "weeklySeconds",
-             COUNT(c.kind) FILTER (WHERE c.kind = 'puzzle_mix')::int AS "puzzleRuns",
-             COALESCE(SUM(c.xp) FILTER (WHERE c.kind = 'puzzle_mix'), 0)::int AS "puzzleXp",
-             COALESCE(SUM(c.seconds) FILTER (WHERE c.kind = 'puzzle_mix'), 0)::int AS "puzzleSeconds",
-             COUNT(DISTINCT c.lesson_id) FILTER (WHERE c.kind = 'lesson')::int AS "lessonsDistinct",
-             COALESCE(SUM(c.xp) FILTER (WHERE c.kind = 'lesson'), 0)::int AS "lessonXp",
-             COALESCE(SUM(c.seconds) FILTER (WHERE c.kind = 'lesson'), 0)::int AS "lessonSeconds",
-             COALESCE(SUM(c.answers) FILTER (WHERE c.kind = 'lesson'), 0)::int AS "lessonAnswers",
-             COALESCE(SUM(c.first_try) FILTER (WHERE c.kind = 'lesson'), 0)::int AS "lessonFirstTry",
-             COALESCE(MAX(p.xp), 0)::int AS "previousXp",
-             COALESCE(MAX(h.n), 0)::int AS shadows,
-             MAX(h.last_at) AS "lastShadowAt"
-        FROM who w
-        LEFT JOIN cur c ON c.account_id = w.account_id
-        LEFT JOIN prev p ON p.account_id = w.account_id
-        LEFT JOIN sh h ON h.account_id = w.account_id
-       GROUP BY w.account_id
-       ORDER BY w.account_id`;
+      )`;
+    // Rails attempt status: 0 correct without hint, 1 correct with hint, 2 Solution, 3 Skip.
+    const answers = (t: string) =>
+      Prisma.raw(`COUNT(${t}.id)::int AS answers,
+        COUNT(${t}.id) FILTER (WHERE ${t}.status = 0 AND COALESCE(${t}.retry_count, 0) = 0 AND ${t}.is_retry IS NOT TRUE)::int AS first_try,
+        COUNT(${t}.id) FILTER (WHERE ${t}.status IN (0, 1))::int AS correct,
+        COALESCE(SUM(${t}.xp_earned), 0)::int AS xp, COALESCE(SUM(${t}.time_taken_in_seconds), 0)::int AS seconds`);
+    const sessions = await db.$queryRaw<Record<string, unknown>[]>`
+      WITH ${bounds}
+      SELECT x.*, (x.completed_at >= b.from_utc) AS current,
+             EXTRACT(DAY FROM ((x.completed_at AT TIME ZONE 'UTC') AT TIME ZONE ${tz}))::int AS day
+        FROM b, (
+          SELECT 'lesson' AS kind, s.account_id, s.completed_at, s.lesson_id, ${answers('t')}
+            FROM b JOIN lesson_sessions s ON s.completed_at >= b.prev_utc AND s.completed_at < b.to_utc
+            LEFT JOIN lesson_attempts t ON t.lesson_session_id = s.id
+           WHERE s.status = 1 AND s.account_id IN (SELECT id FROM eligible) GROUP BY s.id
+          UNION ALL
+          SELECT 'puzzle_mix', s.account_id, s.completed_at, NULL, ${answers('t')}
+            FROM b JOIN puzzle_mix_sessions s ON s.completed_at >= b.prev_utc AND s.completed_at < b.to_utc
+            LEFT JOIN puzzle_mix_attempts t ON t.puzzle_mix_session_id = s.id
+           WHERE s.status IN (1, 2) AND s.account_id IN (SELECT id FROM eligible) GROUP BY s.id
+          UNION ALL
+          SELECT 'training', s.account_id, s.completed_at, NULL, ${answers('t')}
+            FROM b JOIN arena_sessions s ON s.completed_at >= b.prev_utc AND s.completed_at < b.to_utc
+            LEFT JOIN arena_attempts t ON t.arena_session_id = s.id
+           WHERE s.status IN (1, 2) AND s.arena_type = 0 AND s.campaign_id IS NULL AND s.account_id IN (SELECT id FROM eligible) GROUP BY s.id
+          UNION ALL
+          SELECT 'weekly', s.account_id, s.completed_at, NULL, ${answers('t')}
+            FROM b JOIN weekly_challenge_sessions s ON s.completed_at >= b.prev_utc AND s.completed_at < b.to_utc
+            LEFT JOIN weekly_challenge_attempts t ON t.weekly_challenge_session_id = s.id
+           WHERE s.status IN (1, 2) AND s.account_id IN (SELECT id FROM eligible) GROUP BY s.id
+        ) x`;
+    // Weekly Challenges of the month (their week starts in it, India time). Offered to a student: published for the
+    // student's country and grade, or played by them. Solved: every exercise ends correct (a right answer after a retry
+    // counts, as the Weekly Shadow); at the first try: every one without a mistake or hint.
+    const exerciseCount = (await hasDbChange(this.prisma, 'weeklyExercises')) ? Prisma.sql`cardinality(w.exercise_ids)` : Prisma.sql`0`;
+    const weekly = await db.$queryRaw<Record<string, unknown>[]>`
+      WITH ${bounds}, ch AS (
+        SELECT w.id, w.category_id, w.country_id, w.status, GREATEST(${exerciseCount}, 1) AS exercises FROM weekly_challenges w, b
+         WHERE w.week_start_date >= b.from_utc AND w.week_start_date < b.to_utc AND w.status IN (1, 2)
+      ), played AS (
+        SELECT s.account_id, s.weekly_challenge_id AS challenge_id, s.completed_at, s.status,
+               COUNT(t.id) AS answers, COUNT(t.id) FILTER (WHERE t.status IN (0, 1)) AS correct,
+               COUNT(t.id) FILTER (WHERE t.status = 0 AND COALESCE(t.retry_count, 0) = 0 AND t.is_retry IS NOT TRUE) AS first_try,
+               COALESCE(SUM(t.time_taken_in_seconds), 0) AS seconds
+          FROM weekly_challenge_sessions s LEFT JOIN weekly_challenge_attempts t ON t.weekly_challenge_session_id = s.id
+         WHERE s.weekly_challenge_id IN (SELECT id FROM ch) AND s.account_id IN (SELECT id FROM eligible)
+         GROUP BY s.id
+      ), offered AS (
+        SELECT p.account_id, ch.id AS challenge_id FROM bx_block_profile_profiles p JOIN ch ON ch.category_id = p.category_id AND ch.country_id = p.country_id
+         WHERE ch.status = 1 AND p.account_id IN (SELECT id FROM eligible)
+        UNION SELECT account_id, challenge_id FROM played
+      )
+      SELECT o.account_id AS "accountId", COUNT(*)::int AS offered,
+             COUNT(*) FILTER (WHERE p.status IN (1, 2) AND p.correct >= ch.exercises AND p.correct = p.answers)::int AS solved,
+             COUNT(*) FILTER (WHERE p.status IN (1, 2) AND p.first_try >= ch.exercises AND p.first_try = p.answers)::int AS "solvedFirstTry",
+             COALESCE(SUM(p.seconds) FILTER (WHERE p.status IN (1, 2)), 0)::int AS seconds,
+             MAX(p.completed_at) FILTER (WHERE p.status IN (1, 2) AND p.correct >= ch.exercises AND p.correct = p.answers) AS "lastSolvedAt"
+        FROM offered o JOIN ch ON ch.id = o.challenge_id LEFT JOIN played p ON p.account_id = o.account_id AND p.challenge_id = o.challenge_id
+       GROUP BY o.account_id`;
+    const shadows = await db.$queryRaw<{ accountId: bigint; count: number; lastAt: Date | null }[]>`
+      WITH ${bounds}
+      SELECT s.account_id AS "accountId", COUNT(DISTINCT s.shadow_id)::int AS count, MAX(COALESCE(s.unlocked_at, s.created_at)) AS "lastAt"
+        FROM account_shadows s, b
+       WHERE COALESCE(s.unlocked_at, s.created_at) >= b.from_utc AND COALESCE(s.unlocked_at, s.created_at) < b.to_utc
+         AND s.account_id IN (SELECT id FROM eligible)
+       GROUP BY s.account_id`;
     const n = (v: unknown) => Number(v ?? 0);
     const t = (v: unknown) => (v instanceof Date ? v.getTime() : v == null ? 0 : new Date(String(v)).getTime());
-    return rows.map((r) => ({
-      accountId: BigInt(String(r.accountId)),
-      xp: n(r.xp),
-      activeDays: n(r.activeDays),
-      seconds: n(r.seconds),
-      lastAt: t(r.lastAt),
-      answers: n(r.answers),
-      firstTry: n(r.firstTry),
-      trainingRuns: n(r.trainingRuns),
-      trainingXp: n(r.trainingXp),
-      trainingSeconds: n(r.trainingSeconds),
-      weeklyDone: n(r.weeklyDone),
-      weeklyXp: n(r.weeklyXp),
-      weeklySeconds: n(r.weeklySeconds),
-      puzzleRuns: n(r.puzzleRuns),
-      puzzleXp: n(r.puzzleXp),
-      puzzleSeconds: n(r.puzzleSeconds),
-      lessonsDistinct: n(r.lessonsDistinct),
-      lessonXp: n(r.lessonXp),
-      lessonSeconds: n(r.lessonSeconds),
-      lessonAnswers: n(r.lessonAnswers),
-      lessonFirstTry: n(r.lessonFirstTry),
-      previousXp: n(r.previousXp),
-      shadows: n(r.shadows),
-      lastShadowAt: r.lastShadowAt == null ? null : t(r.lastShadowAt),
-    }));
+    return buildStudents(
+      sessions.map((r) => ({
+        accountId: BigInt(String(r.account_id)),
+        kind: r.kind as SessionRow['kind'],
+        month: r.current ? 'current' : 'previous',
+        endedAt: t(r.completed_at),
+        day: n(r.day),
+        lessonId: r.lesson_id == null ? null : BigInt(String(r.lesson_id)),
+        answers: n(r.answers),
+        firstTry: n(r.first_try),
+        correct: n(r.correct),
+        xp: n(r.xp),
+        seconds: n(r.seconds),
+      })),
+      weekly.map((r) => ({
+        accountId: BigInt(String(r.accountId)),
+        offered: n(r.offered),
+        solved: n(r.solved),
+        solvedFirstTry: n(r.solvedFirstTry),
+        seconds: n(r.seconds),
+        lastSolvedAt: r.lastSolvedAt == null ? null : t(r.lastSolvedAt),
+      })),
+      shadows.map((r) => ({ accountId: BigInt(String(r.accountId)), count: n(r.count), lastAt: r.lastAt == null ? null : t(r.lastAt) })),
+    );
   }
 
   /** The image blob of each gift today (Active Storage), to keep a copy with each gift reward. */

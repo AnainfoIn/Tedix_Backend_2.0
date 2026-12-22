@@ -1,7 +1,8 @@
 /**
  * End-to-end tests of the monthly rewards job (db change 025) against a real Postgres: thresholds and order set in Admin,
- * a Preview that saves nothing, the job processing last month once (India time boundaries, eligible students only,
- * Periodic/Special Arena attempts not counted, one reward per student, strict caps, titles without thresholds skipped),
+ * a Preview that saves nothing, the job processing last month once with the nine titles (India time boundaries, eligible
+ * students only, runs stopped by the time limit counted, Periodic/Special Arena attempts never counted, several titles for
+ * one student, strict caps, titles without thresholds skipped),
  * a failure saved as a failed run and retried, two runs at once giving the month once, the copy of the month's settings
  * shown by the app, and XP still collected through XpService. Dates are relative to today (India time).
  * Needs TEST_DATABASE_URL pointing at a throwaway database.
@@ -13,7 +14,7 @@ import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
-import { Ym, ymAt, ymIndex, ymOf } from '../src/app-api/achievements/monthly-achievements.rules';
+import { METRIC_KEYS, Ym, ymAt, ymIndex, ymOf } from '../src/app-api/achievements/monthly-achievements.rules';
 import { CRITERIA } from '../src/app-api/achievements/monthly-job.rules';
 import { MonthlyJobService } from '../src/app-api/achievements/monthly-job.service';
 import { setupApp } from '../src/setup-app';
@@ -71,20 +72,29 @@ describeDb('Monthly rewards job (e2e)', () => {
   const titleOf = (res: any, key: string) => (res.body ?? res).data.titles.find((t: any) => t.metricKey === key);
   let seq = 1;
 
-  async function lesson(who: string, when: string, xp: number, lessonId = seq++) {
+  /** Attempt rows: `first` correct at the first try (10 XP), `retried` correct after a mistake (5 XP), `wrong` Skip. */
+  async function answers(table: string, column: string, sessionId: bigint, first: number, retried = 0, wrong = 0) {
+    const rows = [
+      ...Array.from({ length: first }, () => `(${sessionId}, 0, false, 0, 10, 20, ${now}, ${now})`),
+      ...Array.from({ length: retried }, () => `(${sessionId}, 0, true, 1, 5, 20, ${now}, ${now})`),
+      ...Array.from({ length: wrong }, () => `(${sessionId}, 3, false, 1, 0, 20, ${now}, ${now})`),
+    ];
+    if (rows.length) await x(`INSERT INTO ${table} (${column}, status, is_retry, retry_count, xp_earned, time_taken_in_seconds, created_at, updated_at) VALUES ${rows.join(', ')}`);
+  }
+  async function lesson(who: string, when: string, first: number, wrong = 0, lessonId = seq++) {
     const [s] = await q<{ id: bigint }>(`INSERT INTO lesson_sessions (account_id, lesson_id, status, completed_at, created_at, updated_at) VALUES (${ids[who]}, ${lessonId}, 1, ${when}, ${now}, ${now}) RETURNING id`);
-    await x(`INSERT INTO lesson_attempts (lesson_session_id, xp_earned, is_retry, time_taken_in_seconds, created_at, updated_at) VALUES (${s.id}, ${xp}, false, 30, ${now}, ${now})`);
+    await answers('lesson_attempts', 'lesson_session_id', s.id, first, 0, wrong);
   }
-  async function puzzle(who: string, when: string, xp: number) {
+  async function puzzle(who: string, when: string, first: number, wrong = 0) {
     const [s] = await q<{ id: bigint }>(`INSERT INTO puzzle_mix_sessions (account_id, lesson_id, status, completed_at, created_at, updated_at) VALUES (${ids[who]}, ${seq++}, 1, ${when}, ${now}, ${now}) RETURNING id`);
-    await x(`INSERT INTO puzzle_mix_attempts (puzzle_mix_session_id, xp_earned, is_retry, time_taken_in_seconds, created_at, updated_at) VALUES (${s.id}, ${xp}, false, 40, ${now}, ${now})`);
+    await answers('puzzle_mix_attempts', 'puzzle_mix_session_id', s.id, first, 0, wrong);
   }
-  async function arena(who: string, when: string, xp: number, campaign: number | null) {
+  /** A Training Arena run (status 1 finished, 2 stopped by the time limit, 3 exited), or a campaign attempt (campaign id). */
+  async function arena(who: string, when: string, first: number, wrong: number, status = 1, campaign: number | null = null) {
     const [s] = await q<{ id: bigint }>(`INSERT INTO arena_sessions (account_id, arena_type, campaign_id, unit_id, status, completed_at, created_at, updated_at)
-      VALUES (${ids[who]}, ${campaign ? 1 : 0}, ${campaign ?? 'NULL'}, ${seq++}, 1, ${when}, ${now}, ${now}) RETURNING id`);
-    await x(`INSERT INTO arena_attempts (arena_session_id, xp_earned, is_retry, time_taken_in_seconds, created_at, updated_at) VALUES (${s.id}, ${xp}, false, 20, ${now}, ${now})`);
+      VALUES (${ids[who]}, ${campaign ? 1 : 0}, ${campaign ?? 'NULL'}, ${seq++}, ${status}, ${when}, ${now}, ${now}) RETURNING id`);
+    await answers('arena_attempts', 'arena_session_id', s.id, first, 0, wrong);
   }
-
   beforeAll(async () => {
     process.env.DATABASE_URL = DB;
     process.env.ADMIN_JWT_SECRET = 'test-secret-test-secret-test-secret';
@@ -108,7 +118,7 @@ describeDb('Monthly rewards job (e2e)', () => {
       VALUES ('gift-key', 'board.png', 'image/png', 10, 'x', ${now}, 'memory') RETURNING id`);
     await x(`INSERT INTO active_storage_attachments (name, record_type, record_id, blob_id, created_at) VALUES ('image', 'BxBlockEducationalGamification::RewardGift', ${giftId}, ${blob.id}, ${now})`);
     // Students (created a year ago). eve: blacklisted; gus: a teacher; ivy: suspended until next week.
-    const people: Record<string, string> = { ana: '', ben: '', cid: '', dan: '', fay: '', hal: '', eve: 'is_blacklisted', gus: 'teacher', ivy: 'suspended' };
+    const people: Record<string, string> = { ana: '', ben: '', cid: '', dan: '', fay: '', hal: '', jon: '', kim: '', eve: 'is_blacklisted', gus: 'teacher', ivy: 'suspended' };
     for (const [who, flag] of Object.entries(people)) {
       const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, is_blacklisted, suspend_until, created_at, updated_at)
         VALUES ('${who}@tedix.test', '${HASH}', true, 'EmailAccount', ${flag === 'teacher' ? 3 : 2}, 1, 0, 500, ${flag === 'is_blacklisted'}, ${flag === 'suspended' ? "CURRENT_DATE + 7" : 'NULL'},
@@ -116,40 +126,77 @@ describeDb('Monthly rewards job (e2e)', () => {
       ids[who] = Number(a.id);
       await x(`INSERT INTO bx_block_profile_profiles (account_id, user_name, category_id, country_id, created_at, updated_at) VALUES (${a.id}, '${who}', 1, 1, ${now}, ${now})`);
     }
-    // Last month's activity.
-    for (const d of [2, 5, 9, 14]) await lesson('ana', at(d), 100); // 400 XP, 4 days, 4 distinct lessons: Best Achiever
-    for (const d of [1, 2, 3, 4, 5, 6, 7, 8, 9]) await lesson('ben', at(d), 10, 900); // 9 active days (one lesson): Most Consistent
-    for (const d of [3, 4, 5]) await puzzle('cid', at(d), 60); // 3 runs, 180 XP: Best Puzzle Mixer
-    for (const d of [3, 4, 6]) await lesson('fay', at(d), 70); // 3 distinct lessons, 210 XP: Performer
-    for (const d of [2, 3, 4, 5]) await arena('hal', at(d), 40, null); // 4 training runs, 160 XP: Training Champion
-    for (const c of [1, 2, 3]) await arena('hal', at(10 + c), 900, c); // Periodic Arena attempts: not counted
-    for (const who of ['eve', 'gus', 'ivy']) for (const d of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) await lesson(who, at(d), 500); // not eligible
+    const prev: Ym = ymOf(ymIndex(due) - 1);
+    // Last month's activity (one part of the month = days 1–7, 8–14, 15–21, 22–end).
+    // ana: 4 lessons, all right at the first try, one in each part: 400 XP, grade 10 → Best Achiever and Performer.
+    for (const d of [2, 9, 16, 23]) await lesson('ana', at(d), 10);
+    // ben: 9 days over the whole month, always the same lesson: Most Consistent.
+    for (const d of [1, 3, 5, 8, 10, 15, 17, 22, 25]) await lesson('ben', at(d), 1, 0, 900);
+    // cid: 3 Puzzle Mix runs, 5 right of 6: 150 XP, 83% → Best Puzzle Mixer.
+    for (const d of [3, 4, 5]) await puzzle('cid', at(d), 5, 1);
+    // fay: 4 lessons of 25 exercises, 20 right at the first try (80%, grade 8): 800 XP → Best Focused Student,
+    // Best Achiever and Performer.
+    for (const d of [4, 11, 18, 26]) await lesson('fay', at(d), 20, 5);
+    // hal: 4 Training Arena runs of 10 (8 right): 2 finished, 2 stopped by the time limit (they count), one exited
+    // (does not count), and Periodic Arena attempts with a lot of XP (never counted) → Training Champion (32 correct).
+    for (const [d, status] of [[2, 1], [3, 2], [4, 1], [5, 2]] as const) await arena('hal', at(d), 8, 2, status);
+    await arena('hal', at(6), 10, 0, 3);
+    for (const c of [1, 2, 3]) await arena('hal', at(10 + c), 20, 0, 1, c);
+    // jon: 40 exercises at 50% the month before, 40 at 75% now on 3 days → Improver of the Month (+25 points).
+    for (const d of [5, 12]) await lesson('jon', at(d, 11, 30, prev), 10, 10);
+    for (const d of [6, 13, 20]) await lesson('jon', at(d), 10, 3);
+    await lesson('jon', at(21), 0, 1);
+    // Not eligible: blacklisted, a teacher, suspended.
+    for (const who of ['eve', 'gus', 'ivy']) for (const d of [1, 2, 3, 4, 8, 9, 15, 16, 22, 23]) await lesson(who, at(d), 50);
     // dan: 3 Shadows last month, one this month (not counted).
     for (const [i, d] of [[1, 3], [2, 4], [3, 5]] as const) await x(`INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, created_at, updated_at) VALUES (${ids.dan}, ${i}, ${at(d)}, ${now}, ${now})`);
     await x(`INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, created_at, updated_at) VALUES (${ids.dan}, 4, ${now}, ${now}, ${now})`);
     // India-time edges: 00:10 on the 1st of this month is not last month (it is the last day of last month in UTC)...
-    await puzzle('ana', at(1, 0, 10, cur), 5000);
-    // ... and 00:10 on the 1st of last month is (it is the month before in UTC).
-    await lesson('dan', at(1, 0, 10), 15);
+    await puzzle('ana', at(1, 0, 10, cur), 500);
+    // ... and 00:10 on the 1st of last month is (it is the month before in UTC): dan's lesson counts.
+    await lesson('dan', at(1, 0, 10), 1);
 
     const dir = join(ROOT, 'db', 'changes');
     for (const change of readdirSync(dir).filter((d) => /^\d{3}-/.test(d)).sort()) {
       await prisma.$transaction(statements(readFileSync(join(dir, change, 'up.sql'), 'utf8')).map((s) => prisma.$executeRawUnsafe(s)));
     }
-    // The configs (created after 025, as Admin would: each one goes to the end of the order).
-    const add = async (key: string, metric: number, prize: 'xp' | 'gift', xp: number | null, winners: number, active = true) => {
+    // Weekly Challenges: four weeks of last month for grade 1 (one exercise each), one of another grade, one draft.
+    const challenge = async (d: number, category = 1, status = 1) => {
+      const [w] = await q<{ id: bigint }>(`INSERT INTO weekly_challenges (title, category_id, sub_category_id, course_id, week_start_date, week_end_date, main_id, unit_id, lesson_id, country_id, status, created_at, updated_at)
+        VALUES ('Week ${d}/${category}/${status}', ${category}, 1, 1, ${at(d, 0, 0)}, ${at(d, 0, 0)} + interval '7 days', 1, 1, 1, 1, ${status}, ${now}, ${now}) RETURNING id`);
+      return w.id;
+    };
+    const weeks = [await challenge(1), await challenge(8), await challenge(15), await challenge(22)];
+    await challenge(1, 2);
+    await challenge(28, 1, 0);
+    // kim: 3 of the 4 solved (one after a mistake), the last one missed → Finest Weekly Challenger.
+    for (const [i, first, retried] of [[0, 1, 0], [1, 1, 0], [2, 0, 1]] as const) {
+      const [s] = await q<{ id: bigint }>(`INSERT INTO weekly_challenge_sessions (weekly_challenge_id, account_id, status, completed_at, created_at, updated_at)
+        VALUES (${weeks[i]}, ${ids.kim}, 1, ${at(2 + 7 * i)}, ${now}, ${now}) RETURNING id`);
+      await answers('weekly_challenge_attempts', 'weekly_challenge_session_id', s.id, first, retried);
+    }
+    // ben solved only 2 (not enough).
+    for (const i of [0, 1]) {
+      const [s] = await q<{ id: bigint }>(`INSERT INTO weekly_challenge_sessions (weekly_challenge_id, account_id, status, completed_at, created_at, updated_at)
+        VALUES (${weeks[i]}, ${ids.ben}, 1, ${at(3 + 7 * i)}, ${now}, ${now}) RETURNING id`);
+      await answers('weekly_challenge_attempts', 'weekly_challenge_session_id', s.id, 1);
+    }
+    // The configs (created after 025, as Admin would: each one goes to the end of the order), deliberately in another
+    // order and with other winner counts than proposed: "Apply proposed settings" fixes both.
+    const add = async (key: string, metric: number, prize: 'xp' | 'gift', xp: number | null) => {
       const [c] = await q<{ id: bigint }>(`INSERT INTO monthly_reward_configs (metric_type, prize_type, xp_amount, reward_gift_id, winner_count, active, created_at, updated_at)
-        VALUES (${metric}, ${prize === 'gift' ? 0 : 1}, ${xp ?? 'NULL'}, ${prize === 'gift' ? giftId : 'NULL'}, ${winners}, ${active}, ${now}, ${now}) RETURNING id`);
+        VALUES (${metric}, ${prize === 'gift' ? 0 : 1}, ${xp ?? 'NULL'}, ${prize === 'gift' ? giftId : 'NULL'}, 5, true, ${now}, ${now}) RETURNING id`);
       configs[key] = Number(c.id);
     };
-    await add('best_achiever', 7, 'xp', 100, 3);
-    await add('training_champion', 4, 'xp', 70, 3);
-    await add('finest_weekly_challenger', 2, 'xp', 40, 1);
-    await add('best_puzzle_mixer', 3, 'xp', 50, 3);
-    await add('performer_of_month', 6, 'xp', 80, 3);
-    await add('best_focused_student', 0, 'xp', 90, 1, false);
-    await add('challenger_of_month', 5, 'gift', null, 1);
-    await add('best_shadow_finder', 8, 'xp', 30, 1);
+    await add('best_shadow_finder', 8, 'xp', 30);
+    await add('challenger_of_month', 5, 'gift', null);
+    await add('improver_of_month', 1, 'xp', 60);
+    await add('best_focused_student', 0, 'xp', 90);
+    await add('performer_of_month', 6, 'xp', 80);
+    await add('best_puzzle_mixer', 3, 'xp', 50);
+    await add('finest_weekly_challenger', 2, 'xp', 40);
+    await add('training_champion', 4, 'xp', 70);
+    await add('best_achiever', 7, 'xp', 100);
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication();
@@ -170,23 +217,45 @@ describeDb('Monthly rewards job (e2e)', () => {
     await prisma?.$disconnect();
   });
 
-  it('admin: the titles in order, without thresholds; thresholds are validated and saved', async () => {
+  const ORDER = ['best_achiever', 'training_champion', 'finest_weekly_challenger', 'best_puzzle_mixer', 'performer_of_month', 'best_focused_student', 'improver_of_month', 'challenger_of_month', 'best_shadow_finder'];
+  const EXPECTED: Record<string, Array<[string, number]>> = {
+    best_achiever: [['fay', 800], ['ana', 400], ['hal', 320]],
+    training_champion: [['hal', 32]],
+    finest_weekly_challenger: [['kim', 3]],
+    best_puzzle_mixer: [['cid', 150]],
+    performer_of_month: [['ana', 10], ['fay', 8]],
+    best_focused_student: [['fay', 80]],
+    improver_of_month: [['jon', 25]],
+    challenger_of_month: [['ben', 9]],
+    best_shadow_finder: [['dan', 3]],
+  };
+
+  it('admin: without thresholds every title is skipped; thresholds are validated', async () => {
     const o = (await admin.get('/monthly_reward_job')).body.data;
     expect(o).toMatchObject({ enabled: false, ready: true, dueMonth: due, dueRun: null });
-    expect(o.titles.map((t: any) => t.metricKey)).toEqual(['best_achiever', 'training_champion', 'finest_weekly_challenger', 'best_puzzle_mixer', 'performer_of_month', 'best_focused_student', 'challenger_of_month', 'best_shadow_finder']);
+    expect(o.titles).toHaveLength(9);
     expect(o.titles.every((t: any) => t.criteria === null && t.criteriaReady === false)).toBe(true);
-    expect(o.titles.find((t: any) => t.metricKey === 'best_focused_student')).toMatchObject({ provisional: true, active: false });
+    const p = (await admin.get(`/monthly_reward_job/preview?year=${due.year}&month=${due.month}`)).body.data;
+    expect(p.titles.every((t: any) => t.skipped === 'no_thresholds' && t.winners.length === 0)).toBe(true);
 
     const bad = await admin.put(`/monthly_reward_job/configs/${configs.best_achiever}/criteria`, { criteria: { minXp: 0, other: 1 } });
     expect(bad.status).toBe(422);
     expect(Object.keys(bad.body.errors).sort()).toEqual(['criteria.minActiveDays', 'criteria.minXp', 'criteria.other']);
     expect((await admin.put('/monthly_reward_job/configs/999999/criteria', { criteria: {} })).status).toBe(404);
-    // Thresholds for every title but the Weekly Challenge (left unset: it must be skipped).
-    for (const k of ['best_achiever', 'training_champion', 'best_puzzle_mixer', 'performer_of_month', 'best_focused_student', 'challenger_of_month', 'best_shadow_finder'] as const) {
-      const r = await admin.put(`/monthly_reward_job/configs/${configs[k]}/criteria`, { criteria: proposed(k) });
-      expect([r.status, r.body.errors]).toEqual([200, undefined]);
-    }
-    expect((await q(`SELECT criteria FROM monthly_reward_configs WHERE id = ${configs.best_achiever}`))[0].criteria).toEqual({ minXp: 300, minActiveDays: 4 });
+    const grade = await admin.put(`/monthly_reward_job/configs/${configs.performer_of_month}/criteria`, { criteria: { minLessons: 4, minAverageGrade: 7.5 } });
+    expect([grade.status, grade.body.errors]).toEqual([200, undefined]);
+  });
+
+  it('admin: "Apply proposed settings" sets the agreed thresholds, winner counts and order (prizes and Active untouched)', async () => {
+    const r = await admin.post('/monthly_reward_job/apply-proposed');
+    expect([r.status, r.body.data.missing]).toEqual([200, []]);
+    const titles = r.body.data.overview.titles;
+    expect(titles.map((t: any) => t.metricKey)).toEqual(ORDER);
+    expect(titles.map((t: any) => t.priority)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(titles.map((t: any) => t.winnerCount)).toEqual([3, 3, 3, 3, 3, 1, 1, 3, 1]);
+    expect(titles.every((t: any) => t.criteriaReady && t.active)).toBe(true);
+    for (const k of ORDER) expect(titles.find((t: any) => t.metricKey === k).criteria).toEqual(proposed(k as keyof typeof CRITERIA));
+    expect(titles.find((t: any) => t.metricKey === 'challenger_of_month').prize).toEqual({ type: 'gift', giftName: 'Skateboard', xp: null });
   });
 
   it('admin: the order is saved for every title at once', async () => {
@@ -194,29 +263,17 @@ describeDb('Monthly rewards job (e2e)', () => {
     expect((await admin.put('/monthly_reward_job/order', { configIds: order.slice(1) })).status).toBe(422);
     expect((await admin.put('/monthly_reward_job/order', { configIds: [order[0], ...order] })).status).toBe(422);
     const reversed = [...order].reverse();
-    const r = await admin.put('/monthly_reward_job/order', { configIds: reversed });
-    expect(r.body.data.titles.map((t: any) => t.configId)).toEqual(reversed);
-    expect(r.body.data.titles.map((t: any) => t.priority)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect((await admin.put('/monthly_reward_job/order', { configIds: reversed })).body.data.titles.map((t: any) => t.configId)).toEqual(reversed);
     expect((await admin.put('/monthly_reward_job/order', { configIds: order })).body.data.titles.map((t: any) => t.configId)).toEqual(order);
   });
 
-  it('preview: the expected winners, nothing saved', async () => {
+  it('preview: each title with its winners (several titles for one student), nothing saved', async () => {
     const p = (await admin.get(`/monthly_reward_job/preview?year=${due.year}&month=${due.month}`)).body.data;
     const winners = Object.fromEntries(p.titles.map((t: any) => [t.metricKey, t.winners.map((w: any) => [w.student, w.value])]));
-    expect(winners).toEqual({
-      best_achiever: [['ana', 400]],
-      training_champion: [['hal', 160]],
-      finest_weekly_challenger: [],
-      best_puzzle_mixer: [['cid', 180]],
-      performer_of_month: [['fay', 210]],
-      best_focused_student: [],
-      challenger_of_month: [['ben', 9]],
-      best_shadow_finder: [['dan', 3]],
-    });
-    const skipped = Object.fromEntries(p.titles.map((t: any) => [t.metricKey, t.skipped]));
-    expect(skipped).toMatchObject({ finest_weekly_challenger: 'no_thresholds', best_focused_student: 'inactive', best_achiever: null });
-    // ana is eligible for Performer too, but already has Best Achiever.
-    expect(p.titles.find((t: any) => t.metricKey === 'performer_of_month')).toMatchObject({ eligible: 2, alreadyRewarded: 1 });
+    expect(winners).toEqual(EXPECTED);
+    // jon also reached Best Achiever (300 XP, 4 days) but the title has 3 winners at most.
+    expect(p.titles.find((t: any) => t.metricKey === 'best_achiever')).toMatchObject({ eligible: 4, alreadyRewarded: 0 });
+    expect(p.titles.every((t: any) => t.skipped === null)).toBe(true);
     expect(await q('SELECT id FROM monthly_reward_allocations')).toEqual([]);
     expect(await q('SELECT id FROM monthly_reward_runs')).toEqual([]);
     expect((await admin.get('/monthly_reward_job/preview?year=2030&month=1')).status).toBe(422);
@@ -243,78 +300,85 @@ describeDb('Monthly rewards job (e2e)', () => {
   it('the job gives last month once: two at once, then again', async () => {
     const xpBefore = await q('SELECT id, total_xp FROM accounts ORDER BY id');
     const [a, b] = await Promise.all([job.process(due, { manual: false }), job.process(due, { manual: false })]);
-    const outcomes = [a, b].map((o) => o.status).sort();
-    expect(outcomes).toEqual(['completed', 'skipped']);
+    expect([a, b].map((o) => o.status).sort()).toEqual(['completed', 'skipped']);
     const done = (a.status === 'completed' ? a : b) as any;
-    expect(done.winners).toBe(6);
-
-    const rows = await q(`SELECT account_id::int AS a, metric_type AS m, prize_type AS p, xp_amount AS xp, reward_gift_name AS g, rank, metric_value::float AS v, status, run_id::int AS run
-      FROM monthly_reward_allocations ORDER BY metric_type`);
+    expect(done.winners).toBe(12);
     const run = Number(done.runId);
-    expect(rows).toEqual([
-      { a: ids.cid, m: 3, p: 1, xp: 50, g: null, rank: 1, v: 180, status: 0, run },
-      { a: ids.hal, m: 4, p: 1, xp: 70, g: null, rank: 1, v: 160, status: 0, run },
-      { a: ids.ben, m: 5, p: 0, xp: null, g: 'Skateboard', rank: 1, v: 9, status: 0, run },
-      { a: ids.fay, m: 6, p: 1, xp: 80, g: null, rank: 1, v: 210, status: 0, run },
-      { a: ids.ana, m: 7, p: 1, xp: 100, g: null, rank: 1, v: 400, status: 0, run },
-      { a: ids.dan, m: 8, p: 1, xp: 30, g: null, rank: 1, v: 3, status: 0, run },
-    ]);
-    // The run: completed on its second attempt, with the settings used.
+
+    const rows = await q<{ email: string; m: number; rank: number; v: number; p: number; status: number; run: number }>(`
+      SELECT split_part(a.email, '@', 1) AS email, r.metric_type AS m, r.rank, r.metric_value::float AS v, r.prize_type AS p, r.status, r.run_id::int AS run
+        FROM monthly_reward_allocations r JOIN accounts a ON a.id = r.account_id ORDER BY r.metric_type, r.rank`);
+    const given: Record<string, Array<[string, number]>> = {};
+    for (const r of rows) (given[METRIC_KEYS[r.m]] ??= []).push([r.email, r.v]);
+    expect(given).toEqual(EXPECTED);
+    expect(rows.every((r) => r.run === run && r.status === 0)).toBe(true);
+    // Several titles for one student: fay has three, ana two.
+    expect(rows.filter((r) => r.email === 'fay').length).toBe(3);
+    expect(rows.filter((r) => r.email === 'ana').length).toBe(2);
+    // Never: the not-eligible students; campaign attempts and the exited run do not count (hal: 32 correct, not 42 or more).
+    expect(rows.some((r) => ['eve', 'gus', 'ivy'].includes(r.email))).toBe(false);
+
     const [r] = await q(`SELECT source, status, attempts, last_error, configs, stats FROM monthly_reward_runs WHERE id = ${run}`);
     expect(r).toMatchObject({ source: 'node', status: 'completed', attempts: 2, last_error: null });
-    expect(r.configs.find((c: any) => c.metricKey === 'training_champion')).toMatchObject({ active: true, prizeType: 'xp', xpAmount: 70, winnerCount: 3, criteria: { minRuns: 4, minXp: 150 } });
-    expect(r.configs.find((c: any) => c.metricKey === 'finest_weekly_challenger')).toMatchObject({ active: true, criteria: null });
-    expect(r.stats).toMatchObject({ winners: 6 });
+    expect(r.configs.find((c: any) => c.metricKey === 'training_champion')).toMatchObject({ active: true, prizeType: 'xp', xpAmount: 70, winnerCount: 3, criteria: proposed('training_champion') });
+    expect(r.stats).toMatchObject({ winners: 12 });
     // The gift's image is kept with the reward; the popup is on for the winners only; no XP credited yet.
     expect(await q(`SELECT COUNT(*)::int AS n FROM active_storage_attachments WHERE record_type = 'BxBlockEducationalGamification::MonthlyRewardAllocation' AND name = 'reward_gift_image'`)).toEqual([{ n: 1 }]);
     const popup = (await q<{ email: string }>('SELECT email FROM accounts WHERE show_monthly_reward_popup IS TRUE ORDER BY email')).map((p) => p.email.split('@')[0]);
-    expect(popup).toEqual(['ana', 'ben', 'cid', 'dan', 'fay', 'hal']);
+    expect(popup).toEqual(['ana', 'ben', 'cid', 'dan', 'fay', 'hal', 'jon', 'kim']);
     expect(await q('SELECT id, total_xp FROM accounts ORDER BY id')).toEqual(xpBefore);
     expect(await q(`SELECT COUNT(*)::int AS n FROM bx_block_educational_gamification_accounts_event_points`)).toEqual([{ n: 0 }]);
-    expect((await q(`SELECT DISTINCT last_processed_month AS m FROM monthly_reward_configs WHERE active`))).toEqual([{ m: due.month }]);
+    expect(await q(`SELECT DISTINCT last_processed_month AS m FROM monthly_reward_configs WHERE active`)).toEqual([{ m: due.month }]);
 
-    // Again: nothing more.
+    // Again: nothing more. The same title twice in a month is refused by the database too.
     expect(await job.tick()).toEqual({ status: 'skipped', ...due, reason: 'already_processed' });
     expect((await admin.post('/monthly_reward_job/process')).body.data.outcome).toMatchObject({ status: 'skipped', reason: 'already_processed' });
-    expect(await q('SELECT COUNT(*)::int AS n FROM monthly_reward_allocations')).toEqual([{ n: 6 }]);
+    expect(await q('SELECT COUNT(*)::int AS n FROM monthly_reward_allocations')).toEqual([{ n: 12 }]);
+    await expect(x(`INSERT INTO monthly_reward_allocations (account_id, month, year, metric_type, prize_type, xp_amount, status, created_at, updated_at)
+      VALUES (${ids.fay}, ${due.month}, ${due.year}, 7, 1, 100, 0, ${now}, ${now})`)).rejects.toThrow(/23505|already exists/);
     // Only last month: never an older or the current one.
     await expect(job.process(cur, { manual: true })).rejects.toThrow(/Only last month/);
   });
 
-  it('the app shows the month with the settings the job used, even after they change', async () => {
+  it('the app shows each title with the settings the job used, even after they change', async () => {
     await x(`UPDATE monthly_reward_configs SET xp_amount = 999 WHERE id = ${configs.training_champion}`);
     const d = await me('ana').get();
     expect(d.body.data.period).toMatchObject({ ...due, status: 'completed' });
-    expect(titleOf(d, 'best_achiever')).toMatchObject({ earned: true, highlight: true, offered: true, prize: { type: 'xp', xp: 100 }, criteria: { minXp: 300, minActiveDays: 4 } });
-    expect(titleOf(d, 'best_achiever').reward).toMatchObject({ status: 'ready_to_collect', canCollect: true });
+    expect(d.body.data.summary).toMatchObject({ earned: 2, rewards: 2 });
+    expect(titleOf(d, 'best_achiever')).toMatchObject({ earned: true, highlight: true, offered: true, prize: { type: 'xp', xp: 100 }, criteria: proposed('best_achiever') });
+    expect(titleOf(d, 'performer_of_month')).toMatchObject({ earned: true, highlight: true, prize: { type: 'xp', xp: 80 } });
     // Not won: the month's prize and thresholds as the job used them (70 XP, not today's 999).
-    expect(titleOf(d, 'training_champion')).toMatchObject({ earned: false, highlight: false, offered: true, prize: { type: 'xp', xp: 70 }, criteria: { minRuns: 4, minXp: 150 } });
+    expect(titleOf(d, 'training_champion')).toMatchObject({ earned: false, highlight: false, offered: true, prize: { type: 'xp', xp: 70 }, criteria: proposed('training_champion') });
     expect(titleOf(d, 'challenger_of_month')).toMatchObject({ offered: true, prize: { type: 'gift', gift: { id: giftId, name: 'Skateboard' } } });
-    expect(titleOf(d, 'best_focused_student')).toMatchObject({ offered: false, prize: null, criteria: null });
-    expect(titleOf(d, 'improver_of_month')).toMatchObject({ offered: false, prize: null });
-    expect(titleOf(d, 'finest_weekly_challenger')).toMatchObject({ offered: true, criteria: null });
     // The current month: today's settings.
-    expect(titleOf(await me('ana').get(`?year=${cur.year}&month=${cur.month}`), 'training_champion')).toMatchObject({ offered: true, prize: { xp: 999 }, criteria: { minRuns: 4, minXp: 150 } });
-    // The gift's image comes with ben's reward.
+    expect(titleOf(await me('ana').get(`?year=${cur.year}&month=${cur.month}`), 'training_champion')).toMatchObject({ offered: true, prize: { xp: 999 }, criteria: proposed('training_champion') });
     expect(titleOf(await me('ben').get(), 'challenger_of_month').reward).toMatchObject({ type: 'gift', status: 'claim_required', canClaim: true });
   });
 
-  it('XP is collected through XpService: one history row, once', async () => {
+  it('XP is collected through XpService: one history row per title, once each', async () => {
     const before = Number((await q(`SELECT total_xp FROM accounts WHERE id = ${ids.ana}`))[0].total_xp);
-    const r = await me('ana').post(`/${titleOf(await me('ana').get(), 'best_achiever').reward.allocationId}/collect`);
-    expect(r.status).toBe(200);
-    expect(r.body.data.collected).toEqual({ xp: 100, totalXp: before + 100 });
-    expect(await q(`SELECT ap.xp, e.key FROM bx_block_educational_gamification_accounts_event_points ap JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id WHERE ap.account_id = ${ids.ana}`)).toEqual([{ xp: 100, key: 'monthly_reward_xp' }]);
+    const list = await me('ana').get();
+    for (const key of ['best_achiever', 'performer_of_month']) {
+      const r = await me('ana').post(`/${titleOf(list, key).reward.allocationId}/collect`);
+      expect(r.status).toBe(200);
+    }
+    expect((await me('ana').post(`/${titleOf(list, 'best_achiever').reward.allocationId}/collect`)).body.code).toBe('ALREADY_COLLECTED');
+    expect(Number((await q(`SELECT total_xp FROM accounts WHERE id = ${ids.ana}`))[0].total_xp)).toBe(before + 180);
+    expect(await q(`SELECT ap.xp, e.key FROM bx_block_educational_gamification_accounts_event_points ap JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id WHERE ap.account_id = ${ids.ana} ORDER BY ap.id`)).toEqual([
+      { xp: 100, key: 'monthly_reward_xp' },
+      { xp: 80, key: 'monthly_reward_xp' },
+    ]);
   });
 
-  it('admin: the runs and the month in the overview', async () => {
+  it('admin: the runs and the month in the overview; the Preview counts the given titles', async () => {
     const o = (await admin.get('/monthly_reward_job')).body.data;
     expect(o.enabled).toBe(true);
     expect(o.dueRun).toMatchObject({ ...due, source: 'node', status: 'completed', attempts: 2 });
-    expect(o.runs[0].stats.winners).toBe(6);
-    // The Preview now counts the given rewards: nobody gets a second one.
+    expect(o.runs[0].stats.winners).toBe(12);
     const p = (await admin.get(`/monthly_reward_job/preview?year=${due.year}&month=${due.month}`)).body.data;
-    expect(p.alreadyRewarded).toBe(6);
+    expect(p.alreadyRewarded).toBe(8);
+    // Nobody gets the same title twice, and the cap counts the titles given: jon (4th for Best Achiever) still gets nothing.
     expect(p.titles.every((t: any) => t.winners.length === 0)).toBe(true);
+    expect(p.titles.find((t: any) => t.metricKey === 'best_achiever')).toMatchObject({ eligible: 4, alreadyRewarded: 3 });
   });
 });

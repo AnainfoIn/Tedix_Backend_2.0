@@ -40,7 +40,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 022 | TIP voting and parent consent: voting window, entry uploads, opened prizes, `tip_votes`, `parent_consents` | not applied yet | not applied yet |
 | 023 | XP history events: the events of the XP rewards (every XP credit with a history row) | not applied yet | not applied yet |
 | 024 | Monthly reward XP collection: `collected_at` and the XP history row on monthly allocations (needs 023) | not applied yet | not applied yet |
-| 025 | Monthly rewards job: runs with each month's settings, title order and thresholds, one reward per student per month (needs 024) | not applied yet | not applied yet |
+| 025 | Monthly rewards job: runs with each month's settings, title order and thresholds, each title once per student per month (needs 024) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1334,7 +1334,7 @@ touched; Rails ignores the new columns.
 | `accounts_event_point_id bigint` | the XP history row written then (`bx_block_educational_gamification_accounts_event_points.id`) |
 | `index_monthly_reward_allocations_on_account_period (account_id, year, month)` | the student's own list |
 
-The monthly job (runs, priority, thresholds, one reward per student per month) is a later, separate change **025** (step 2b,
+The monthly job (runs, priority, thresholds, each title once per student per month) is a later, separate change **025** (step 2b,
 `docs/XP_AND_MONTHLY_REWARDS.md` §4).
 
 ```sh
@@ -1381,7 +1381,7 @@ Needed by the **2.0 monthly job** (`MonthlyJobService`, docs/XP_AND_MONTHLY_REWA
 | `monthly_reward_runs` | one row per month: `source` (`node`, or `rails` for the months Rails already handled), `status` (`completed` / `failed`), `attempts`, `last_error`, `configs` (the settings used: the app shows them for that month), `stats`; unique `(year, month)` |
 | `monthly_reward_allocations.run_id` | the run that gave the reward (null for Rails' rewards) |
 | unique `index_monthly_reward_configs_on_metric_type` | one config per title (Rails checks it in Ruby only) |
-| unique `index_monthly_reward_allocations_one_per_month (account_id, year, month)` | one reward per student per month: the last guard against a second reward, from the 2.0 job **or Rails' job** if it were left on |
+| unique `index_monthly_reward_allocations_one_per_title (account_id, year, month, metric_type)` | each title at most once per student per month (a student can win several titles): the last guard against the same title twice, from the 2.0 job **or Rails' job** if it were left on |
 
 Every month with a Rails allocation, or a config's `last_processed_*`, gets a `rails` run: the 2.0 job never processes it.
 
@@ -1401,15 +1401,16 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
 psql "$DATABASE_URL" -f $C/verify.sql
 ```
 
-`up.sql` refuses to run without 024 and to run twice. If `check-before.sql` lists a student with two rewards in one month or
-two configs for one title, `up.sql` cannot create the unique index and stops, changing nothing: decide about those rows first
+`up.sql` refuses to run without 024 and to run twice. If `check-before.sql` lists a student with the same title twice in one
+month or two configs for one title, `up.sql` cannot create the unique index and stops, changing nothing: decide about those rows first
 (nothing is deleted by the change).
 
 **Turning the job on** (after 025, in this order):
 1. Stop Rails' Sidekiq job `processing_monthly_rewards` (MonthlyRewardDistributionWorker).
 2. Deploy the API with `MONTHLY_REWARDS_ENABLED` unset: Admin › Monthly Rewards › Job & thresholds works, nothing is given.
-3. Set each title's thresholds (titles without them are skipped) and the order; keep Best Focused Student and Improver of the
-   Month **inactive** (provisional); check a **Preview** of last month.
+3. Create a config for each title (prize, Active), then **Apply proposed settings** (the agreed thresholds, numbers of winners
+   and order: docs/XP_AND_MONTHLY_REWARDS.md §9) or set them by hand (titles without thresholds are skipped); check a
+   **Preview** of last month.
 4. Set `MONTHLY_REWARDS_ENABLED=true` and restart. The job checks every 10 minutes and gives last month (India time) once;
    "Process … now" in Admin does it at once. A failure saves nothing and is tried again (5 attempts; then "Process now").
 
@@ -1418,8 +1419,9 @@ a run); otherwise it stops and changes nothing. Thresholds and the order set in 
 
 ### How it was tested
 
-`check-before`, `up` without 024 (refused), `up` refused on a student with two rewards in a month (nothing changed), `up`, `verify`
-(the `rails` runs of the Rails months), a second `up` (refused), a config created afterwards (end of the order), a second
-reward in a month refused by the index, `down`, `up` again, and `down` refused after a `node` run, on a database with the Rails
-schema. On the e2e databases (every change 001–025): the whole e2e suite, with `test/monthly-job.e2e-spec.ts` (9 tests).
+`check-before`, `up` without 024 (refused), `up` refused on a student with the same title twice in a month (listed by
+`check-before`; nothing changed), `up` with two different titles in one month, `verify` (the `rails` runs of the Rails months), a
+second `up` (refused), a config created afterwards (end of the order), a third title in the month accepted and the same title
+twice refused by the index, `down`, `up` again, and `down` refused after a `node` run, on a database with the Rails schema. On the
+e2e databases (every change 001–025): the whole e2e suite, with `test/monthly-job.e2e-spec.ts` (10 tests).
 Not yet run on a copy of the Dev or prod data.
