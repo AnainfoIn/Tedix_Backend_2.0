@@ -1,6 +1,6 @@
 /**
  * End-to-end tests for the generic admin resources (the old ActiveAdmin pages that are plain
- * tables: cities, schools, languages, boosters, ...). Loads every Rails table from
+ * tables: cities, schools, languages, ...). Loads every Rails table from
  * db/rails-full-schema.sql into TEST_DATABASE_URL, which must be a throwaway database.
  */
 import { INestApplication } from '@nestjs/common';
@@ -181,17 +181,30 @@ describeDb('generic admin resources (e2e)', () => {
     expect(ok.body.data.languageCode).toBe('RON');
   });
 
-  it('edits boosters with a text duration and keeps the key read-only', async () => {
-    await prisma.$executeRawUnsafe(
-      `INSERT INTO bx_block_educational_gamification_boosters (key, description, duration_in_seconds, created_at, updated_at) VALUES ('double_xp', 'Double XP', 3600, now(), now())`,
-    );
-    const [{ id }] = await prisma.$queryRawUnsafe<{ id: bigint }[]>('SELECT id FROM bx_block_educational_gamification_boosters');
-    expect((await api().post('/boosters', { key: 'x' })).status).toBe(405);
-    const bad = await api().put(`/boosters/${id}`, { durationInSeconds: '2 weeks' });
-    expect(bad.body.errors.durationInSeconds[0]).toMatch(/must be like/);
-    const ok = await api().put(`/boosters/${id}`, { durationInSeconds: '1 days, 2 hours, 30 mins', key: 'hacked' });
-    expect(ok.status).toBe(200);
-    expect(ok.body.data).toMatchObject({ key: 'double_xp', durationInSeconds: 95400, durationInSecondsText: '1 days, 2 hours, 30 mins' });
+  it('has no Boosters page (the app uses Shields only; Rails booster rows are left as they are)', async () => {
+    expect((await api().get('/boosters')).status).toBe(404);
+  });
+
+  it('Event Points: the XP of the reward events (db change 023) can not be changed; other events keep their editable XP', async () => {
+    for (const [key, xp] of [['shadow_fallback_xp', 50], ['campaign_reward_xp', 0], ['lesson_question_correct_first_attempt', 10]] as const) {
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO bx_block_educational_gamification_event_points (category_type, key, description, xp, created_at, updated_at)
+         SELECT 0, '${key}', '${key}', ${xp}, now(), now() WHERE NOT EXISTS (SELECT 1 FROM bx_block_educational_gamification_event_points WHERE key = '${key}')`,
+      );
+    }
+    const idOf = async (key: string) => Number((await prisma.$queryRawUnsafe<{ id: bigint }[]>(`SELECT id FROM bx_block_educational_gamification_event_points WHERE key = '${key}'`))[0].id);
+    const fallback = await idOf('shadow_fallback_xp');
+    for (const xp of [0, -5, 60]) {
+      const r = await api().put(`/event_points/${fallback}`, { xp });
+      expect([xp, r.status, r.body.errors?.xp?.[0]]).toEqual([xp, 422, expect.stringMatching(/fixed at 50/)]);
+    }
+    // Saving it unchanged (another field edited) works; the XP stays 50.
+    expect((await api().put(`/event_points/${fallback}`, { xp: 50, description: 'XP instead of a Shadow' })).body.data).toMatchObject({ xp: 50, description: 'XP instead of a Shadow' });
+    const prize = await idOf('campaign_reward_xp');
+    expect((await api().put(`/event_points/${prize}`, { xp: 40 })).body.errors.xp[0]).toMatch(/must stay 0/);
+    expect((await api().put(`/event_points/${await idOf('lesson_question_correct_first_attempt')}`, { xp: 15 })).body.data).toMatchObject({ xp: 15 });
+    expect(await prisma.$queryRawUnsafe(`SELECT key, xp FROM bx_block_educational_gamification_event_points WHERE key IN ('shadow_fallback_xp', 'campaign_reward_xp') ORDER BY key`))
+      .toEqual([{ key: 'campaign_reward_xp', xp: 0 }, { key: 'shadow_fallback_xp', xp: 50 }]);
   });
 
   it('allows only one Terms and Conditions record', async () => {

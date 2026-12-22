@@ -534,7 +534,7 @@ export class WeeklyChallengeService {
         WHERE account_id = ${accountId} AND ${COUNTED} AND COALESCE(shadow_unlocked, false) = false
         ORDER BY completed_at DESC, id DESC LIMIT 1`;
       if (!session) throw new AppError(409, 'SHADOW_NOT_EARNED', 'Every Shadow earned is already claimed.');
-      const unlock = await this.shadows.unlockNext(tx, accountId);
+      const unlock = await this.shadows.unlockNext(tx, accountId, { type: 'WeeklyChallengeSession', id: session.id });
       await tx.$executeRaw`UPDATE weekly_challenge_sessions SET shadow_unlocked = true, updated_at = ${NOW} WHERE id = ${session.id}`;
       return unlock;
     });

@@ -77,7 +77,6 @@ class FakeDb {
       return e ? [{ id: e.id, xp: e.xp, description: e.description }] : [];
     }
     if (t.startsWith('SELECT total_xp FROM accounts')) return [{ total_xp: this.totalXp }];
-    if (t.includes('accounts_boosters')) return [];
     if (t.includes('account_shields')) return this.shield ? [this.shield] : [];
     if (t.startsWith('INSERT INTO lesson_attempts')) {
       const id = 500n + BigInt(this.attempts.length);
@@ -87,7 +86,7 @@ class FakeDb {
     if (t.startsWith('UPDATE lesson_sessions SET total_questions')) return op('count total_questions', 1);
     if (t.startsWith('INSERT INTO bx_block_educational_gamification_accounts_event_points')) {
       const id = 900n + BigInt(this.events.length);
-      this.events.push({ id, event_point_id: v[1], xp: v[3], description: v[4], metadata: JSON.parse(v[5]) });
+      this.events.push({ id, event_point_id: v[1], xp: v[2], description: v[3], metadata: JSON.parse(v[4]) });
       return op('insert accounts_event_points', [{ id }]);
     }
     if (t.startsWith('UPDATE accounts SET')) return ((this.totalXp = Math.max(this.totalXp + v[0], 0)), op('update accounts total_xp', 1));

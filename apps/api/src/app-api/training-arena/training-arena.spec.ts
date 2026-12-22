@@ -86,6 +86,7 @@ class FakeDb {
     training_competition_joined: { id: 15n, xp: 20 },
     competition_question_correct_first_attempt: { id: 28n, xp: 10 },
     competition_question_correct_after_retry: { id: 29n, xp: 5 },
+    shadow_fallback_xp: { id: 30n, xp: 50 },
   };
   $queryRawUnsafe = async () => [{ ok: true }];
   /** How many times a session end asked for the subject tier update. */
@@ -188,11 +189,10 @@ class FakeDb {
     }
     if (t.startsWith('SELECT total_xp FROM accounts')) return [{ total_xp: this.totalXp }];
     if (t.startsWith('SELECT id FROM accounts')) return [{ id: 7n }];
-    if (t.includes('accounts_boosters')) return [];
     if (t.includes('account_shields')) return this.shield ? [this.shield] : [];
     if (t.startsWith('INSERT INTO bx_block_educational_gamification_accounts_event_points')) {
       const key = Object.entries(this.eventKeys).find(([, e]) => e.id === v[1])![0];
-      this.events.push({ key, xp: v[3], metadata: JSON.parse(v[5]) });
+      this.events.push({ key, xp: v[2], metadata: JSON.parse(v[4]) });
       return [{ id: BigInt(this.events.length + 900) }];
     }
     if (t.startsWith('UPDATE accounts SET')) return ((this.totalXp = Math.max(this.totalXp + v[0], 0)), 1);
@@ -222,7 +222,7 @@ const setup = () => {
     versions as any,
     new XpService(),
     storage as any,
-    new ShadowRewardService(db as any, storage as any),
+    new ShadowRewardService(db as any, storage as any, new XpService()),
     { app: { jwtSecret: SECRET } } as any,
   );
   let n = 0;
@@ -441,7 +441,11 @@ describe('Training Arena flow (service, fake database)', () => {
     db.accountShadows.push({ account_id: 7n, shadow_id: 301n });
     const { session } = await startRun(service, 7n, 7n, false);
     await play(session.sessionId, 10);
+    db.shield = { id: 31n, shield_id: 2n, multiplier: 2 };
     expect(await service.claimShadow(7n, BigInt(session.sessionId))).toMatchObject({ reward: 'xp', xpAwarded: 50, totalXp: 20 + 100 + 50 });
+    // Tracked, never multiplied (a Shield running at the claim).
+    expect(db.events.at(-1)).toEqual({ key: 'shadow_fallback_xp', xp: 50, metadata: { source: 'app_v2', source_type: 'ArenaSession', source_id: Number(session.sessionId), base_xp: 50 } });
+    expect(db.events.reduce((s: number, e: any) => s + e.xp, 0)).toBe(db.totalXp);
   });
 
   it('questions in order; Hint, Solution and Skip only after a wrong answer; Solution and Skip give 0 XP and do not count', async () => {

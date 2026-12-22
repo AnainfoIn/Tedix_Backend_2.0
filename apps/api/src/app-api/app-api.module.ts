@@ -121,6 +121,6 @@ import { GuestService } from './guest/guest.service';
     GuestService,
   ],
   // The admin panel's App Users reuse the account rules and flows of the app (one implementation of each).
-  exports: [AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, StripeCustomerService, GuestAccountsRepository],
+  exports: [XpService, AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, StripeCustomerService, GuestAccountsRepository],
 })
 export class AppApiModule {}

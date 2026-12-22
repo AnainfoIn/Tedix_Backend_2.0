@@ -318,8 +318,8 @@ export const LEADERSHIP: ResourceDef[] = [
     actions: ['create', 'edit', 'delete'],
     fields: [
       ref('treasureChestId', { resource: 'treasure_chests', table: 'treasure_chests', labelColumn: 'name' }, { label: 'Treasure chest', required: true, form: 'create' }),
-      { name: 'rewardType', type: 'enum', required: true, choices: [{ id: 'event_point', name: 'XP Points' }, { id: 'booster', name: 'Booster' }, { id: 'boogy', name: 'Boogy' }, { id: 'shield', name: 'Shield' }, { id: 'price_gift', name: 'Price Gift' }] },
-      { name: 'rewardableId', label: 'Reward item (ID)', type: 'integer', hint: 'ID of the event point, booster, boogy, shield or price gift' },
+      { name: 'rewardType', type: 'enum', required: true, choices: [{ id: 'event_point', name: 'XP Points' }, { id: 'boogy', name: 'Boogy' }, { id: 'shield', name: 'Shield' }, { id: 'price_gift', name: 'Price Gift' }] },
+      { name: 'rewardableId', label: 'Reward item (ID)', type: 'integer', hint: 'ID of the event point, boogy, shield or price gift' },
       { name: 'value', type: 'integer', hint: 'XP amount or quantity (default: 1)', defaultValue: 1 },
       ...timestamps(),
     ],

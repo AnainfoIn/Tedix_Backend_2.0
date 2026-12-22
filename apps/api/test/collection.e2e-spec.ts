@@ -182,7 +182,7 @@ describeDb('Collection (e2e)', () => {
   it('follows the order Shadows are earned in, up to the claim', async () => {
     const rewards = app.get(ShadowRewardService);
     for (const slot of [1, 2, 3]) {
-      const won = await prisma.$transaction((tx) => rewards.unlockNext(tx, BigInt(ids.new)));
+      const won = await prisma.$transaction((tx) => rewards.unlockNext(tx, BigInt(ids.new), { type: 'Test', id: 0 }));
       const focus = (await get('new')).body.data.shields[0];
       expect(focus.shadows.map((s: any) => s.unlocked)).toEqual([1, 2, 3].map((n) => n <= slot));
       expect(focus.shadows[slot - 1].name).toBe(won.shadow!.name);
@@ -272,13 +272,17 @@ describeDb('Collection (e2e)', () => {
     // Not boosted: another kind of reward, a penalty, the 50 XP instead of a Shadow, and another student.
     expect(await award('full', 'some_other_reward')).toMatchObject({ creditedXp: 10 });
     expect(await award('full', 'a_penalty')).toMatchObject({ creditedXp: -20 });
-    const fallback = await prisma.$transaction((tx) => app.get(ShadowRewardService).unlockNext(tx, BigInt(ids.full)));
+    const fallback = await prisma.$transaction((tx) => app.get(ShadowRewardService).unlockNext(tx, BigInt(ids.full), { type: 'Test', id: 1 }));
     expect(fallback).toMatchObject({ reward: 'xp', xpAwarded: 50 });
     expect(await total('full')).toBe(before + boosted + 10 - 20 + 50);
+    // The 50 XP have their history row, not multiplied though the Shield (x3) is running.
+    const [fb] = await q(`SELECT ap.xp, ap.accounts_booster_id AS booster, ap.metadata FROM ${EVENTS} ap JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id
+      WHERE ap.account_id = ${ids.full} AND e.key = 'shadow_fallback_xp'`);
+    expect(fb).toEqual({ xp: 50, booster: null, metadata: { source: 'app_v2', source_type: 'Test', source_id: 1, base_xp: 50 } });
     expect(await award('part', XP_KEYS.correctFirstAttempt)).toMatchObject({ baseXp: 10, creditedXp: 10 });
   });
 
-  it('never stacks a booster on a Shield: the higher one counts', async () => {
+  it('the Shield is the only multiplier: an old Rails booster row changes nothing', async () => {
     const booster = (who: string) => x(`INSERT INTO bx_block_educational_gamification_accounts_boosters (account_id, start_time, end_time, created_at, updated_at) VALUES (${ids[who]}, ${now} - interval '1 hour', ${now} + interval '1 hour', ${now}, ${now})`);
     const last = async (who: string) => (await q(`SELECT xp, accounts_booster_id IS NOT NULL AS booster, metadata->>'boost' AS boost FROM ${EVENTS} WHERE account_id = ${ids[who]} ORDER BY id DESC LIMIT 1`))[0];
     for (const who of ['full', 'new', 'part']) await booster(who);
@@ -286,8 +290,8 @@ describeDb('Collection (e2e)', () => {
     expect(await last('full')).toEqual({ xp: 30, booster: false, boost: 'shield' });
     await award('new', XP_KEYS.correctFirstAttempt); // 2x Shield
     expect(await last('new')).toEqual({ xp: 20, booster: false, boost: 'shield' });
-    await award('part', XP_KEYS.correctFirstAttempt); // no Shield
-    expect(await last('part')).toEqual({ xp: 20, booster: true, boost: 'booster' });
+    await award('part', XP_KEYS.correctFirstAttempt); // no Shield: the event's XP, whatever the booster row says
+    expect(await last('part')).toEqual({ xp: 10, booster: false, boost: null });
     await x(`DELETE FROM bx_block_educational_gamification_accounts_boosters`);
   });
 

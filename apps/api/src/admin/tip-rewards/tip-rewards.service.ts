@@ -4,6 +4,7 @@ import { hasDbChange } from '../../common/db-changes';
 import { baseError, throwIfErrors } from '../../common/validation-error';
 import { ConsentStatus, consentStatusOf, shipBlockedByConsent } from '../../app-api/parent-consent/parent-consent.rules';
 import { rankByVotes } from '../../app-api/tip-competitions/tip-competitions.rules';
+import { REWARD_XP_KEYS, XpService } from '../../app-api/xp/xp.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
 import {
@@ -63,6 +64,7 @@ export class TipRewardsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
+    private readonly xp: XpService,
   ) {}
 
   // ------------------------------------------------------------------ read
@@ -270,7 +272,8 @@ export class TipRewardsService {
   }
 
   /**
-   * Rails finalize_rewards: credits each Pending XP reward to the student's total XP, gifts stay Pending
+   * Rails finalize_rewards: credits each Pending XP reward to the student's total XP (with an XP history row, never
+   * multiplied), gifts stay Pending
    * for the student's claim, and the competition's rewards are locked. `expectedRewards` is the number of
    * rewards the admin saw, so nothing is finalized on a list someone else has changed meanwhile.
    */
@@ -287,12 +290,12 @@ export class TipRewardsService {
       let xp = 0;
       for (const r of rewards) {
         if (r.prizeType !== PRIZE.xp || r.status !== REWARD.pending || !r.xpAmount) continue;
-        // As every XP credit: the Learning subscription (1000 XP) follows the new total.
-        await tx.$executeRawUnsafe(
-          'UPDATE accounts SET total_xp = COALESCE(total_xp, 0) + $1, learning_premium = (COALESCE(total_xp, 0) + $1) >= 1000, updated_at = now() WHERE id = $2',
-          r.xpAmount,
-          r.accountId,
-        );
+        // As every XP credit: through XpService (history row, balance, Learning premium at 1000 XP).
+        await this.xp.awardReward(tx, BigInt(r.accountId), REWARD_XP_KEYS.tipPrize, {
+          amount: Number(r.xpAmount),
+          source: { type: 'TipCompetitionRewardAllocation', id: BigInt(r.id) },
+          metadata: { tip_competition_id: Number(competitionId) },
+        });
         await tx.$executeRawUnsafe(`UPDATE tip_competition_reward_allocations SET status = ${REWARD.credited}, updated_at = now() WHERE id = $1`, r.id);
         credited += 1;
         xp += r.xpAmount;

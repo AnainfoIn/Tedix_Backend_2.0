@@ -238,7 +238,12 @@ describeDb('TIP competitions (e2e)', () => {
     expect([fin.status, fin.body.data.competition.stage]).toEqual([201, 'finalized']);
     const [ben] = await q<{ total_xp: number; learning_premium: boolean }>(`SELECT total_xp, learning_premium FROM accounts WHERE id = ${accountIds.ben}`);
     expect(ben).toEqual({ total_xp: 1040, learning_premium: true });
+    // The XP prize is in the XP history (the allocation as source), once, even when Finalize is asked again below.
+    const tipXp = await q(`SELECT ap.xp, ap.metadata FROM bx_block_educational_gamification_accounts_event_points ap
+       JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id WHERE ap.account_id = ${accountIds.ben} AND e.key = 'tip_reward_xp'`);
+    expect(tipXp).toEqual([{ xp: 50, metadata: { tip_competition_id: Number(id), source_type: 'TipCompetitionRewardAllocation', source_id: Number(benReward.id), base_xp: 50 } }]);
     expect((await admin.post(`/tip_competitions/${id}/rewards/finalize`, { expectedRewards: 2 })).status).toBe(409);
+    expect((await q(`SELECT COUNT(*)::int AS n FROM bx_block_educational_gamification_accounts_event_points ap JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id WHERE e.key = 'tip_reward_xp'`))[0].n).toBe(1);
     expect((await admin.put(`/tip_competitions/${id}/rewards/${benReward.id}/rank`, { rank: 2 })).status).not.toBe(200);
     expect((await admin.put(`/tip_competitions/${id}`, { title: 'After' })).status).toBe(422);
 

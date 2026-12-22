@@ -297,6 +297,13 @@ describeDb('Puzzle Mix (e2e)', () => {
     expect(r.find((v) => v.status === 409)!.body.errors.reason).toEqual(['daily_xp']);
     expect((await q(`SELECT total_xp FROM accounts WHERE id = ${accountIds.eva}`))[0].total_xp).toBe(before + 50);
     expect(await usedDays('eva')).toMatchObject([{ reward: 'xp' }]);
+    // Tracked once (the refused claim left nothing), with the session it came from; never multiplied.
+    const claimed = r.findIndex((v) => v.status === 200);
+    expect(await q(`SELECT e.key, ap.xp, ap.accounts_booster_id, ap.metadata FROM bx_block_educational_gamification_accounts_event_points ap
+       JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id
+      WHERE ap.account_id = ${accountIds.eva} AND e.key = 'shadow_fallback_xp'`)).toEqual([
+      { key: 'shadow_fallback_xp', xp: 50, accounts_booster_id: null, metadata: { source: 'app_v2', source_type: 'PuzzleMixSession', source_id: Number([a, b][claimed].sessionId), base_xp: 50 } },
+    ]);
   });
 
   it('claimed Shadows open the Special Arena: with Premium (1000 XP), 4 are not enough, the 5th is; a claim changes no XP', async () => {

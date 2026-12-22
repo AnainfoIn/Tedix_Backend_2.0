@@ -2,12 +2,12 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AccountRow } from './accounts.repository';
 import { daysBetween } from '../../common/time-zone';
+import { XpService } from '../xp/xp.service';
 
 type Db = Prisma.TransactionClient;
 
 const INACTIVITY_LIMIT_DAYS = 7;
 const INACTIVITY_EVENT_KEY = 'week_of_inactivity';
-const LEARNING_PREMIUM_XP = 1000;
 
 /**
  * What Rails does at every sign-in (BxBlockLogin services), ported so both backends behave the same: avatar health and
@@ -19,6 +19,8 @@ const LEARNING_PREMIUM_XP = 1000;
 @Injectable()
 export class LoginEffectsService {
   private readonly logger = new Logger('AppLoginEffects');
+
+  constructor(private readonly xp: XpService) {}
 
   async apply(tx: Db, account: AccountRow): Promise<void> {
     const now = new Date();
@@ -35,8 +37,10 @@ export class LoginEffectsService {
 
     // 2. Inactivity penalty (UpdateInactiveTotalXpService)
     let totalXp = account.total_xp ?? 0;
-    if (daysAway !== null && daysAway > INACTIVITY_LIMIT_DAYS && totalXp > 0) {
-      totalXp = await this.inactivityPenalty(tx, account, daysAway, totalXp);
+    if (daysAway !== null && daysAway > INACTIVITY_LIMIT_DAYS) {
+      if (totalXp > 0) totalXp = await this.inactivityPenalty(tx, account, daysAway, totalXp);
+      // Nothing to take: no history row (XP history holds XP changes only); the log keeps the penalty auditable.
+      else this.logger.log(`Inactivity penalty: account ${account.id}, ${daysAway} days away, balance 0, nothing taken`);
     }
 
     // 3. Sign-in counters (AccountAdapter). The columns are `timestamp without time zone` holding UTC
@@ -50,29 +54,21 @@ export class LoginEffectsService {
       WHERE id = ${account.id}`;
   }
 
-  /** Inserts the negative XP event (capped at the XP the user has) and updates total_xp, as Rails does. */
+  /**
+   * The negative XP event, through XpService (capped at the XP the user has; history row and balance together), once per
+   * absence: not again when this absence already has one (a row since the last sign-in).
+   */
   private async inactivityPenalty(tx: Db, account: AccountRow, daysAway: number, totalXp: number): Promise<number> {
-    const [event] = await tx.$queryRaw<{ id: bigint; xp: number; description: string }[]>`
-      SELECT id, xp, description FROM bx_block_educational_gamification_event_points WHERE key = ${INACTIVITY_EVENT_KEY} LIMIT 1`;
-    if (!event) {
-      this.logger.error(`EventPoint missing: ${INACTIVITY_EVENT_KEY}`);
+    const [already] = await tx.$queryRaw<{ n: number }[]>`
+      SELECT COUNT(*)::int AS n FROM bx_block_educational_gamification_accounts_event_points ap
+      JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id
+      WHERE ap.account_id = ${account.id} AND e.key = ${INACTIVITY_EVENT_KEY} AND ap.created_at > ${account.last_sign_in_at}`;
+    if (already?.n) {
+      this.logger.log(`Inactivity penalty: account ${account.id}, ${daysAway} days away, already applied for this absence`);
       return totalXp;
     }
-    const [already] = await tx.$queryRaw<{ n: number }[]>`
-      SELECT COUNT(*)::int AS n FROM bx_block_educational_gamification_accounts_event_points
-      WHERE account_id = ${account.id} AND event_point_id = ${event.id} AND created_at > ${account.last_sign_in_at}`;
-    if (already?.n) return totalXp;
-    let xp = event.xp;
-    const metadata: Record<string, unknown> = { inactive_days: daysAway };
-    if (xp < 0 && totalXp < -xp) {
-      metadata.capped_from = xp;
-      xp = -totalXp;
-    }
-    await tx.$executeRaw`
-      INSERT INTO bx_block_educational_gamification_accounts_event_points (account_id, event_point_id, xp, description, metadata, created_at, updated_at)
-      VALUES (${account.id}, ${event.id}, ${xp}, ${event.description}, ${JSON.stringify(metadata)}::jsonb, now(), now())`;
-    const next = Math.max(totalXp + xp, 0);
-    await tx.$executeRaw`UPDATE accounts SET total_xp = ${next}, learning_premium = ${next >= LEARNING_PREMIUM_XP} WHERE id = ${account.id}`;
-    return next;
+    const award = await this.xp.award(tx, account.id, INACTIVITY_EVENT_KEY, { inactive_days: daysAway }, null);
+    this.logger.log(`Inactivity penalty: account ${account.id}, ${daysAway} days away, ${award.creditedXp} XP (history row ${award.accountsEventPointId ?? 'none'})`);
+    return Math.max(totalXp + award.creditedXp, 0);
   }
 }

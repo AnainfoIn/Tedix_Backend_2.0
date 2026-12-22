@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { Prisma } from '@prisma/client';
 import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
+import { REWARD_XP_KEYS, XpService } from '../xp/xp.service';
 import { CAMPAIGN_FLOW_VERSION, CAMPAIGN_STATUS, CAMPAIGN_TIME_LIMIT_SECONDS, LEAGUES, leagueOf } from './campaign-arena.rules';
 import { ARENA_CLOCK_COLUMNS, ArenaClockRow, arenaCredit, endArenaSession } from './campaign-arena.sessions';
 import { CAMPAIGN_QUESTION_COUNT, readStoredPlan } from './campaign-plan';
@@ -69,7 +70,10 @@ export class CampaignResultsService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private running = false;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly xp: XpService,
+  ) {}
 
   /** Tests call run() themselves. */
   onModuleInit(): void {
@@ -178,7 +182,7 @@ export class CampaignResultsService implements OnModuleInit, OnModuleDestroy {
     }));
   }
 
-  /** Saves the winners' prizes; XP prizes are credited as the TIP ones (no booster or Shield). Returns how many. */
+  /** Saves the winners' prizes; XP prizes are credited at once with an XP history row (never multiplied). Returns how many. */
   private async givePrizes(tx: Tx, campaignId: bigint, candidates: Candidate[]): Promise<number> {
     const rewards = await tx.$queryRaw<Row[]>`
       SELECT r.id, r.reward_type, r.prize_type, r.reward_gift_id, r.xp_amount, r.winner_count, g.name AS gift_name
@@ -206,9 +210,11 @@ export class CampaignResultsService implements OnModuleInit, OnModuleDestroy {
               ${w.rank}, ${w.metricValue}, ${xp ? 4 : 0}, ${NOW}, ${NOW})
       RETURNING id`;
     if (xp) {
-      await tx.$executeRaw`
-        UPDATE accounts SET total_xp = COALESCE(total_xp, 0) + ${r.xp_amount}::int, learning_premium = (COALESCE(total_xp, 0) + ${r.xp_amount}::int) >= 1000, updated_at = ${NOW}
-        WHERE id = ${w.accountId}`;
+      await this.xp.awardReward(tx, w.accountId, REWARD_XP_KEYS.campaignPrize, {
+        amount: Number(r.xp_amount),
+        source: { type: 'CampaignRewardAllocation', id: allocation.id },
+        metadata: { campaign_id: Number(campaignId), reward_type: Number(r.reward_type), rank: w.rank },
+      });
       return;
     }
     // The gift's picture as it is now (Rails set_snapshot_image): the same stored file, attached to the prize.

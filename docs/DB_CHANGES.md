@@ -38,6 +38,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 020 | Weekly Challenge: one challenge per grade and week (unique index) | not applied yet | not applied yet |
 | 021 | Sharing XP: share_records request id, flow, session, exercise, reward key (+ 2 unique indexes) | not applied yet | not applied yet |
 | 022 | TIP voting and parent consent: voting window, entry uploads, opened prizes, `tip_votes`, `parent_consents` | not applied yet | not applied yet |
+| 023 | XP history events: the events of the XP rewards (every XP credit with a history row) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1265,3 +1266,54 @@ On the e2e databases (the Rails schema, then every change 001–022): `test/tip-
 admin form, replacing up to 3 uploads, votes and changes, ranking with ties, End now during voting, prizes, results, parent
 consent accept / decline and shipping, an old competition) and the whole e2e suite. `test/tip-competitions.e2e-spec.ts`,
 `guest`, `records`, `app-api` and `admin` also pass on a database **without** 022. Not yet run on a copy of the Dev or prod data.
+
+## 023 XP history events
+
+Needed so that **every XP credit has an XP history row** (see `docs/XP_AND_MONTHLY_REWARDS.md` §5 and APP_API.md "Activate a
+Shield"). Four rewards changed `accounts.total_xp` without history; the 2.0 API now credits them only through `XpService`,
+with these events. **Additive**: four rows in a Rails table; no existing row changes. Old XP data is not touched.
+
+| Event key | `xp` | `category_type` | Used for |
+| --- | --- | --- | --- |
+| `shadow_fallback_xp` | 50 | 0 (achiever) | the 50 XP instead of a Shadow (Puzzle Mix, Training Arena, Weekly Challenge claims) |
+| `campaign_reward_xp` | 0 | 3 (explorer) | Periodic / Special Arena XP prizes (the amount is on each history row) |
+| `tip_reward_xp` | 0 | 3 (explorer) | TIP XP prizes, at Finalize (the amount is on each history row) |
+| `monthly_reward_xp` | 0 | 0 (achiever) | monthly reward XP, collected by the student (monthly rewards, a later change) |
+
+None is multiplied by a Shield or Booster. Each history row keeps `source_type` / `source_id` (the session or allocation) and
+`base_xp`. These XP values are not Admin settings: Admin › Event Points refuses to change `shadow_fallback_xp` (fixed at 50,
+the amount credited and the one the app's texts show; the API credits 50 even if the row were edited elsewhere) and keeps
+the three prize events at 0 (each prize sets its own amount).
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/023-xp-history-events
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-023-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | user, then t | t, then no rows
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as this user when can_insert is t; otherwise as the owner shown)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only): 4 rows, xp 50 / 0 / 0 / 0, copies 1
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+`up.sql` refuses to run twice (it stops when one of the four keys exists).
+
+**Apply it before deploying the code that uses it.** Without it, nothing is ever credited without history: a Shadow claim
+that would give the 50 XP answers `503 NEEDS_DB_CHANGE` (rare: every Shadow already unlocked), Periodic/Special results wait and
+are retried by the background check, and TIP Finalize answers 503. Every other XP flow works as before.
+
+Undo: `down.sql`. It deletes the four events only while no XP history row uses them (history is never deleted); otherwise it
+stops and changes nothing. Restart the API afterwards (it remembers that 023 was there).
+
+### How it was tested
+
+`check-before`, `up`, `verify`, a second `up` (refused), `down`, `up` again, and `down` refused once a history row uses an event,
+on a database with the Rails schema. On the e2e databases (the Rails schema, then every change 001–023): the whole e2e suite,
+with history checks for the 50 XP fallback (Puzzle Mix, Collection), Periodic prizes and TIP Finalize; `src/app-api/xp/xp.service.spec.ts`
+(rewards never multiplied, history = balance, Learning badge, a missing event or a bad amount credits nothing). Not yet run on a copy
+of the Dev or prod data.

@@ -526,7 +526,7 @@ export class PuzzleMixService {
         case 'daily_xp':
           throw dailyXp();
       }
-      const unlock = await this.shadows.unlockNext(tx, accountId);
+      const unlock = await this.shadows.unlockNext(tx, accountId, { type: 'PuzzleMixSession', id: sessionId });
       // Another flow may have taken the last Shadow meanwhile: the daily limit of the XP still holds (all is undone).
       if (unlock.reward === 'xp' && (await this.xpTakenOn(tx, accountId, shadow.day))) throw dailyXp();
       for (const lessonId of shadow.free) {

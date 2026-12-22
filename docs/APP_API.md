@@ -341,7 +341,7 @@ with the Lesson's answer forms, opaque option keys and `requestId` retries. Need
 | `.../exercises/{exerciseId}/hint`, `.../solution`, `.../skip` `{requestId}` | After a wrong answer only |
 | `POST /puzzle-mix-sessions/{sessionId}/pause` | App to the background or screen left: the clock stops (see "Time and pause") |
 | `POST /puzzle-mix-sessions/{sessionId}/exit` | Leave early; XP earned stays, no Shadow |
-| `POST /puzzle-mix-sessions/{sessionId}/shadow` | After a completed run: the next Shadow (or 50 XP when all are unlocked). Refusals: see "Shadow" below |
+| `POST /puzzle-mix-sessions/{sessionId}/shadow` | After a completed run: the next Shadow (or 50 XP when all are unlocked, with an XP history row `shadow_fallback_xp`; `503 NEEDS_DB_CHANGE` without DB change 023). Refusals: see "Shadow" below |
 
 
 Rules:
@@ -473,7 +473,13 @@ Profile > Collection: the Shadows album (one page per Shield) and the Shields ("
 - **What is multiplied**: the XP of Lessons (answers and summary videos), Puzzle Mix, Training Arena, Weekly Challenge, Periodic and
   Special Arena (answers and joining XP). **Not** multiplied: the 50 XP given when no Shadow is left, monthly, campaign and TIP
   prizes, penalties. An XP event of another kind is never boosted unless it is added to `BOOSTED_XP_KEYS` (`xp/xp.service.ts`).
-- **One boost per award**: if an old Rails booster (x2) also runs, the higher multiplier counts, never both (Rails multiplied them).
+- **The Shield is the only multiplier**: the 2.0 API has no Boosters (removed: not used by the app). Old Rails booster rows are
+  ignored; history rows written by the API never name a booster.
+- **Every XP change has a history row** (DB change 023): all XP goes through `XpService` (`xp/xp.service.ts`), which writes the
+  history row and changes `total_xp` and the Learning badge (1000 XP) in the same transaction as the action that earned it.
+  Rewards (the 50 XP instead of a Shadow, Periodic/Special and TIP XP prizes, monthly prizes) use `awardReward`: never multiplied,
+  the source (session or allocation) in the row's metadata (`source_type`, `source_id`, `base_xp`). Without change 023 a reward is
+  refused (`503 NEEDS_DB_CHANGE`) rather than credited without history.
 - **Base and credited XP**: `xpAwarded`, `xpEarned` and `session.xp` are the base XP (10 / 5); `xpCredited` is what was added to the
   account. The XP history (`accounts_event_points`) keeps the credited XP in `xp` and, when boosted, `base_xp`, `xp_multiplier`, `boost`,
   `shield_id` and `account_shield_id` in its metadata.
@@ -715,7 +721,8 @@ Rules:
 - **Winners.** Each student competes with the best attempt and wins one prize at most; a place whose winner has one already goes
   to the next eligible student. In this order: XP Points Ranking (score above 0); Quick Solver (completed, every answer right the
   first time, lowest time); Five in a Row (completed, longest run of at least 5); Best per Minute (completed, at least 3 right the
-  first time). Deleted accounts win nothing. XP prizes are added to the total XP at once, without boosts; gifts wait for the address.
+  first time). Deleted accounts win nothing. XP prizes are added to the total XP at once, without boosts, with an XP history row
+  (`campaign_reward_xp`, the allocation as source; DB change 023); gifts wait for the address.
 - **Rails data.** `arena_sessions` (`arena_type` 1 / 2, `campaign_id`, `free_arena_pass` when a free entry was used) and one
   `arena_attempts` row per finished question, as before. The Rails leaderboard job must not run for these campaigns: it adds up
   every attempt. Rails' auto-close may close a campaign first; its results are still built here.
@@ -876,7 +883,8 @@ Rules:
   `ALREADY_SUBMITTED`). An entry cannot be edited or removed by the student.
 - **Review** (after the end): the admin gives entries a gift or XP and orders them (rank 1 is the winner, arrows to move
   up or down). Nothing is visible to students, nothing credited, nothing claimable until **Finalize**.
-- **Finalize**: credits each XP reward to the student's `total_xp` (and the Learning badge at 1000 XP), publishes the
+- **Finalize**: credits each XP reward to the student's `total_xp` (and the Learning badge at 1000 XP) with an XP history row
+  (`tip_reward_xp`, the allocation as source; DB change 023: without it Finalize answers 503), publishes the
   ranking and opens gift claims. After it the competition, the rewards and the ranking cannot change; the admin only
   ships and delivers claimed gifts (`rewardStatus`: `pending`, `claimed`, `shipped` with `trackingNumber`, `delivered`;
   XP: `credited`).

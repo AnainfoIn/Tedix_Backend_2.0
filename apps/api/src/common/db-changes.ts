@@ -46,6 +46,10 @@ const CHECKS: Record<string, string> = {
   // 022: tip_votes (+ tip_competitions.voting_*, tip_submissions.upload_count, reward allocations opened_at) and parent_consents:
   // TIP voting and the parent's consent for physical prizes
   tipVoting: `SELECT to_regclass('tip_votes') IS NOT NULL AND to_regclass('parent_consents') IS NOT NULL AS ok`,
+  // 023: event points of the XP rewards (shadow_fallback_xp, campaign_reward_xp, tip_reward_xp, monthly_reward_xp): every
+  // reward credited with an XP history row
+  xpHistoryEvents: `SELECT COUNT(DISTINCT key) = 4 AS ok FROM bx_block_educational_gamification_event_points
+    WHERE key IN ('shadow_fallback_xp', 'campaign_reward_xp', 'tip_reward_xp', 'monthly_reward_xp')`,
 };
 
 export type DbChange = keyof typeof CHECKS;

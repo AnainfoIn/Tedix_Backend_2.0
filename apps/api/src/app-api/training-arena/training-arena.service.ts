@@ -501,7 +501,7 @@ export class TrainingArenaService {
       if (await this.unitShadowUnlocked(tx, session)) {
         throw new AppError(409, 'SHADOW_ALREADY_UNLOCKED', 'The Shadow of this unit was already earned in an earlier Training Arena.', { reason: ['unit'] });
       }
-      const unlock = await this.shadows.unlockNext(tx, accountId);
+      const unlock = await this.shadows.unlockNext(tx, accountId, { type: 'ArenaSession', id: sessionId });
       await tx.$executeRaw`UPDATE arena_sessions SET shadow_unlocked = true, updated_at = ${NOW} WHERE id = ${sessionId}`;
       return unlock;
     });

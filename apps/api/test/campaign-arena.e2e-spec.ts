@@ -13,6 +13,7 @@ import { randomUUID } from 'crypto';
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
+import { XpService } from '../src/app-api/xp/xp.service';
 import { CampaignResultsService } from '../src/app-api/campaign-arena/campaign-results.service';
 import { AppModule } from '../src/app.module';
 import { setupApp } from '../src/setup-app';
@@ -662,7 +663,7 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     await endNow(id);
     expect(await item('periodic', 'eva', id)).toMatchObject({ state: 'ended', resultStatus: 'CALCULATING', result: null, league: { official: false }, attempts: { left: 0 }, canStart: false });
     // Two servers at once, then once more: built once.
-    const other = new CampaignResultsService(prisma as any);
+    const other = new CampaignResultsService(prisma as any, app.get(XpService));
     const built = await Promise.all([results().build(BigInt(id)), other.build(BigInt(id))]);
     expect(built.filter(Boolean)).toHaveLength(1);
     expect(await results().build(BigInt(id))).toBe(false);
@@ -683,6 +684,13 @@ describeDb('Periodic and Special Arena (e2e)', () => {
       ['hal', 3, 1, 4, 40, null],
     ]);
     for (const [w, plus] of [['eva', 0], ['fay', 40], ['gus', 40], ['hal', 40], ['pay', 0], ['ivy', 0]] as const) expect([w, (await account(w)).total_xp - xp[w]]).toEqual([w, plus]);
+    // Each XP prize has its XP history row (the allocation as source), never multiplied; the gift has none.
+    const prizeXp = await q(`SELECT ap.account_id, ap.xp, ap.accounts_booster_id, ap.metadata FROM bx_block_educational_gamification_accounts_event_points ap
+       JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id
+      WHERE e.key = 'campaign_reward_xp' AND (ap.metadata->>'campaign_id')::int = ${id} ORDER BY ap.id`);
+    const allocations = await q(`SELECT id, account_id, reward_type FROM campaign_reward_allocations WHERE campaign_id = ${id} AND prize_type = 1 ORDER BY account_id`);
+    expect(prizeXp.map((p: any) => [Number(p.account_id), p.xp, p.accounts_booster_id, p.metadata.source_type, p.metadata.source_id, p.metadata.base_xp]).sort())
+      .toEqual(allocations.map((a: any) => [Number(a.account_id), 40, null, 'CampaignRewardAllocation', Number(a.id), 40]).sort());
 
     // What each student sees.
     const eva = await item('periodic', 'eva', id);
