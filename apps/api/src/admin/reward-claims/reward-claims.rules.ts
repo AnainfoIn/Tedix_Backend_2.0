@@ -55,7 +55,7 @@ export function monthlyClaimState(r: ClaimRow): ClaimState {
 
 /** Why a claim step is not possible now; null when it is. */
 export function claimStepBlockedReason(step: ClaimStep, prizeType: number, state: ClaimState): string | null {
-  if (Number(prizeType) !== PRIZE.gift) return 'Only gifts are shipped; XP is credited automatically.';
+  if (Number(prizeType) !== PRIZE.gift) return 'Only gifts are shipped; XP prizes are added to the student\'s XP (when results are built, or when the student claims them).';
   if (step === 'ship') {
     if (state === 'pending') return 'The student has not claimed this gift yet, so there is no address to ship to.';
     if (state === 'shipped' || state === 'delivered') return 'This gift has already been shipped.';

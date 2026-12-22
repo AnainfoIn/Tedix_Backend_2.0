@@ -98,13 +98,16 @@ const leagueSchema = z.object({
   pointsToNext: z.number().int().nullable().meta({ description: 'Points the best score misses to reach it', example: 20 }),
 });
 const prizeSchema = z.object({
+  prizeId: z.string().meta({ description: 'The prize in Competition Prizes (GET / POST /me/competition-prizes/{prizeId}...)', example: 'periodic-55' }),
   rewardType: z.enum(['XP_RANKING', 'QUICK_SOLVER', 'FIVE_IN_A_ROW', 'BEST_PER_MINUTE']).nullable(),
   type: z.enum(['PHYSICAL', 'XP']),
   name: z.string().nullable().meta({ description: 'The gift (PHYSICAL)', example: 'Wireless headphones' }),
   imageUrl: z.string().nullable(),
-  xpAmount: z.number().int().nullable().meta({ description: 'XP prizes: already added to the total XP' }),
-  status: z.enum(['pending', 'claimed', 'shipped', 'delivered', 'credited']).meta({ description: 'Gift: `pending` (send the address), `claimed`, `shipped`, `delivered`. XP: `credited`' }),
-  canClaim: z.boolean().meta({ description: 'A gift waiting for the address: POST .../prize/claim' }),
+  xpAmount: z.number().int().nullable().meta({ description: 'XP prizes: the XP (`credited`: added to the total XP; `pending`: added when the student claims it)' }),
+  status: z.enum(['pending', 'claimed', 'shipped', 'delivered', 'credited']).meta({
+    description: 'Gift: `pending` (send the address), `claimed`, `shipped`, `delivered`. XP: `credited`, or `pending` (waiting for the claim: POST /me/competition-prizes/{prizeId}/claim)',
+  }),
+  canClaim: z.boolean().meta({ description: 'Waiting for the student: a gift (POST .../prize/claim with the address, or Competition Prizes), an XP prize (POST /me/competition-prizes/{prizeId}/claim)' }),
   trackingNumber: z.string().nullable(),
 });
 

@@ -716,6 +716,45 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect((await item('periodic', 'eva', id)).result.prize).toMatchObject({ status: 'shipped', trackingNumber: 'RO123' });
   }, 60_000);
 
+  it('with COMPETITION_XP_CLAIM: XP prizes are allocated pending (no XP, no history row) and credited once when claimed', async () => {
+    const before = process.env.COMPETITION_XP_CLAIM;
+    process.env.COMPETITION_XP_CLAIM = 'true';
+    try {
+      const id = await liveCampaign('Claim mode', 'periodic', [1, 2]);
+      await x(`UPDATE campaign_rewards SET xp_amount = 35 WHERE campaign_id = ${id}`);
+      await play('periodic', 'eva', id, 1, 20, false, 150);
+      await play('periodic', 'fay', id, 1, 10, true, 200);
+      const xp0 = Object.fromEntries(await Promise.all(['eva', 'fay'].map(async (w) => [w, (await account(w)).total_xp])));
+      await endNow(id);
+      expect(await results().build(BigInt(id))).toBe(true);
+      const prizes = await q(`SELECT id, account_id, prize_type, status, xp_amount, credited_at FROM campaign_reward_allocations WHERE campaign_id = ${id} ORDER BY id`);
+      expect(prizes.length).toBe(2);
+      expect(prizes.map((p: any) => [p.prize_type, p.status, p.xp_amount, p.credited_at])).toEqual([[1, 0, 35, null], [1, 0, 35, null]]);
+      const history = () => q(`SELECT ap.account_id, ap.xp, ap.metadata FROM bx_block_educational_gamification_accounts_event_points ap
+         JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id WHERE e.key = 'campaign_reward_xp' AND (ap.metadata->>'campaign_id')::int = ${id}`);
+      expect(await history()).toEqual([]);
+      for (const w of ['eva', 'fay']) expect([w, (await account(w)).total_xp]).toEqual([w, xp0[w]]);
+
+      // The competition shows it waiting, with its id in Competition Prizes; the arena's address claim refuses XP.
+      const evaPrize = prizes.find((p: any) => Number(p.account_id) === accountIds.eva);
+      const shown = (await item('periodic', 'eva', id)).result.prize;
+      expect(shown).toMatchObject({ prizeId: `periodic-${evaPrize.id}`, type: 'XP', xpAmount: 35, status: 'pending', canClaim: true });
+      const address = { fullName: 'Eva Pop', email: 'p@example.com', phone: '+40722123456', addressLine1: 'Str. 1', city: 'Cluj-Napoca', country: 'Romania', postalCode: '400114' };
+      expect((await appApi('eva').post(`/periodic-arena/campaigns/${id}/prize/claim`, address)).body.code).toBe('REWARD_NOT_CLAIMABLE');
+
+      // Claimed (two taps at once): credited once, with one history row.
+      const taps = await Promise.all([1, 2].map(() => appApi('eva').post(`/me/competition-prizes/${shown.prizeId}/claim`, {})));
+      expect(taps.map((t) => t.status).sort()).toEqual([200, 409]);
+      expect((await account('eva')).total_xp - xp0.eva).toBe(35);
+      expect((await history()).map((h: any) => [Number(h.account_id), h.xp, h.metadata.source_id])).toEqual([[accountIds.eva, 35, Number(evaPrize.id)]]);
+      expect((await item('periodic', 'eva', id)).result.prize).toMatchObject({ status: 'credited', canClaim: false });
+      expect((await account('fay')).total_xp).toBe(xp0.fay); // fay has not claimed hers
+    } finally {
+      if (before === undefined) delete process.env.COMPETITION_XP_CLAIM;
+      else process.env.COMPETITION_XP_CLAIM = before;
+    }
+  }, 60_000);
+
   it('closing: a deleted account wins nothing; a campaign Rails closed, one ended by the admin and one nobody played are all built', async () => {
     const railsClosed = await liveCampaign('Closed by Rails', 'special', [1, 2]);
     await play('special', 'hal', railsClosed, 1, 6);

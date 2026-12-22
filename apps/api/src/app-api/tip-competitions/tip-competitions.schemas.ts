@@ -107,11 +107,13 @@ export const myResultSchema = z
   .object({
     rewarded: z.boolean().meta({ description: 'false: the entry got no reward' }),
     rank: z.number().int().nullable().meta({ description: 'Position among the rewarded entries (1 = best); null without a reward' }),
+    prizeId: z.string().nullable().meta({ description: 'The reward in Competition Prizes (GET / POST /me/competition-prizes/{prizeId}...); null without a reward', example: 'tip-12' }),
     prize: prize.nullable(),
     rewardStatus: z.enum(['pending', 'claimed', 'shipped', 'delivered', 'credited']).nullable().meta({
-      description: 'Gift: `pending` (claim it with an address), `claimed`, `shipped`, `delivered`. XP: `credited` (added to the total XP at finalize)',
+      description:
+        'Gift: `pending` (claim it with an address), `claimed`, `shipped`, `delivered`. XP: `credited` (added to the total XP), or `pending` (waiting for the claim: POST /me/competition-prizes/{prizeId}/claim)',
     }),
-    canClaim: z.boolean().meta({ description: 'A gift waiting for the address: POST .../reward/claim' }),
+    canClaim: z.boolean().meta({ description: 'Waiting for the student: a gift (POST .../reward/claim with the address, or Competition Prizes), an XP reward (POST /me/competition-prizes/{prizeId}/claim)' }),
     trackingNumber: z.string().nullable(),
     place: z.number().int().nullable().meta({ description: 'Voting competitions: the entry\'s place by votes (1 = most votes; equal votes: the earlier entry)', example: 2 }),
     votes: z.number().int().nullable().meta({ description: 'Voting competitions: the votes the entry got', example: 27 }),

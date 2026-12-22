@@ -6,7 +6,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
 import { AppError } from '../common/app-error';
 import { ParentConsentService } from '../parent-consent/parent-consent.service';
-import { REWARD_XP_KEYS, XpService } from '../xp/xp.service';
+import { PrizeClaimService } from '../prizes/prize-claims.service';
 import {
   allowedRange,
   canClaim,
@@ -29,7 +29,6 @@ import {
 import { claimSchema } from './monthly-achievements.schemas';
 
 type Db = Prisma.TransactionClient | PrismaService;
-const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
 const ALLOCATION_CLASS = 'BxBlockEducationalGamification::MonthlyRewardAllocation';
 const GIFT_CLASS = 'BxBlockEducationalGamification::RewardGift';
 
@@ -105,7 +104,7 @@ export class MonthlyAchievementsService {
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly consent: ParentConsentService,
-    private readonly xp: XpService,
+    private readonly claims: PrizeClaimService,
   ) {}
 
   /** db change 024: allocations.collected_at / accounts_event_point_id (collecting XP). Reading works without it. */
@@ -159,18 +158,10 @@ export class MonthlyAchievementsService {
       if (a.collectedAt) throw new AppError(409, 'ALREADY_COLLECTED');
       if (!canCollect(a)) throw new AppError(409, 'REWARD_NOT_CLAIMABLE', 'This XP prize was given by the previous app: there is nothing to collect.');
       const key = metricKeyOf(a.metricType);
-      const award = await this.xp.awardReward(tx, accountId, REWARD_XP_KEYS.monthlyPrize, {
-        source: { type: 'MonthlyRewardAllocation', id: a.id },
-        amount: Number(a.xpAmount),
-        metadata: { metric_type: key, year: a.year, month: a.month },
-      });
-      await tx.$executeRaw`
-        UPDATE monthly_reward_allocations
-           SET status = 2, collected_at = now(), accounts_event_point_id = ${award.accountsEventPointId}, updated_at = ${NOW}
-         WHERE id = ${a.id}`;
-      const [acc] = await tx.$queryRaw<{ total_xp: number | null }[]>`SELECT total_xp FROM accounts WHERE id = ${accountId}`;
+      // The same credit as Monthly Prizes (PrizeClaimService): one XP history row, the allocation marked collected.
+      const credited = await this.claims.creditXp(tx, 'monthly', { id: a.id, accountId, amount: Number(a.xpAmount), metadata: { metric_type: key, year: a.year, month: a.month } });
       const detail = await this.detail(tx, accountId, { year: a.year, month: a.month }, key!, range);
-      return { ...detail, collected: { xp: award.creditedXp, totalXp: Number(acc?.total_xp ?? 0) } };
+      return { ...detail, collected: { xp: credited.xp, totalXp: credited.totalXp } };
     });
   }
 
@@ -181,12 +172,7 @@ export class MonthlyAchievementsService {
       const a = await this.ownAllocation(tx, accountId, allocationId);
       if (!isGift(a.prizeType)) throw new AppError(409, 'REWARD_NOT_CLAIMABLE', 'XP prizes are collected, not claimed: POST .../collect.');
       if (!canClaim(a)) throw new AppError(409, 'REWARD_NOT_CLAIMABLE', 'This gift was already claimed.');
-      await tx.$executeRaw`
-        UPDATE monthly_reward_allocations
-           SET status = 1, full_name = ${body.fullName}, email = ${body.email}, phone = ${body.phone}, address_line1 = ${body.addressLine1},
-               address_line2 = ${body.addressLine2 ?? null}, city = ${body.city}, country = ${body.country}, postal_code = ${body.postalCode},
-               claimed_at = ${NOW}, approved_at = ${NOW}, updated_at = ${NOW}
-         WHERE id = ${a.id}`;
+      await this.claims.saveAddress(tx, 'monthly', a.id, body);
       return a;
     });
     return this.detail(this.prisma, accountId, { year: a.year, month: a.month }, metricKeyOf(a.metricType)!, range);

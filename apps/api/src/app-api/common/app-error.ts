@@ -86,6 +86,7 @@ export const ERROR_CODES = {
   PARENT_CONSENT_DECIDED: 'The parent has already answered this request',
   PERIOD_OUT_OF_RANGE: 'Rewards can be viewed only from the month the account was created to the current month',
   ALREADY_COLLECTED: 'This XP prize was already collected',
+  ALREADY_CLAIMED: 'This prize was already claimed (XP: already added to the total)',
   INTERNAL_ERROR: 'Something went wrong on our side',
 } as const;
 

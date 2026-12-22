@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { Prisma } from '@prisma/client';
 import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
+import { competitionXpPending } from '../prizes/prize-claims.service';
 import { REWARD_XP_KEYS, XpService } from '../xp/xp.service';
 import { CAMPAIGN_FLOW_VERSION, CAMPAIGN_STATUS, CAMPAIGN_TIME_LIMIT_SECONDS, LEAGUES, leagueOf } from './campaign-arena.rules';
 import { ARENA_CLOCK_COLUMNS, ArenaClockRow, arenaCredit, endArenaSession } from './campaign-arena.sessions';
@@ -196,19 +197,26 @@ export class CampaignResultsService implements OnModuleInit, OnModuleDestroy {
       UNION SELECT l.account_id FROM campaign_leaderboards l LEFT JOIN accounts a ON a.id = l.account_id
              WHERE l.campaign_id = ${campaignId} AND (a.id IS NULL OR a.status = ${ACCOUNT_DELETED})`;
     const winners = chooseWinners(usable.map((r) => ({ id: BigInt(r.id), rewardType: Number(r.reward_type), winnerCount: Number(r.winner_count) })), candidates, excluded.map((e) => BigInt(e.account_id)));
+    // COMPETITION_XP_CLAIM with db change 026: XP prizes wait for the student's claim (Competition Prizes); otherwise credited now.
+    const xpPending = await competitionXpPending(this.prisma);
     const rewardOf = new Map(usable.map((r) => [String(r.id), r]));
     // Accounts are locked in one order, so two campaigns closing at once cannot wait for each other.
-    for (const w of [...winners].sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0))) await this.givePrize(tx, campaignId, w, rewardOf.get(String(w.rewardId))!);
+    for (const w of [...winners].sort((a, b) => (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0))) await this.givePrize(tx, campaignId, w, rewardOf.get(String(w.rewardId))!, xpPending);
     return winners.length;
   }
 
-  private async givePrize(tx: Tx, campaignId: bigint, w: Winner, r: Row) {
+  /**
+   * One prize. XP: pending when `xpPending` (no XP and no history row until the student claims it: Competition Prizes),
+   * else credited now as before (status credited, an XP history row). A gift: pending, with a copy of its picture.
+   */
+  private async givePrize(tx: Tx, campaignId: bigint, w: Winner, r: Row, xpPending: boolean) {
     const xp = Number(r.prize_type) === PRIZE_TYPE.xp;
     const [allocation] = await tx.$queryRaw<{ id: bigint }[]>`
       INSERT INTO campaign_reward_allocations (campaign_id, campaign_reward_id, account_id, reward_type, prize_type, reward_gift_id, reward_gift_name, xp_amount, rank, metric_value, status, created_at, updated_at)
       VALUES (${campaignId}, ${r.id}, ${w.accountId}, ${r.reward_type}, ${r.prize_type}, ${xp ? null : r.reward_gift_id}, ${xp ? null : r.gift_name}, ${xp ? r.xp_amount : null},
-              ${w.rank}, ${w.metricValue}, ${xp ? 4 : 0}, ${NOW}, ${NOW})
+              ${w.rank}, ${w.metricValue}, ${xp && !xpPending ? 4 : 0}, ${NOW}, ${NOW})
       RETURNING id`;
+    if (xp && xpPending) return;
     if (xp) {
       await this.xp.awardReward(tx, w.accountId, REWARD_XP_KEYS.campaignPrize, {
         amount: Number(r.xp_amount),

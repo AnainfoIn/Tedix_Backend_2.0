@@ -54,6 +54,9 @@ const CHECKS: Record<string, string> = {
   monthlyRewardCollect: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'monthly_reward_allocations' AND column_name = 'collected_at') AS ok`,
   // 025: monthly_reward_runs (+ configs.priority / criteria, allocations.run_id, one reward per student per month): the monthly job; needs 024
   monthlyRewardJob: `SELECT to_regclass('monthly_reward_runs') IS NOT NULL AS ok`,
+  // 026: campaign_reward_allocations / tip_competition_reward_allocations.credited_at + accounts_event_point_id: students claim
+  // competition XP prizes (Competition Prizes); needs 023
+  competitionPrizeClaim: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'tip_competition_reward_allocations' AND column_name = 'credited_at') AS ok`,
 };
 
 export type DbChange = keyof typeof CHECKS;

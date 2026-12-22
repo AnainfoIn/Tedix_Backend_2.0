@@ -1,6 +1,6 @@
 # XP and Monthly Rewards: rules, gaps, and the designs of changes 023 (XP history events), 024 (monthly XP collection) and 025 (monthly job)
 
-Status: **review draft, revision 10** (the nine titles redesigned and agreed, a student can win several titles: §9). Revision 9: step 2b, the monthly job and Admin thresholds (§8). Revision 8: step 2, the monthly titles API (§7), the job's db change renumbered 025. Revision 7 (reward event XP locked in Admin, the 50 XP fixed in code, §5.3 / §6.5; revision 6: Booster removed, §1.2; final audit §6). Revision 5: (XP rules at a glance §0 and the XP tracking implementation plan §5 added; monthly
+Status: **review draft, revision 11** (Competition Prizes and Monthly Prizes: one claim standard, competition XP claimed with `COMPETITION_XP_CLAIM`, db change 026: §10). Revision 10: the nine titles redesigned and agreed, a student can win several titles (§9). Revision 9: step 2b, the monthly job and Admin thresholds (§8). Revision 8: step 2, the monthly titles API (§7), the job's db change renumbered 025. Revision 7 (reward event XP locked in Admin, the 50 XP fixed in code, §5.3 / §6.5; revision 6: Booster removed, §1.2; final audit §6). Revision 5: (XP rules at a glance §0 and the XP tracking implementation plan §5 added; monthly
 rewards db change renumbered 024; revision 4: data review §2c, Booster kept §1.2)
 
 **Decision (22 Dec): old XP data is preserved as it is, never corrected or back-filled. From now on every XP change
@@ -30,9 +30,9 @@ credited; Shadow fallback, Campaign and TIP XP move to the common XP function in
 | Share | 10 | first share of an item | no | at once | once per item |
 | Guest AHA | 50 | guest solves the AHA exercise | no | at once | once per account |
 | Shadow fallback | 50 | Shadow claim when no Shadow is left | no | at the claim (tap) | session `shadow_unlocked` |
-| Campaign XP prize | set by Admin | campaign results | no | at results (FE tap later, §5) | allocation row |
-| TIP XP prize | set by Admin | Admin finalizes the TIP | no | at finalize (FE tap later, §5) | allocation status |
-| Monthly XP prize | set by Admin | monthly job | no | **tap to collect** | allocation `collected_at` |
+| Campaign XP prize | set by Admin | campaign results | no | **claim** with `COMPETITION_XP_CLAIM` (026); else at results | allocation `credited_at` + one history row (§10) |
+| TIP XP prize | set by Admin | Admin finalizes the TIP | no | **claim** with `COMPETITION_XP_CLAIM` (026); else at finalize | allocation `credited_at` + one history row (§10) |
+| Monthly XP prize | set by Admin | monthly job | no | **claim** (Monthly Prizes, or the older collect) | allocation `collected_at` + one history row |
 | Inactivity | −100 (never below 0) | sign-in after 7+ days away | no | at sign-in | once per absence |
 
 **Everywhere:** one function (`XpService`) changes XP; it locks the account row, writes one history row and updates
@@ -723,3 +723,43 @@ campaign sessions.
 Tests: `monthly-job.rules.spec.ts` (every title, building the month, several titles per student, caps); `test/monthly-job.e2e-spec.ts`
 (10 tests: each title's winners from seeded activity, several titles for one student, time-up runs counted and exited runs and
 campaign attempts not, India-time edges, Apply proposed settings, the same title twice refused).
+
+## 10. Step 3: Competition Prizes and Monthly Prizes, one claim standard (implemented and tested locally, 22 Dec; not committed, 026 not applied)
+
+Agreed with the FE developer (22 Dec): two prize sections in Achievements, two separate lists with the same claim rules.
+APP_API.md "Competition Prizes and Monthly Prizes" has the calls.
+
+| Section | Sources (own tables, own XP events) | Calls |
+|---|---|---|
+| Competition Prizes | Periodic Arena, Special Arena (`campaign_reward_allocations`, `campaign_reward_xp`), TIP (`tip_competition_reward_allocations`, `tip_reward_xp`) | `GET /me/competition-prizes`, `GET .../{prizeId}`, `POST .../{prizeId}/claim` (`prizeId` `periodic-55`, `special-7`, `tip-12`) |
+| Monthly Prizes | monthly titles (`monthly_reward_allocations`, `monthly_reward_xp`) | `GET /me/monthly-prizes`, `GET .../{prizeId}`, `POST .../{prizeId}/claim` |
+| Monthly Titles (unchanged) | which title was won, which month | `GET /me/achievements/monthly`: a claim never changes `earned` / `highlight` |
+
+**The standard** (`app-api/prizes/prizes.rules.ts`, one claim service `PrizeClaimService` for every endpoint, old and new):
+
+1. Allocation creates a **pending** prize only: no XP, no XP history row.
+2. The student claims it. XP: in one transaction with the allocation locked, `XpService.awardReward` adds it to `total_xp` and writes
+   **exactly one** history row (source = the allocation; never multiplied by a Shield); the allocation becomes credited with
+   `credited_at` (026) / `collected_at` (024) and the history row's id. Before crediting, a history row of that allocation is looked
+   for: if one exists, nothing is credited (`ALREADY_CLAIMED`). A physical prize: the delivery details, then ship and deliver in Admin
+   after a parent's consent, as before.
+3. A second claim or simultaneous taps: `409 ALREADY_CLAIMED`, nothing added.
+
+**Competition XP and existing flows.** Making competition XP claim-to-receive changes what live students get, so it is behind
+`COMPETITION_XP_CLAIM` (off by default) and needs db change 026. Off: arena results and TIP Finalize credit XP at once as before (listed
+as `credited`). On: they allocate it pending (Finalize answers `waitingForClaim`); the arena result and TIP `myResult` show
+`status: pending`, `canClaim: true` and the `prizeId`. XP credited before (status 4 without `credited_at`) is `credited` and can never
+be claimed again. Pending XP that Rails left uncredited (status 0 in a finished competition) would become claimable: 026's
+`check-before.sql` lists such rows.
+
+**Statuses** (both lists): `to_claim`, `credited`, `claimed`, `shipped`, `delivered`, `not_claimable` (old Rails monthly XP marked
+credited without the XP). **Paging**: waiting prizes first, then newest; `page` / `perPage` (≤ 50) with `total` / `hasMore`, and a
+`summary` of everything waiting; the tab shows the first few with View all.
+
+**Not in either list**: Weekly Challenge (it gives Shadows, not prizes) and the old Rails prize tables `gift_claims` /
+`campaign_prize_allocations` (not used by the 2.0 API).
+
+**Tested**: unit (`prizes.rules.spec.ts`: statuses, ids, filters, the switch, Swagger examples), e2e `prizes.e2e-spec.ts` (both lists,
+filters, pages, every claim, double taps, other students, not-yet-public prizes, the older endpoints, Monthly Titles unchanged), and
+claim mode in `campaign-arena.e2e-spec.ts` (results build) and `tip-competitions.e2e-spec.ts` (Finalize); 026's scripts on a scratch
+database (docs/DB_CHANGES.md 026).

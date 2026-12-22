@@ -11,6 +11,7 @@ import {
   COMPETITION, CompetitionState, PRIZE, REWARD, claimStepBlockedReason, closeBlockedReason, editBlockedReason, finalizeBlockedReason, isVotingCompetition, parsePrize,
   reorder, rewardLockedReason, stageOf,
 } from './tip-rewards.rules';
+import { competitionXpPending } from '../../app-api/prizes/prize-claims.service';
 
 const SUBMISSION_CLASS = 'BxBlockEducationalGamification::TipSubmission';
 const REWARD_CLASS = 'BxBlockEducationalGamification::TipCompetitionRewardAllocation';
@@ -273,8 +274,9 @@ export class TipRewardsService {
 
   /**
    * Rails finalize_rewards: credits each Pending XP reward to the student's total XP (with an XP history row, never
-   * multiplied), gifts stay Pending
-   * for the student's claim, and the competition's rewards are locked. `expectedRewards` is the number of
+   * multiplied), gifts stay Pending for the student's claim, and the competition's rewards are locked. With
+   * COMPETITION_XP_CLAIM=true and db change 026, XP rewards also stay Pending: the student claims them in the app
+   * (Competition Prizes), which credits them then (`waitingForClaim`). `expectedRewards` is the number of
    * rewards the admin saw, so nothing is finalized on a list someone else has changed meanwhile.
    */
   async finalize(competitionId: bigint, expectedRewards: unknown) {
@@ -288,7 +290,10 @@ export class TipRewardsService {
       }
       let credited = 0;
       let xp = 0;
+      const xpPending = await competitionXpPending(this.prisma);
+      const waitingForClaim = xpPending ? rewards.filter((r) => r.prizeType === PRIZE.xp && r.status === REWARD.pending && r.xpAmount).length : 0;
       for (const r of rewards) {
+        if (xpPending) break;
         if (r.prizeType !== PRIZE.xp || r.status !== REWARD.pending || !r.xpAmount) continue;
         // As every XP credit: through XpService (history row, balance, Learning premium at 1000 XP).
         await this.xp.awardReward(tx, BigInt(r.accountId), REWARD_XP_KEYS.tipPrize, {
@@ -301,7 +306,7 @@ export class TipRewardsService {
         xp += r.xpAmount;
       }
       await tx.$executeRawUnsafe('UPDATE tip_competitions SET rewards_finalized = true, updated_at = now() WHERE id = $1', competitionId);
-      return { credited, xp, gifts: rewards.filter((r) => r.prizeType === PRIZE.gift).length };
+      return { credited, xp, gifts: rewards.filter((r) => r.prizeType === PRIZE.gift).length, waitingForClaim };
     });
     const overview = await this.overview(competitionId);
     return { ...overview, result };

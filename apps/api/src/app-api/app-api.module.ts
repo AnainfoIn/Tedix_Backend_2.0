@@ -67,6 +67,10 @@ import { GuestService } from './guest/guest.service';
 import { MonthlyAchievementsController } from './achievements/monthly-achievements.controller';
 import { MonthlyAchievementsService } from './achievements/monthly-achievements.service';
 import { MonthlyJobService } from './achievements/monthly-job.service';
+import { CompetitionPrizesService } from './prizes/competition-prizes.service';
+import { MonthlyPrizesService } from './prizes/monthly-prizes.service';
+import { PrizeClaimService } from './prizes/prize-claims.service';
+import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/prizes.controller';
 
 /**
  * The app API (/api/v1): what the Tedix app calls. Separate from the admin API (/admin/api):
@@ -75,7 +79,7 @@ import { MonthlyJobService } from './achievements/monthly-job.service';
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, StreakController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, SharingController, MonthlyAchievementsController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, StreakController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, SharingController, MonthlyAchievementsController, CompetitionPrizesController, MonthlyPrizesController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -119,6 +123,9 @@ import { MonthlyJobService } from './achievements/monthly-job.service';
     SharingService,
     MonthlyAchievementsService,
     MonthlyJobService,
+    PrizeClaimService,
+    CompetitionPrizesService,
+    MonthlyPrizesService,
     CurriculumService,
     GuestAccountsRepository,
     GuestDefaultsService,

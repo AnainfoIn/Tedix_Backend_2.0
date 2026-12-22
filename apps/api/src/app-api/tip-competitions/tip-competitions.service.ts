@@ -6,6 +6,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService, UploadedFile } from '../../storage/storage.service';
 import { AppError } from '../common/app-error';
 import { ParentConsentService } from '../parent-consent/parent-consent.service';
+import { PrizeClaimService } from '../prizes/prize-claims.service';
+import { formatPrizeId, validXp } from '../prizes/prizes.rules';
 import { claimSchema, listQuery, pageQuery, replaceSchema, submitSchema, votesSchema } from './tip-competitions.schemas';
 import {
   checkVoteSet,
@@ -86,6 +88,7 @@ export class TipCompetitionsService {
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly consent: ParentConsentService,
+    private readonly claims: PrizeClaimService,
   ) {}
 
   /** Change 022 (voting window, uploads, votes, opened prizes). Without it every competition is an old one. */
@@ -370,14 +373,10 @@ export class TipCompetitionsService {
         FROM tip_competition_reward_allocations WHERE tip_competition_id = ${competitionId} AND account_id = ${accountId} FOR UPDATE`;
       if (!reward) throw new AppError(404, 'NOT_FOUND', 'You have no reward in this competition.');
       if (tipStateOf(comp) !== 'results') throw new AppError(409, 'REWARD_NOT_CLAIMABLE', 'The results are not final yet: the reward can be claimed once they are published.');
-      if (Number(reward.prizeType) !== PRIZE_GIFT) throw new AppError(409, 'REWARD_NOT_CLAIMABLE', 'XP rewards are added to your total automatically: there is nothing to claim.');
+      if (Number(reward.prizeType) !== PRIZE_GIFT) throw new AppError(409, 'REWARD_NOT_CLAIMABLE', 'XP rewards are claimed in Competition Prizes (POST /me/competition-prizes/{prizeId}/claim), not here.');
       if (Number(reward.status) !== 0) throw new AppError(409, 'REWARD_NOT_CLAIMABLE', 'This gift was already claimed.');
-      await tx.$executeRaw`
-        UPDATE tip_competition_reward_allocations
-           SET status = 1, full_name = ${body.fullName}, email = ${body.email}, phone = ${body.phone}, address_line1 = ${body.addressLine1},
-               address_line2 = ${body.addressLine2 ?? null}, city = ${body.city}, country = ${body.country}, postal_code = ${body.postalCode},
-               claimed_at = ${NOW}, approved_at = ${NOW}, updated_at = ${NOW}
-         WHERE id = ${reward.id}`;
+      // The same claim as Competition Prizes (PrizeClaimService).
+      await this.claims.saveAddress(tx, 'tip', reward.id, body);
       return comp;
     });
     return this.myResult(accountId, c);
@@ -529,17 +528,19 @@ export class TipCompetitionsService {
     }
     const r = (await this.rewardsOf(this.prisma, c.id)).find((x) => x.accountId === accountId);
     const votes = { place: place?.place ?? null, votes: place?.votes ?? null };
-    if (!r) return { rewarded: false, rank: null, ...votes, prize: null, rewardStatus: null, canClaim: false, trackingNumber: null, opened: false, parentConsent: null };
+    if (!r) return { rewarded: false, rank: null, prizeId: null, ...votes, prize: null, rewardStatus: null, canClaim: false, trackingNumber: null, opened: false, parentConsent: null };
     const images = await this.giftImages([r.id]);
     const status = REWARD_STATUS[Number(r.status)] ?? 'pending';
     const gift = Number(r.prizeType) === PRIZE_GIFT;
     return {
       rewarded: true,
       rank: r.rank,
+      prizeId: formatPrizeId('tip', r.id),
       ...votes,
       prize: prizeOf(r, images.get(r.id.toString()) ?? null),
       rewardStatus: status,
-      canClaim: gift && status === 'pending',
+      // Gift: the address. XP (pending only with COMPETITION_XP_CLAIM): Competition Prizes credits it (db change 026).
+      canClaim: status === 'pending' && (gift || ((await this.claims.competitionClaimReady()) && validXp(r.xpAmount))),
       trackingNumber: r.trackingNumber,
       opened: !!r.openedAt,
       parentConsent: gift ? await this.consent.statusOf(this.prisma, accountId) : null,

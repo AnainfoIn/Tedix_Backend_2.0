@@ -41,6 +41,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 023 | XP history events: the events of the XP rewards (every XP credit with a history row) | not applied yet | not applied yet |
 | 024 | Monthly reward XP collection: `collected_at` and the XP history row on monthly allocations (needs 023) | not applied yet | not applied yet |
 | 025 | Monthly rewards job: runs with each month's settings, title order and thresholds, each title once per student per month (needs 024) | not applied yet | not applied yet |
+| 026 | Competition prize claims: `credited_at` and the XP history row on Periodic / Special Arena and TIP allocations (needs 023) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1425,3 +1426,58 @@ second `up` (refused), a config created afterwards (end of the order), a third t
 twice refused by the index, `down`, `up` again, and `down` refused after a `node` run, on a database with the Rails schema. On the
 e2e databases (every change 001–025): the whole e2e suite, with `test/monthly-job.e2e-spec.ts` (10 tests).
 Not yet run on a copy of the Dev or prod data.
+
+## 026 Competition prize claims
+
+Needed so that students **claim their competition XP prizes** (Periodic Arena, Special Arena, TIP) in the app
+(`POST /me/competition-prizes/{prizeId}/claim`, APP_API.md "Competition Prizes and Monthly Prizes"). With
+`COMPETITION_XP_CLAIM=true`, an XP prize is only allocated when results are built / a TIP competition is finalized (status
+`pending`, no XP, no history row); the claim credits it through `XpService.awardReward` (one XP history row with the event
+`campaign_reward_xp` or `tip_reward_xp` from 023, never multiplied by a Shield) and records on the allocation when and with which
+history row, so a second claim credits nothing. **Additive**: two empty columns and one index on each of two Rails tables; no existing
+row changes; XP already credited stays credited and is never credited again; old XP data is not touched; Rails ignores the new
+columns. Monthly prizes keep their own columns (024): the two flows are tracked separately.
+
+| Column / index | Meaning |
+| --- | --- |
+| `campaign_reward_allocations.credited_at timestamptz`, `tip_competition_reward_allocations.credited_at timestamptz` | when the student claimed the XP prize (null: not claimed in the app) |
+| `... .accounts_event_point_id bigint` (both tables) | the XP history row written then (`bx_block_educational_gamification_accounts_event_points.id`) |
+| `index_campaign_reward_allocations_on_account_prizes`, `index_tip_competition_reward_allocations_on_account_prizes` `(account_id, created_at)` | the student's own list |
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/026-competition-prize-claim
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-026-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | t | user; then the pending XP prizes of finished competitions (expected: no rows); then counts
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the tables' owner: is_owner t)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only): four columns, two indexes, claimed 0
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+`up.sql` refuses to run without 023, and to run twice. **Pending XP prizes**: `check-before.sql` lists XP allocations still
+`pending` (status 0) in competitions whose results are out. After 026 a student can claim those. Rails and the 2.0 API mark XP prizes
+`credited` when they give them, so a pending one is unusual: decide about any listed row before applying.
+
+**The switch** `COMPETITION_XP_CLAIM` (off by default; set it in the API's environment, not in the database): turn it on together
+with the app version that shows Competition Prizes, after 026 is applied. While it is off (or without 026) competition XP is credited
+as before, when results are built / at Finalize, and the lists show it as `credited`. Turning it off later only changes new prizes:
+XP prizes already pending stay pending and can still be claimed (with 026).
+
+Without 026 the lists, details and physical prize claims work; claiming XP answers `503 NEEDS_DB_CHANGE` and credits nothing.
+
+Undo: turn `COMPETITION_XP_CLAIM` off first, then `down.sql`. It removes the columns and the indexes only while no XP prize has been
+claimed in the app; otherwise it stops and changes nothing. Restart the API afterwards (it remembers that 026 was there).
+
+### How it was tested
+
+`check-before`, `up` without 023 (refused), `up`, `verify`, a second `up` (refused), `down`, `up` again, and `down` refused once an
+allocation is claimed, on a database with the Rails schema and 001–025. On the e2e databases (the Rails schema, then every change
+001–026): the whole e2e suite, with `test/prizes.e2e-spec.ts` (both lists, filters, pages, claims; XP credited once with one history
+row, simultaneous taps refused, XP credited before claims never credited again), and the claim-mode cases of
+`campaign-arena.e2e-spec.ts` (results build) and `tip-competitions.e2e-spec.ts` (Finalize). Not yet run on a copy of the Dev or prod data.
