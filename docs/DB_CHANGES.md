@@ -39,6 +39,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 021 | Sharing XP: share_records request id, flow, session, exercise, reward key (+ 2 unique indexes) | not applied yet | not applied yet |
 | 022 | TIP voting and parent consent: voting window, entry uploads, opened prizes, `tip_votes`, `parent_consents` | not applied yet | not applied yet |
 | 023 | XP history events: the events of the XP rewards (every XP credit with a history row) | not applied yet | not applied yet |
+| 024 | Monthly reward XP collection: `collected_at` and the XP history row on monthly allocations (needs 023) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1317,3 +1318,52 @@ on a database with the Rails schema. On the e2e databases (the Rails schema, the
 with history checks for the 50 XP fallback (Puzzle Mix, Collection), Periodic prizes and TIP Finalize; `src/app-api/xp/xp.service.spec.ts`
 (rewards never multiplied, history = balance, Learning badge, a missing event or a bad amount credits nothing). Not yet run on a copy
 of the Dev or prod data.
+
+## 024 Monthly reward XP collection
+
+Needed so that students **collect a monthly XP prize** in the app (`POST /me/achievements/monthly/{allocationId}/collect`, APP_API.md
+"Monthly titles"). The API credits it through `XpService.awardReward` (an XP history row with the event `monthly_reward_xp` from
+023, never multiplied by a Shield) and records on the allocation when it was collected and which history row it wrote, so a second
+tap credits nothing. **Additive**: two empty columns and one index on a Rails table; no existing row changes; old XP data is not
+touched; Rails ignores the new columns.
+
+| Column / index on `monthly_reward_allocations` | Meaning |
+| --- | --- |
+| `collected_at timestamptz` | when the student collected the XP prize (null: not collected) |
+| `accounts_event_point_id bigint` | the XP history row written then (`bx_block_educational_gamification_accounts_event_points.id`) |
+| `index_monthly_reward_allocations_on_account_period (account_id, year, month)` | the student's own list |
+
+The monthly job (runs, priority, thresholds, one reward per student per month) is a later, separate change **025** (step 2b,
+`docs/XP_AND_MONTHLY_REWARDS.md` §4).
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/024-monthly-reward-collect
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-024-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | t | user; then the pending XP prizes (expected: no rows; see below); then counts
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the table's owner: is_owner t)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only): the two columns, the index, collected 0
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+`up.sql` refuses to run without 023, and to run twice. **Pending XP prizes**: `check-before.sql` lists XP allocations still
+`pending` (status 0). After 024 a student can collect those. Rails marks its XP prizes `credited` when it gives them (without
+adding the XP: they stay "earned, nothing to collect"), so a pending one is unusual: decide about any listed row before applying.
+
+Without 024 the titles, prizes, gift claims and the popup work; collecting answers `503 NEEDS_DB_CHANGE` and credits nothing.
+
+Undo: `down.sql`. It removes the columns and the index only while no prize has been collected; otherwise it stops and changes
+nothing. Restart the API afterwards (it remembers that 024 was there).
+
+### How it was tested
+
+`check-before`, `up` without 023 (refused), `up`, `verify`, a second `up` (refused), `down`, `up` again, and `down` refused once an
+allocation is collected, on a database with the Rails schema. On the e2e databases (the Rails schema, then every change 001–024):
+the whole e2e suite, with `test/monthly-achievements.e2e-spec.ts` run with and without 024 (collect once with one history row and no
+Shield boost, a second and a simultaneous tap refused; without 024 nothing is credited). Not yet run on a copy of the Dev or prod data.

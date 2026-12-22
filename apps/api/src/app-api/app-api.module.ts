@@ -64,6 +64,8 @@ import { GuestCleanupService } from './guest/guest-cleanup.service';
 import { GuestController } from './guest/guest.controller';
 import { GuestDefaultsService } from './guest/guest-defaults.service';
 import { GuestService } from './guest/guest.service';
+import { MonthlyAchievementsController } from './achievements/monthly-achievements.controller';
+import { MonthlyAchievementsService } from './achievements/monthly-achievements.service';
 
 /**
  * The app API (/api/v1): what the Tedix app calls. Separate from the admin API (/admin/api):
@@ -72,7 +74,7 @@ import { GuestService } from './guest/guest.service';
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, StreakController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, SharingController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, StreakController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, SharingController, MonthlyAchievementsController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -114,6 +116,7 @@ import { GuestService } from './guest/guest.service';
     ShadowRewardService,
     CollectionService,
     SharingService,
+    MonthlyAchievementsService,
     CurriculumService,
     GuestAccountsRepository,
     GuestDefaultsService,

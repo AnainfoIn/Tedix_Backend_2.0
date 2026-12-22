@@ -1,6 +1,6 @@
-# XP and Monthly Rewards: rules, gaps, and the designs of changes 023 (XP history events) and 024 (monthly rewards)
+# XP and Monthly Rewards: rules, gaps, and the designs of changes 023 (XP history events), 024 (monthly XP collection) and 025 (monthly job)
 
-Status: **review draft, revision 7** (reward event XP locked in Admin, the 50 XP fixed in code, §5.3 / §6.5; revision 6: Booster removed, §1.2; final audit §6). Revision 5: (XP rules at a glance §0 and the XP tracking implementation plan §5 added; monthly
+Status: **review draft, revision 8** (step 2, the monthly titles API, implemented: §7; the job's db change renumbered 025). Revision 7 (reward event XP locked in Admin, the 50 XP fixed in code, §5.3 / §6.5; revision 6: Booster removed, §1.2; final audit §6). Revision 5: (XP rules at a glance §0 and the XP tracking implementation plan §5 added; monthly
 rewards db change renumbered 024; revision 4: data review §2c, Booster kept §1.2)
 
 **Decision (22 Dec): old XP data is preserved as it is, never corrected or back-filled. From now on every XP change
@@ -167,7 +167,8 @@ an advisory lock or a "has award" check.
 | Step | Change | Touches live flows |
 |---|---|---|
 | 1 | **XP tracking (§5)**: `XpService.awardReward`; Shadow fallback, Campaign prize, TIP prize and the inactivity penalty through `XpService`; db change **023** (the event rows) | history added; amounts and timing unchanged |
-| 2 | Monthly rewards (job, Admin, app API, tap to collect), §3–4, db change **024** | no (new) |
+| 2 | **Monthly titles app API** (all titles, filters, details, tap to collect, gift claim, popup), §7, db change **024** (collection columns) | no (new) |
+| 2b | Monthly job and Admin thresholds, §3–4, db change **025** | no (new) |
 | 3 | Campaign and TIP XP prizes become **tap to collect**, together with the FE | yes: coordinate with FE |
 | 1b | **Booster removed** from Node 2.0 (§1.2, decision of 22 Dec): Shield is the only multiplier | no visible change (no Booster runs) |
 
@@ -335,9 +336,10 @@ db change), with Best Focused Student and Improver left inactive.
   rewarded that month; stop at `winner_count` (strict cap). Zero winners is valid.
 - **Saving:** the whole month in one transaction (allocations with a copy of the prize and score, run row, popup flag).
   XP is **not** credited here: it is collected later (rule 6).
-- **App API:** `GET /me/achievements/monthly` (all titles; `?year=` / `?year=&month=` filters), `POST
-  /me/achievements/monthly/{id}/collect` (XP), `POST /me/achievements/monthly/{id}/claim` (gift, campaign claim body and
-  parent consent), `POST /me/achievements/monthly/popup/seen`. Own rewards only.
+- **App API (step 2, implemented: §7):** `GET /me/achievements/monthly` (all titles; `?year=` / `?year=&month=` filters),
+  `GET /me/achievements/monthly/{year}/{month}/{metricKey}`, `POST /me/achievements/monthly/{id}/collect` (XP), `POST
+  /me/achievements/monthly/{id}/claim` (gift, campaign claim body and parent consent), `POST /me/achievements/monthly/popup/seen`.
+  Own rewards only.
 - **Other winners:** the prototype and the old app show **only the student's own titles** (the old app used
   `monthly_rewards/history`; the Rails list of all winners was never used by the app). No public list is added.
 - **Names, descriptions, images:** FE, by metric key. The API returns the key.
@@ -360,9 +362,9 @@ Thresholds are stored per config (`criteria`, below) and edited in Admin. Propos
 
 ---
 
-## 4. Database change 024: monthly rewards (design)
+## 4. Database change 025: monthly job (design, step 2b; was numbered 024)
 
-Folder `db/changes/024-monthly-rewards/` (requires 023) with `check-before.sql`, `up.sql`, `verify.sql`, `down.sql`, and a section in
+Folder `db/changes/025-monthly-rewards/` (requires 023 and 024) with `check-before.sql`, `up.sql`, `verify.sql`, `down.sql`, and a section in
 `docs/DB_CHANGES.md`, like 019–022. `@kind additive`: Rails keeps working (it ignores new columns and the new table).
 
 ### 4.1 `check-before.sql` (read-only; must return no problem rows)
@@ -599,3 +601,27 @@ So deploying without 023 is safe for data but **holds Campaign results and TIP F
 3. **The generic `duration` field type** of the Admin records was used only by Boosters; it stays (harmless, reusable).
 4. **Campaign results retried every few minutes** while 023 is missing write one error log line each time per campaign.
 5. **Rails still running** on the same database keeps its own untracked XP paths (old app). Out of scope for 2.0.
+
+---
+
+## 7. Step 2: monthly titles app API (implemented and tested locally, 22 Dec; not committed, 024 not applied)
+
+Decisions (22 Dec): past Rails months show the actual prize only for titles the student earned (null otherwise; never
+today's settings); the current month is selectable (`in_progress`, today's active settings); the job and the Admin thresholds
+are step 2b (db change 025). APP_API.md "Monthly titles (Achievements)" documents the calls.
+
+- **Module** `apps/api/src/app-api/achievements/` (controller, service, rules + spec, schemas, examples); registered in
+  `app-api.module.ts`; tag "App - Achievements"; error codes `PERIOD_OUT_OF_RANGE`, `ALREADY_COLLECTED`; db check
+  `monthlyRewardCollect` (024).
+- **Account creation date**: the allowed range is the account's month (India time) to the current month; month, year and
+  detail requests outside it are refused with the range; a year view starts at the account's month.
+- **XP**: collect = one transaction, the allocation locked, `XpService.awardReward(monthly_reward_xp, amount = the prize,
+  source MonthlyRewardAllocation)`, then `status 2`, `collected_at`, `accounts_event_point_id`. No other XP write; `xp.service.ts`
+  and every Step 1 flow are unchanged. Rails XP prizes (`credited` by Rails, never added to `total_xp` by it) show as
+  `credited_legacy`: earned, nothing to collect.
+- **Gifts**: claim as TIP / arenas; status as Admin › claims (`monthlyClaimState`), so the app and Admin agree.
+- **Popup**: `POST .../popup/seen` only sets `accounts.show_monthly_reward_popup = false`.
+- **Db change 024**: `monthly_reward_allocations.collected_at`, `accounts_event_point_id`, index `(account_id, year, month)`.
+  Without it, reading works and collect answers 503.
+- **Tests**: `monthly-achievements.rules.spec.ts` (range and India-time edges, statuses, schemas and examples);
+  `test/monthly-achievements.e2e-spec.ts` (13 tests, with and without 024).
