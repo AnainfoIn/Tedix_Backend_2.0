@@ -423,7 +423,7 @@ function StageBanner({ stage, summary, voting }: { stage: Stage; summary: Overvi
       return (
         <Alert severity="success">
           <AlertTitle>Rewards finalized</AlertTitle>
-          Ranks and rewards are final and visible to students. XP was credited; gifts follow the claim steps below.
+          Ranks and rewards are final and visible to students. XP rewards were credited, or wait for the student to claim them in the app (when prize claims are on); gifts follow the claim steps below.
         </Alert>
       );
   }

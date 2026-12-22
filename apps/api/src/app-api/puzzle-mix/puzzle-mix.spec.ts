@@ -105,6 +105,10 @@ class FakeDb {
   items: any[] = [];
   attempts: any[] = [];
   events: any[] = [];
+  /** db change 023 not applied: no shadow_fallback_xp event. */
+  noFallbackEvent = false;
+  /** The event row's XP (changed outside the 2.0 Admin, e.g. in the old one): the credit stays the fixed 50. */
+  fallbackEventXp = 50;
   accountShadows: any[] = [];
   shadows = [{ id: 301n, name: 'Bolt', tagline: 't', content: 'c', shadow_category_id: 9n, category_name: 'Speed' }];
   versions = new Map<string, ExerciseContent>();
@@ -224,14 +228,14 @@ class FakeDb {
     }
     if (t.startsWith('UPDATE puzzle_mix_attempts SET xp_earned')) return ((this.attempts.find((a) => a.id === v[1]).xp_earned = v[0]), 1);
     if (t.includes('FROM bx_block_educational_gamification_event_points WHERE key')) {
+      if (v[0] === 'shadow_fallback_xp') return this.noFallbackEvent ? [] : [{ id: 73n, xp: this.fallbackEventXp, description: 'fallback' }];
       return v[0] === 'competition_question_correct_first_attempt' ? [{ id: 71n, xp: 10, description: 'first' }] : v[0] === 'competition_question_correct_after_retry' ? [{ id: 72n, xp: 5, description: 'retry' }] : [];
     }
     if (t.startsWith('SELECT total_xp FROM accounts')) return [{ total_xp: this.totalXp }];
     if (t.startsWith('SELECT id FROM accounts')) return [{ id: 7n }];
-    if (t.includes('accounts_boosters')) return [];
     if (t.includes('account_shields')) return this.shield ? [this.shield] : [];
     if (t.startsWith('INSERT INTO bx_block_educational_gamification_accounts_event_points')) {
-      this.events.push({ key: v[1], xp: v[3], metadata: JSON.parse(v[5]) });
+      this.events.push({ key: v[1], xp: v[2], metadata: JSON.parse(v[4]) });
       return [{ id: BigInt(this.events.length + 900) }];
     }
     if (t.startsWith('UPDATE accounts SET')) return ((this.totalXp = Math.max(this.totalXp + v[0], 0)), 1);
@@ -253,7 +257,7 @@ const setup = (exercises: ExerciseContent[]) => {
     get: async (_db: unknown, ids: bigint[]) => new Map(ids.map((i) => [String(i), db.versions.get(String(i))!])),
   };
   const storage = { urlsForBlobs: async () => new Map() };
-  const service = new PuzzleMixService(db as any, versions as any, new XpService(), storage as any, new ShadowRewardService(db as any, storage as any), { app: { jwtSecret: SECRET } } as any);
+  const service = new PuzzleMixService(db as any, versions as any, new XpService(), storage as any, new ShadowRewardService(db as any, storage as any, new XpService()), { app: { jwtSecret: SECRET } } as any);
   let n = 0;
   const rid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
   /** The option key of a text in the question at `position` (what the app sends). */
@@ -523,7 +527,33 @@ describe('Puzzle Mix flow (service, fake database)', () => {
     db.accountShadows.push({ account_id: 7n, shadow_id: 301n });
     const { session } = await startRun(service, 7n, 42n, false);
     await win(session.sessionId);
+    // A Shield running at the claim: the 50 XP are a reward, never multiplied.
+    db.shield = { id: 31n, shield_id: 2n, multiplier: 2 };
     expect(await service.claimShadow(7n, BigInt(session.sessionId))).toMatchObject({ reward: 'xp', xpAwarded: 50, totalXp: 100 }); // 5 x 10 XP + 50
+    // Tracked: one XP history row for the 50 XP, with the session it came from.
+    expect(db.events.at(-1)).toEqual({ key: 73n, xp: 50, metadata: { source: 'app_v2', source_type: 'PuzzleMixSession', source_id: Number(session.sessionId), base_xp: 50 } });
+    expect(db.events.reduce((s: number, e: any) => s + e.xp, 0)).toBe(db.totalXp);
+  });
+
+  it('the 50 XP instead of a Shadow are fixed: an event row edited elsewhere (0 here) changes nothing', async () => {
+    const { service, db, win } = setup(regulars());
+    db.accountShadows.push({ account_id: 7n, shadow_id: 301n });
+    db.fallbackEventXp = 0;
+    const { session } = await startRun(service, 7n, 42n, false);
+    await win(session.sessionId);
+    expect(await service.claimShadow(7n, BigInt(session.sessionId))).toMatchObject({ reward: 'xp', xpAwarded: 50, totalXp: 100 });
+    expect(db.events.at(-1)).toMatchObject({ key: 73n, xp: 50, metadata: { base_xp: 50 } });
+  });
+
+  it('every Shadow already unlocked and the XP event missing (db change 023 not applied): nothing is credited', async () => {
+    const { service, db, win } = setup(regulars());
+    db.accountShadows.push({ account_id: 7n, shadow_id: 301n });
+    const { session } = await startRun(service, 7n, 42n, false);
+    await win(session.sessionId);
+    const before = { xp: db.totalXp, events: db.events.length };
+    db.noFallbackEvent = true;
+    await expect(service.claimShadow(7n, BigInt(session.sessionId))).rejects.toMatchObject({ code: 'NEEDS_DB_CHANGE' });
+    expect({ xp: db.totalXp, events: db.events.length }).toEqual(before);
   });
 
   it('Template questions are graded against the values of the run; Regular ones as saved', async () => {

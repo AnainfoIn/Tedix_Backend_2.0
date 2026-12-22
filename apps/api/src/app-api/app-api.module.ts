@@ -64,6 +64,13 @@ import { GuestCleanupService } from './guest/guest-cleanup.service';
 import { GuestController } from './guest/guest.controller';
 import { GuestDefaultsService } from './guest/guest-defaults.service';
 import { GuestService } from './guest/guest.service';
+import { MonthlyAchievementsController } from './achievements/monthly-achievements.controller';
+import { MonthlyAchievementsService } from './achievements/monthly-achievements.service';
+import { MonthlyJobService } from './achievements/monthly-job.service';
+import { CompetitionPrizesService } from './prizes/competition-prizes.service';
+import { MonthlyPrizesService } from './prizes/monthly-prizes.service';
+import { PrizeClaimService } from './prizes/prize-claims.service';
+import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/prizes.controller';
 
 /**
  * The app API (/api/v1): what the Tedix app calls. Separate from the admin API (/admin/api):
@@ -72,7 +79,7 @@ import { GuestService } from './guest/guest.service';
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, StreakController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, SharingController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, StreakController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, SharingController, MonthlyAchievementsController, CompetitionPrizesController, MonthlyPrizesController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -114,6 +121,11 @@ import { GuestService } from './guest/guest.service';
     ShadowRewardService,
     CollectionService,
     SharingService,
+    MonthlyAchievementsService,
+    MonthlyJobService,
+    PrizeClaimService,
+    CompetitionPrizesService,
+    MonthlyPrizesService,
     CurriculumService,
     GuestAccountsRepository,
     GuestDefaultsService,
@@ -121,6 +133,6 @@ import { GuestService } from './guest/guest.service';
     GuestService,
   ],
   // The admin panel's App Users reuse the account rules and flows of the app (one implementation of each).
-  exports: [AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, StripeCustomerService, GuestAccountsRepository],
+  exports: [XpService, AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, StripeCustomerService, GuestAccountsRepository, MonthlyJobService],
 })
 export class AppApiModule {}

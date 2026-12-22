@@ -38,13 +38,18 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 020 | Weekly Challenge: one challenge per grade and week (unique index) | not applied yet | not applied yet |
 | 021 | Sharing XP: share_records request id, flow, session, exercise, reward key (+ 2 unique indexes) | not applied yet | not applied yet |
 | 022 | TIP voting and parent consent: voting window, entry uploads, opened prizes, `tip_votes`, `parent_consents` | not applied yet | not applied yet |
+| 023 | XP history events: the events of the XP rewards (every XP credit with a history row) | not applied yet | not applied yet |
+| 024 | Monthly reward XP collection: `collected_at` and the XP history row on monthly allocations (needs 023) | not applied yet | not applied yet |
+| 025 | Monthly rewards job: runs with each month's settings, title order and thresholds, each title once per student per month (needs 024) | not applied yet (local DB `tedix_dev_baseline_20261210`: applied and verified 2026-12-22) | not applied yet |
+| 026 | Competition prize claims: `credited_at` and the XP history row on Periodic / Special Arena and TIP allocations (needs 023) | not applied yet (local DB `tedix_dev_baseline_20261210`: applied and verified 2026-12-22) | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
 
-When a change is applied, write the date in the table above.
+When a change is applied, write the date in the table above. The Dev and Prod columns are the shared servers; a change
+applied only on a developer's local database is noted in brackets and does not count as applied on Dev.
 
 Dev was changed before the planned prod-to-dev data copy. If dev is ever restored from a prod dump
 (`pg_restore --clean`), restore it into an empty database or undo 003, 002, 001 first, then run
@@ -1265,3 +1270,214 @@ On the e2e databases (the Rails schema, then every change 001–022): `test/tip-
 admin form, replacing up to 3 uploads, votes and changes, ranking with ties, End now during voting, prizes, results, parent
 consent accept / decline and shipping, an old competition) and the whole e2e suite. `test/tip-competitions.e2e-spec.ts`,
 `guest`, `records`, `app-api` and `admin` also pass on a database **without** 022. Not yet run on a copy of the Dev or prod data.
+
+## 023 XP history events
+
+Needed so that **every XP credit has an XP history row** (see `docs/XP_AND_MONTHLY_REWARDS.md` §5 and APP_API.md "Activate a
+Shield"). Four rewards changed `accounts.total_xp` without history; the 2.0 API now credits them only through `XpService`,
+with these events. **Additive**: four rows in a Rails table; no existing row changes. Old XP data is not touched.
+
+| Event key | `xp` | `category_type` | Used for |
+| --- | --- | --- | --- |
+| `shadow_fallback_xp` | 50 | 0 (achiever) | the 50 XP instead of a Shadow (Puzzle Mix, Training Arena, Weekly Challenge claims) |
+| `campaign_reward_xp` | 0 | 3 (explorer) | Periodic / Special Arena XP prizes (the amount is on each history row) |
+| `tip_reward_xp` | 0 | 3 (explorer) | TIP XP prizes, at Finalize (the amount is on each history row) |
+| `monthly_reward_xp` | 0 | 0 (achiever) | monthly reward XP, collected by the student (monthly rewards, a later change) |
+
+None is multiplied by a Shield or Booster. Each history row keeps `source_type` / `source_id` (the session or allocation) and
+`base_xp`. These XP values are not Admin settings: Admin › Event Points refuses to change `shadow_fallback_xp` (fixed at 50,
+the amount credited and the one the app's texts show; the API credits 50 even if the row were edited elsewhere) and keeps
+the three prize events at 0 (each prize sets its own amount).
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/023-xp-history-events
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-023-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | user, then t | t, then no rows
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as this user when can_insert is t; otherwise as the owner shown)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only): 4 rows, xp 50 / 0 / 0 / 0, copies 1
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+`up.sql` refuses to run twice (it stops when one of the four keys exists).
+
+**Apply it before deploying the code that uses it.** Without it, nothing is ever credited without history: a Shadow claim
+that would give the 50 XP answers `503 NEEDS_DB_CHANGE` (rare: every Shadow already unlocked), Periodic/Special results wait and
+are retried by the background check, and TIP Finalize answers 503. Every other XP flow works as before.
+
+Undo: `down.sql`. It deletes the four events only while no XP history row uses them (history is never deleted); otherwise it
+stops and changes nothing. Restart the API afterwards (it remembers that 023 was there).
+
+### How it was tested
+
+`check-before`, `up`, `verify`, a second `up` (refused), `down`, `up` again, and `down` refused once a history row uses an event,
+on a database with the Rails schema. On the e2e databases (the Rails schema, then every change 001–023): the whole e2e suite,
+with history checks for the 50 XP fallback (Puzzle Mix, Collection), Periodic prizes and TIP Finalize; `src/app-api/xp/xp.service.spec.ts`
+(rewards never multiplied, history = balance, Learning badge, a missing event or a bad amount credits nothing). Not yet run on a copy
+of the Dev or prod data.
+
+## 024 Monthly reward XP collection
+
+Needed so that students **collect a monthly XP prize** in the app (`POST /me/achievements/monthly/{allocationId}/collect`, APP_API.md
+"Monthly titles"). The API credits it through `XpService.awardReward` (an XP history row with the event `monthly_reward_xp` from
+023, never multiplied by a Shield) and records on the allocation when it was collected and which history row it wrote, so a second
+tap credits nothing. **Additive**: two empty columns and one index on a Rails table; no existing row changes; old XP data is not
+touched; Rails ignores the new columns.
+
+| Column / index on `monthly_reward_allocations` | Meaning |
+| --- | --- |
+| `collected_at timestamptz` | when the student collected the XP prize (null: not collected) |
+| `accounts_event_point_id bigint` | the XP history row written then (`bx_block_educational_gamification_accounts_event_points.id`) |
+| `index_monthly_reward_allocations_on_account_period (account_id, year, month)` | the student's own list |
+
+The monthly job (runs, priority, thresholds, each title once per student per month) is a later, separate change **025** (step 2b,
+`docs/XP_AND_MONTHLY_REWARDS.md` §4).
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/024-monthly-reward-collect
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-024-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | t | user; then the pending XP prizes (expected: no rows; see below); then counts
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the table's owner: is_owner t)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only): the two columns, the index, collected 0
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+`up.sql` refuses to run without 023, and to run twice. **Pending XP prizes**: `check-before.sql` lists XP allocations still
+`pending` (status 0). After 024 a student can collect those. Rails marks its XP prizes `credited` when it gives them (without
+adding the XP: they stay "earned, nothing to collect"), so a pending one is unusual: decide about any listed row before applying.
+
+Without 024 the titles, prizes, gift claims and the popup work; collecting answers `503 NEEDS_DB_CHANGE` and credits nothing.
+
+Undo: `down.sql`. It removes the columns and the index only while no prize has been collected; otherwise it stops and changes
+nothing. Restart the API afterwards (it remembers that 024 was there).
+
+### How it was tested
+
+`check-before`, `up` without 023 (refused), `up`, `verify`, a second `up` (refused), `down`, `up` again, and `down` refused once an
+allocation is collected, on a database with the Rails schema. On the e2e databases (the Rails schema, then every change 001–024):
+the whole e2e suite, with `test/monthly-achievements.e2e-spec.ts` run with and without 024 (collect once with one history row and no
+Shield boost, a second and a simultaneous tap refused; without 024 nothing is credited). Not yet run on a copy of the Dev or prod data.
+
+## 025 Monthly rewards job
+
+Needed by the **2.0 monthly job** (`MonthlyJobService`, docs/XP_AND_MONTHLY_REWARDS.md §8) and Admin › Monthly Rewards ›
+**Job & thresholds**. **Additive** on Rails tables: no reward, prize or XP changes; only stuck `processing` flags are cleared.
+
+| Added | Meaning |
+| --- | --- |
+| `monthly_reward_configs.priority` (integer, unique, deferrable) | the order titles are given in; starts as Rails' order (Best Achiever 1 … Best Shadow Finder 9). A config created later goes to the end (a sequence from 100); Admin's reorder numbers them 1, 2, 3… |
+| `monthly_reward_configs.criteria` (jsonb, `{}`) | each title's thresholds, set in Admin. `{}` = not set: **the title is skipped** (never given on missing thresholds) |
+| `monthly_reward_runs` | one row per month: `source` (`node`, or `rails` for the months Rails already handled), `status` (`completed` / `failed`), `attempts`, `last_error`, `configs` (the settings used: the app shows them for that month), `stats`; unique `(year, month)` |
+| `monthly_reward_allocations.run_id` | the run that gave the reward (null for Rails' rewards) |
+| unique `index_monthly_reward_configs_on_metric_type` | one config per title (Rails checks it in Ruby only) |
+| unique `index_monthly_reward_allocations_one_per_title (account_id, year, month, metric_type)` | each title at most once per student per month (a student can win several titles): the last guard against the same title twice, from the 2.0 job **or Rails' job** if it were left on |
+
+Every month with a Rails allocation, or a config's `last_processed_*`, gets a `rails` run: the 2.0 job never processes it.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/025-monthly-reward-job
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-025-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | t | owner | t | user; then two STOP lists (expected: no rows); then information
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the tables' owner: is_owner t)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only): the columns and 4 indexes; duplicate_priorities 0, months_without_run 0, node_runs 0
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+`up.sql` refuses to run without 024 and to run twice. If `check-before.sql` lists a student with the same title twice in one
+month or two configs for one title, `up.sql` cannot create the unique index and stops, changing nothing: decide about those rows first
+(nothing is deleted by the change).
+
+**The job** (no switch: Rails is no longer running, the 2.0 API is the only backend). Once 025 is applied the job checks every
+10 minutes, but gives nothing while an **active** title has no thresholds (Admin shows "Waiting for thresholds"; "Process now" is
+refused): the month waits, it is not given without them. So, after 025:
+1. Create a config for each title (prize, Active), then **Apply proposed settings** (the agreed thresholds, numbers of winners
+   and order: docs/XP_AND_MONTHLY_REWARDS.md §9) or set them by hand; check a **Preview** of last month.
+2. As soon as every active title has thresholds, the job gives last month (India time) once, within 10 minutes; "Process … now"
+   in Admin does it at once. A failure saves nothing and is tried again (5 attempts; then "Process now").
+Rails' Sidekiq job `processing_monthly_rewards` must stay stopped.
+
+Undo: `down.sql`. It removes what `up.sql` added only while the 2.0 job has written nothing (no `node` run, no allocation with
+a run); otherwise it stops and changes nothing. Thresholds and the order set in Admin are lost by an undo.
+
+### How it was tested
+
+`check-before`, `up` without 024 (refused), `up` refused on a student with the same title twice in a month (listed by
+`check-before`; nothing changed), `up` with two different titles in one month, `verify` (the `rails` runs of the Rails months), a
+second `up` (refused), a config created afterwards (end of the order), a third title in the month accepted and the same title
+twice refused by the index, `down`, `up` again, and `down` refused after a `node` run, on a database with the Rails schema. On the
+e2e databases (every change 001–025): the whole e2e suite, with `test/monthly-job.e2e-spec.ts` (10 tests).
+Not yet run on a copy of the Dev or prod data.
+
+## 026 Competition prize claims
+
+Needed so that students **claim their competition XP prizes** (Periodic Arena, Special Arena, TIP) in the app
+(`POST /me/competition-prizes/{prizeId}/claim`, APP_API.md "Competition Prizes and Monthly Prizes"). Once 026 is applied,
+an XP prize is only allocated when results are built / a TIP competition is finalized (status
+`pending`, no XP, no history row); the claim credits it through `XpService.awardReward` (one XP history row with the event
+`campaign_reward_xp` or `tip_reward_xp` from 023, never multiplied by a Shield) and records on the allocation when and with which
+history row, so a second claim credits nothing. **Additive**: two empty columns and one index on each of two Rails tables; no existing
+row changes; XP already credited stays credited and is never credited again; old XP data is not touched; Rails ignores the new
+columns. Monthly prizes keep their own columns (024): the two flows are tracked separately.
+
+| Column / index | Meaning |
+| --- | --- |
+| `campaign_reward_allocations.credited_at timestamptz`, `tip_competition_reward_allocations.credited_at timestamptz` | when the student claimed the XP prize (null: not claimed in the app) |
+| `... .accounts_event_point_id bigint` (both tables) | the XP history row written then (`bx_block_educational_gamification_accounts_event_points.id`) |
+| `index_campaign_reward_allocations_on_account_prizes`, `index_tip_competition_reward_allocations_on_account_prizes` `(account_id, created_at)` | the student's own list |
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/026-competition-prize-claim
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-026-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | t | user; then the pending XP prizes of finished competitions (expected: no rows); then counts
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the tables' owner: is_owner t)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only): four columns, two indexes, claimed 0
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+`up.sql` refuses to run without 023, and to run twice. **Pending XP prizes**: `check-before.sql` lists XP allocations still
+`pending` (status 0) in competitions whose results are out. After 026 a student can claim those. Rails and the 2.0 API mark XP prizes
+`credited` when they give them, so a pending one is unusual: decide about any listed row before applying.
+
+**No switch**: applying 026 is what turns claims on. Apply it together with (or after) the app version that shows Competition
+Prizes: from then on new arena and TIP XP prizes wait for the student's claim. Without 026, competition XP is credited as before,
+when results are built / at Finalize, and the lists show it as `credited`.
+
+Without 026 the lists, details and physical prize claims work; claiming XP answers `503 NEEDS_DB_CHANGE` and credits nothing.
+
+Undo: `down.sql`. It removes the columns and the indexes only while no XP prize has been
+claimed in the app; otherwise it stops and changes nothing. Restart the API afterwards (it remembers that 026 was there).
+
+### How it was tested
+
+`check-before`, `up` without 023 (refused), `up`, `verify`, a second `up` (refused), `down`, `up` again, and `down` refused once an
+allocation is claimed, on a database with the Rails schema and 001–025. On the e2e databases (the Rails schema, then every change
+001–026): the whole e2e suite, with `test/prizes.e2e-spec.ts` (both lists, filters, pages, claims; XP credited once with one history
+row, simultaneous taps refused, XP credited before claims never credited again), and the claim-mode cases of
+`campaign-arena.e2e-spec.ts` (results build) and `tip-competitions.e2e-spec.ts` (Finalize). Not yet run on a copy of the Dev or prod data.

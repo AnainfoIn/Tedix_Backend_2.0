@@ -241,7 +241,12 @@ describeDb('TIP competitions with voting (e2e)', () => {
     expect((await admin.post(`/tip_competitions/${id}/rewards`, { submissionId: sub('ben'), prizeType: 'xp', xpAmount: 40 })).status).toBe(201);
     const fin = await admin.post(`/tip_competitions/${id}/rewards/finalize`, { expectedRewards: 2 });
     expect([fin.status, fin.body.data.competition.stage]).toEqual([201, 'finalized']);
-    expect((await q<{ total_xp: number }>(`SELECT total_xp FROM accounts WHERE id = ${accountIds.ben}`))[0].total_xp).toBe(140);
+    // ben's XP waits for his claim (db change 026), then is added once.
+    const benXp = async () => (await q<{ total_xp: number }>(`SELECT total_xp FROM accounts WHERE id = ${accountIds.ben}`))[0].total_xp;
+    expect(await benXp()).toBe(100);
+    const benPrize = (await tip('ben').get(`/${id}`)).body.data.myResult.prizeId;
+    expect((await request(app.getHttpServer()).post(`/api/v1/me/competition-prizes/${benPrize}/claim`).set('Authorization', auth('ben')).send({})).status).toBe(200);
+    expect(await benXp()).toBe(140);
 
     // Results: every entry with its votes and prize; each student their own place.
     const results = (await tip('gus').get(`/${id}/results`)).body.data;

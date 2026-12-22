@@ -5,6 +5,7 @@ import {
   BooleanInput, Create, Datagrid, Edit, EditButton, FunctionField, List, NumberInput, RadioButtonGroupInput, SelectInput, Show, SimpleForm,
   Title as PageTitle, minValue, required, useRecordContext,
 } from 'react-admin';
+import { MonthlyJobPanel } from './monthlyJob';
 import { METRICS, MONTHS, MonthlyWinnersPanel } from './monthlyWinners';
 import { DetailHeader, EmptyState, Facts, FormButtons, FormColumn, ImageView, ListToolbar, Muted, QuickViews, Rec, Section, State, StateBadge, Thumb, fmtDateTime, useAll } from './shared';
 
@@ -38,21 +39,27 @@ const filters = [
  */
 export function MonthlyRewardList() {
   const [params, setParams] = useSearchParams();
-  const winners = params.get('view') === 'winners';
+  const view = params.get('view') === 'winners' ? 'winners' : params.get('view') === 'job' ? 'job' : 'config';
   return (
     <Box>
       <Tabs
-        value={winners ? 'winners' : 'config'}
-        onChange={(_, v) => setParams(v === 'winners' ? { view: 'winners' } : {})}
+        value={view}
+        onChange={(_, v) => setParams(v === 'config' ? {} : { view: v })}
         sx={{ mb: 1, borderBottom: 1, borderColor: 'divider' }}
       >
         <Tab value="config" label="Configuration" />
+        <Tab value="job" label="Job & thresholds" />
         <Tab value="winners" label="Winners & claims" />
       </Tabs>
-      {winners ? (
+      {view === 'winners' ? (
         <Box sx={{ maxWidth: 1100 }}>
           <PageTitle title="Monthly Rewards · Winners & claims" />
           <MonthlyWinnersPanel />
+        </Box>
+      ) : view === 'job' ? (
+        <Box sx={{ maxWidth: 1100 }}>
+          <PageTitle title="Monthly Rewards · Job & thresholds" />
+          <MonthlyJobPanel />
         </Box>
       ) : (
         <ConfigList />

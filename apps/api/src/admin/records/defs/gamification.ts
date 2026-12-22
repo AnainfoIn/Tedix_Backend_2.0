@@ -21,31 +21,6 @@ export const GAMIFICATION: ResourceDef[] = [
     ],
   },
   {
-    key: 'boosters',
-    table: 'bx_block_educational_gamification_boosters',
-    label: 'Boosters',
-    singular: 'Booster',
-    group: 'Gamification',
-    priority: 2,
-    permission: 'boosters',
-    actions: ['edit'],
-    search: ['key'],
-    fields: [
-      { name: 'key', type: 'string', form: 'readonly', filter: true },
-      { name: 'description', type: 'text', required: true, max: 255, list: false },
-      {
-        name: 'durationInSeconds',
-        label: 'Duration',
-        type: 'duration',
-        required: true,
-        gt: 0,
-        filter: true,
-        hint: 'Enter duration using days, hours, mins only. Example: "2 days, 3 hours, 30 mins".',
-      },
-      ...timestamps(),
-    ],
-  },
-  {
     key: 'main_leaderboard',
     table: 'bx_block_educational_gamification_main_leaderboards',
     joins:

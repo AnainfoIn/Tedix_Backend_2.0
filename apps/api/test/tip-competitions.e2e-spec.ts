@@ -233,12 +233,21 @@ describeDb('TIP competitions (e2e)', () => {
     // A list changed by someone else is not finalized.
     expect((await admin.post(`/tip_competitions/${id}/rewards/finalize`, { expectedRewards: 1 })).status).toBe(409);
 
-    // Finalize: XP credited (total and Learning badge), everything locked.
+    // Finalize: everything locked; the XP reward waits for ben's claim (db change 026), then is credited (total and Learning badge).
     const fin = await admin.post(`/tip_competitions/${id}/rewards/finalize`, { expectedRewards: 2 });
-    expect([fin.status, fin.body.data.competition.stage]).toEqual([201, 'finalized']);
-    const [ben] = await q<{ total_xp: number; learning_premium: boolean }>(`SELECT total_xp, learning_premium FROM accounts WHERE id = ${accountIds.ben}`);
-    expect(ben).toEqual({ total_xp: 1040, learning_premium: true });
+    expect([fin.status, fin.body.data.competition.stage, fin.body.result]).toEqual([201, 'finalized', { credited: 0, xp: 0, gifts: 1, waitingForClaim: 1 }]);
+    const benXp = async () => (await q<{ total_xp: number; learning_premium: boolean }>(`SELECT total_xp, learning_premium FROM accounts WHERE id = ${accountIds.ben}`))[0];
+    expect(await benXp()).toEqual({ total_xp: 990, learning_premium: false });
+    const benPrize = (await student('ben').get(`/${id}`)).body.data.myResult;
+    expect(benPrize).toMatchObject({ rewardStatus: 'pending', canClaim: true, prizeId: `tip-${benReward.id}` });
+    expect((await http().post(`/api/v1/me/competition-prizes/${benPrize.prizeId}/claim`).set('Authorization', `Bearer ${tokens.ben}`).send({})).status).toBe(200);
+    expect(await benXp()).toEqual({ total_xp: 1040, learning_premium: true });
+    // The XP prize is in the XP history (the allocation as source), once, even when Finalize is asked again below.
+    const tipXp = await q(`SELECT ap.xp, ap.metadata FROM bx_block_educational_gamification_accounts_event_points ap
+       JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id WHERE ap.account_id = ${accountIds.ben} AND e.key = 'tip_reward_xp'`);
+    expect(tipXp).toEqual([{ xp: 50, metadata: { tip_competition_id: Number(id), source_type: 'TipCompetitionRewardAllocation', source_id: Number(benReward.id), base_xp: 50 } }]);
     expect((await admin.post(`/tip_competitions/${id}/rewards/finalize`, { expectedRewards: 2 })).status).toBe(409);
+    expect((await q(`SELECT COUNT(*)::int AS n FROM bx_block_educational_gamification_accounts_event_points ap JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id WHERE e.key = 'tip_reward_xp'`))[0].n).toBe(1);
     expect((await admin.put(`/tip_competitions/${id}/rewards/${benReward.id}/rank`, { rank: 2 })).status).not.toBe(200);
     expect((await admin.put(`/tip_competitions/${id}`, { title: 'After' })).status).toBe(422);
 
@@ -256,6 +265,35 @@ describeDb('TIP competitions (e2e)', () => {
     expect((await student('ana').post(`/${id}/reward/claim`, claim)).body.code).toBe('REWARD_NOT_CLAIMABLE');
     expect((await student('ben').post(`/${id}/reward/claim`, claim)).body.message).toMatch(/XP rewards/);
     expect((await student('cid').post(`/${id}/reward/claim`, claim)).status).toBe(404);
+  });
+
+  it('finalize leaves XP rewards pending; the student claims them in Competition Prizes, credited once', async () => {
+    {
+      const id = await competition('Claim mode tip', { live: true });
+      expect((await student('dan').submit(id, 'My tip', image)).status).toBe(201);
+      expect((await admin.post(`/tip_competitions/${id}/rewards/close`)).status).toBe(201);
+      const subs = (await admin.get(`/tip_competitions/${id}/rewards`)).body.data.submissions;
+      const sub = subs.find((s: any) => s.accountId === accountIds.dan).id;
+      expect((await admin.post(`/tip_competitions/${id}/rewards`, { submissionId: sub, prizeType: 'xp', xpAmount: 30 })).status).toBe(201);
+      const xp0 = (await q<{ total_xp: number }>(`SELECT total_xp FROM accounts WHERE id = ${accountIds.dan}`))[0].total_xp;
+      const fin = await admin.post(`/tip_competitions/${id}/rewards/finalize`, { expectedRewards: 1 });
+      expect([fin.status, fin.body.result]).toEqual([201, { credited: 0, xp: 0, gifts: 0, waitingForClaim: 1 }]);
+      const history = () => q(`SELECT ap.xp, ap.metadata FROM bx_block_educational_gamification_accounts_event_points ap
+         JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id WHERE ap.account_id = ${accountIds.dan} AND e.key = 'tip_reward_xp'`);
+      expect(await history()).toEqual([]);
+      const [row] = await q(`SELECT id, status FROM tip_competition_reward_allocations WHERE tip_competition_id = ${id}`);
+      expect(row.status).toBe(0);
+
+      const mine = (await student('dan').get(`/${id}`)).body.data.myResult;
+      expect(mine).toMatchObject({ rewarded: true, prizeId: `tip-${row.id}`, rewardStatus: 'pending', canClaim: true, prize: { type: 'xp', xp: 30 } });
+      const claim = { fullName: 'Dan Pop', email: 'dan@tedix.test', phone: '+40712345678', addressLine1: 'Str. Mare 1', city: 'Cluj', country: 'Romania', postalCode: '400001' };
+      expect((await student('dan').post(`/${id}/reward/claim`, claim)).body.message).toMatch(/competition-prizes/);
+      const taps = await Promise.all([1, 2].map(() => http().post(`/api/v1/me/competition-prizes/${mine.prizeId}/claim`).set('Authorization', `Bearer ${tokens.dan}`).send({})));
+      expect(taps.map((t) => t.status).sort()).toEqual([200, 409]);
+      expect((await q<{ total_xp: number }>(`SELECT total_xp FROM accounts WHERE id = ${accountIds.dan}`))[0].total_xp).toBe(xp0 + 30);
+      expect(await history()).toEqual([{ xp: 30, metadata: { tip_competition_id: Number(id), source_type: 'TipCompetitionRewardAllocation', source_id: Number(row.id), base_xp: 30 } }]);
+      expect((await student('dan').get(`/${id}`)).body.data.myResult).toMatchObject({ rewardStatus: 'credited', canClaim: false });
+    }
   });
 
   it('End now racing an upload: an entry is either saved before the end or refused with nothing left behind', async () => {

@@ -3,3 +3,4 @@ import './leadership';
 import './leaderboard';
 import './subscription';
 import './contents';
+import './gamification';

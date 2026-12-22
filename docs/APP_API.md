@@ -341,7 +341,7 @@ with the Lesson's answer forms, opaque option keys and `requestId` retries. Need
 | `.../exercises/{exerciseId}/hint`, `.../solution`, `.../skip` `{requestId}` | After a wrong answer only |
 | `POST /puzzle-mix-sessions/{sessionId}/pause` | App to the background or screen left: the clock stops (see "Time and pause") |
 | `POST /puzzle-mix-sessions/{sessionId}/exit` | Leave early; XP earned stays, no Shadow |
-| `POST /puzzle-mix-sessions/{sessionId}/shadow` | After a completed run: the next Shadow (or 50 XP when all are unlocked). Refusals: see "Shadow" below |
+| `POST /puzzle-mix-sessions/{sessionId}/shadow` | After a completed run: the next Shadow (or 50 XP when all are unlocked, with an XP history row `shadow_fallback_xp`; `503 NEEDS_DB_CHANGE` without DB change 023). Refusals: see "Shadow" below |
 
 
 Rules:
@@ -473,7 +473,13 @@ Profile > Collection: the Shadows album (one page per Shield) and the Shields ("
 - **What is multiplied**: the XP of Lessons (answers and summary videos), Puzzle Mix, Training Arena, Weekly Challenge, Periodic and
   Special Arena (answers and joining XP). **Not** multiplied: the 50 XP given when no Shadow is left, monthly, campaign and TIP
   prizes, penalties. An XP event of another kind is never boosted unless it is added to `BOOSTED_XP_KEYS` (`xp/xp.service.ts`).
-- **One boost per award**: if an old Rails booster (x2) also runs, the higher multiplier counts, never both (Rails multiplied them).
+- **The Shield is the only multiplier**: the 2.0 API has no Boosters (removed: not used by the app). Old Rails booster rows are
+  ignored; history rows written by the API never name a booster.
+- **Every XP change has a history row** (DB change 023): all XP goes through `XpService` (`xp/xp.service.ts`), which writes the
+  history row and changes `total_xp` and the Learning badge (1000 XP) in the same transaction as the action that earned it.
+  Rewards (the 50 XP instead of a Shadow, Periodic/Special and TIP XP prizes, monthly prizes) use `awardReward`: never multiplied,
+  the source (session or allocation) in the row's metadata (`source_type`, `source_id`, `base_xp`). Without change 023 a reward is
+  refused (`503 NEEDS_DB_CHANGE`) rather than credited without history.
 - **Base and credited XP**: `xpAwarded`, `xpEarned` and `session.xp` are the base XP (10 / 5); `xpCredited` is what was added to the
   account. The XP history (`accounts_event_points`) keeps the credited XP in `xp` and, when boosted, `base_xp`, `xp_multiplier`, `boost`,
   `shield_id` and `account_shield_id` in its metadata.
@@ -715,7 +721,8 @@ Rules:
 - **Winners.** Each student competes with the best attempt and wins one prize at most; a place whose winner has one already goes
   to the next eligible student. In this order: XP Points Ranking (score above 0); Quick Solver (completed, every answer right the
   first time, lowest time); Five in a Row (completed, longest run of at least 5); Best per Minute (completed, at least 3 right the
-  first time). Deleted accounts win nothing. XP prizes are added to the total XP at once, without boosts; gifts wait for the address.
+  first time). Deleted accounts win nothing. XP prizes are added to the total XP at once, without boosts, with an XP history row
+  (`campaign_reward_xp`, the allocation as source; DB change 023); gifts wait for the address.
 - **Rails data.** `arena_sessions` (`arena_type` 1 / 2, `campaign_id`, `free_arena_pass` when a free entry was used) and one
   `arena_attempts` row per finished question, as before. The Rails leaderboard job must not run for these campaigns: it adds up
   every attempt. Rails' auto-close may close a campaign first; its results are still built here.
@@ -876,7 +883,8 @@ Rules:
   `ALREADY_SUBMITTED`). An entry cannot be edited or removed by the student.
 - **Review** (after the end): the admin gives entries a gift or XP and orders them (rank 1 is the winner, arrows to move
   up or down). Nothing is visible to students, nothing credited, nothing claimable until **Finalize**.
-- **Finalize**: credits each XP reward to the student's `total_xp` (and the Learning badge at 1000 XP), publishes the
+- **Finalize**: credits each XP reward to the student's `total_xp` (and the Learning badge at 1000 XP) with an XP history row
+  (`tip_reward_xp`, the allocation as source; DB change 023: without it Finalize answers 503), publishes the
   ranking and opens gift claims. After it the competition, the rewards and the ranking cannot change; the admin only
   ships and delivers claimed gifts (`rewardStatus`: `pending`, `claimed`, `shipped` with `trackingNumber`, `delivered`;
   XP: `credited`).
@@ -938,6 +946,80 @@ declines there without signing in. Accepting sets the profile's `parent_verified
 On Dev (`APP_EXPOSE_VERIFICATION_TOKEN=true`) the `PUT` answer also has `consentToken`, so the parent page can be tested
 without the email.
 
+## Monthly titles (Achievements)
+
+Profile › Achievements › "Monthly titles" ("Student of the Month"). All 9 titles every time, each with its unique `metricKey`
+(Rails `metric_type`; the app has the names, texts and images): `best_focused_student`, `improver_of_month`,
+`finest_weekly_challenger`, `best_puzzle_mixer`, `training_champion`, `challenger_of_month` (shown as **Most Consistent**),
+`performer_of_month`, `best_achiever`, `best_shadow_finder`. A title won in the period has `highlight: true` (colour); the others
+are black and white. Only the student's own rewards (no list of other winners). An account is needed (no guests).
+
+| Call | What it does |
+|---|---|
+| `GET /me/achievements/monthly` | No filter: **last month** (India time); the current month when the account is newer. `?year=&month=`: that month. `?year=`: the whole year (`earnedCount` and `wins` per title, `period.months`) |
+| `GET /me/achievements/monthly/{year}/{month}/{metricKey}` | One title in one month: that month's prize and the student's reward (for a tap on a title) |
+| `POST /me/achievements/monthly/{allocationId}/collect` | An XP prize: adds it to the total XP once, with an XP history row (`monthly_reward_xp`), never multiplied by a Shield. Answers the title and `collected { xp, totalXp }` |
+| `POST /me/achievements/monthly/{allocationId}/claim` | A gift: the delivery details (the same body as TIP). Shipped after a parent's consent (`PUT /me/parent-consent`) |
+| `POST /me/achievements/monthly/popup/seen` | Hides the "new monthly reward" popup (`showPopup`); nothing else changes |
+
+- **Months**: from the month the account was created to the current month (`availableRange`), in every view and filter. Anything
+  else: `422 PERIOD_OUT_OF_RANGE`, with `errors.allowedFrom` / `errors.allowedTo` (`YYYY-MM`). A year view starts at the
+  account's month. `month` needs `year`.
+- **`period.status`**: `in_progress` (the current month: today's active prizes, `offered` per title; titles are given after it
+  ends), `completed` (titles given), `not_processed` (a past month with no titles given yet).
+- **`prize`** / **`criteria`** / **`offered`**: the current month: today's active settings (`offered: false`, `prize: null` for an
+  inactive title). A month the 2.0 job processed: the settings it used, for every title. A month of the previous app: only the
+  prize actually won, as kept with the reward (type, XP, gift name and image); titles not won have `prize: null`, `offered: null`.
+  Today's settings are never shown for past months. `criteria`: the title's thresholds (null when not known or not set).
+- **`reward.status`**: XP `ready_to_collect` (`canCollect`), `collected`, `credited_legacy` (an old prize of the previous app:
+  earned, nothing to collect); gift `claim_required` (`canClaim`), `claimed`, `shipped` (with `trackingNumber`), `delivered`;
+  `parentConsent` for gifts.
+- **Collect**: `409 ALREADY_COLLECTED` (a second or simultaneous tap credits nothing), `409 REWARD_NOT_CLAIMABLE` (a gift, or an
+  old XP prize), `404` for another student's reward; `503 NEEDS_DB_CHANGE` without db changes 023 / 024 (nothing credited).
+
+
+## Competition Prizes and Monthly Prizes (Achievements)
+
+Profile › Achievements has two prize sections, two separate lists with **the same claim rules**:
+
+- **Competition Prizes**: the student's Periodic Arena, Special Arena and TIP prizes (rows of `campaign_reward_allocations` and
+  `tip_competition_reward_allocations`), once the results are out (arena results built / TIP rewards finalized).
+- **Monthly Prizes**: the prizes won with monthly titles (`monthly_reward_allocations`).
+
+Each table keeps its own rows and its own XP event (`campaign_reward_xp`, `tip_reward_xp`, `monthly_reward_xp`); nothing is mixed.
+The **Monthly titles** list above only shows which titles were won (and keeps its current answer): a prize's claim never changes a
+title's `earned` / `highlight`.
+
+| Call | What it does |
+|---|---|
+| `GET /me/competition-prizes` | The list. `?source=periodic\|special\|tip`, `?type=xp\|gift`, `?status=to_claim\|claimed\|all` (default all), `?page=`, `?perPage=` (default 10, at most 50) |
+| `GET /me/competition-prizes/{prizeId}` | One prize. `prizeId` is the source and the table's id: `periodic-55`, `special-7`, `tip-12` |
+| `POST /me/competition-prizes/{prizeId}/claim` | XP: no body; the XP is added once. Physical prize: the delivery details (the same body as TIP) |
+| `GET /me/monthly-prizes` | The list. The same filters, without `source` |
+| `GET /me/monthly-prizes/{prizeId}` | One prize (`prizeId`: the allocation id) |
+| `POST /me/monthly-prizes/{prizeId}/claim` | As above |
+
+- **The standard claim**: an XP prize is allocated `to_claim` (no XP, no XP history yet); the claim adds it to the account's XP
+  through the common XP service, with **exactly one** XP history row (the allocation as `source_type` / `source_id`), never
+  multiplied by a Shield, and answers `credited { xp, totalXp }`. A second claim, or two taps at once: `409 ALREADY_CLAIMED`,
+  nothing added. A physical prize: the delivery details make it `claimed`; an admin ships it after a parent's consent (`PUT
+  /me/parent-consent`; `parentConsent` on the prize) and marks it `delivered`. A missing or invalid body: `422`.
+- **`status`**: `to_claim` (`canClaim`), `credited` (XP added), `claimed`, `shipped` (`trackingNumber`), `delivered`, and
+  `not_claimable` (an old XP prize of the previous app, marked credited by Rails without the XP: earned, nothing to claim).
+- **Order and paging**: prizes waiting to be claimed first, then the newest. `summary { toClaim, xpToClaim, giftsToClaim }` counts
+  every waiting prize whatever the filter (a badge, a "Claim" banner). `total` and `hasMore` are for the filter. Suggested UI: the
+  Achievements tab shows the first few (`perPage=3`, waiting ones first) with **View all** when `hasMore`; the full list loads page by
+  page. The list grows by up to 9 monthly prizes a month plus competition prizes, so it is paged rather than returned whole.
+- **Competition XP** (DB change 026, no server switch): once 026 is applied, Periodic / Special Arena and TIP XP prizes are allocated
+  pending and credited when claimed here. Before 026 they are still credited when results are built / at Finalize, and listed as
+  `credited`. Monthly XP is always claimed (Step 2).
+- **Other screens agree**: the arena result's `prize` and TIP's `myResult` carry the same `prizeId` and `canClaim` (also for a pending
+  XP prize). The older claims stay: `POST /{arena}/campaigns/{id}/prize/claim` and `POST /tip-competitions/{id}/reward/claim` (gifts
+  only; an XP prize answers `REWARD_NOT_CLAIMABLE`), `POST /me/achievements/monthly/{allocationId}/collect` and `.../claim`; they
+  use the same claim code, so a prize claimed one way is claimed for the other.
+- **Errors**: `404 NOT_FOUND` (not the student's, not public yet, or a `prizeId` of another arena), `409 ALREADY_CLAIMED`,
+  `409 REWARD_NOT_CLAIMABLE` (`not_claimable`), `503 NEEDS_DB_CHANGE` (claiming XP without DB change 026 for competitions or 024 for
+  monthly prizes: nothing is credited).
 ## About Us, Terms & Conditions and Contact Us
 
 Settings > About. Sponsors are listed by `GET /sponsors` (above). No DB change.
@@ -1100,6 +1182,8 @@ Counters are in memory (one server).
 - Periodic Arena and Special Arena (new, see "Periodic Arena and Special Arena"): the paywall from `/{arena}/access` (or `402 PAYMENT_REQUIRED`), the campaign list with the countdown to upcoming ones and their sponsors, start (`ALREADY_ATTEMPTED`, `CAMPAIGN_NOT_AVAILABLE`, `NO_QUESTIONS`), the 20 questions from the API (no more external `exeURL` question service, `campaign_type` MAINSTAGE / SPECIALARENA), `result: time_up` / `campaign_ended`, a countdown from `remainingSeconds` that does not stop on pause (the 300-second client timer goes), and the leaderboard. The paywall: Premium is Paid, or Learning (1000 XP); Special Arena also needs 5 Shadows (`SHADOWS_REQUIRED`); both arenas need a complete profile (`PROFILE_REQUIRED`); the leaderboard opens after the end (`LEADERBOARD_NOT_READY`). Sponsors from `GET /sponsors`. Rails `campaigns/*` arena routes are replaced.
 - TIP Competitions (new, see "TIP Competitions"): list, detail, one entry as multipart (`file`, `description`), others' entries after sending one (`TIP_ENTRIES_HIDDEN`), results only once `final`, the gift claim. Handle `TIP_COMPETITION_NOT_OPEN` (`errors.reason`) and `ALREADY_SUBMITTED`. Rails `tip_competitions`, `tip_competitions/leaderboards`, `tip_competitions/{id}/leaderboard`, `tip_submissions` and `reward_allocations/{type}/{id}/claim` (for TIP rewards) are replaced (the leaderboard is now `results`, empty until finalized).
 - TIP voting and parent consent (new, see "TIP voting" and "Parent consent"): drive the screens from `mode` and `phase` with the `phaseEndsAt` countdown; replace the entry with `PUT .../submission` while `canReplace` (show `uploadsLeft`); vote with `PUT .../votes` (exactly `myVotes.required` entries, changeable until voting ends; `votedByMe` on the entries); show `ranking` (place and votes) in the results; call `reward/open` when the prize chest is opened; for a gift, ask for a parent's email and phone (`PUT /me/parent-consent`) and show `myResult.parentConsent`; the new page `/ParentConsent?token=` calls `parent-consent/view`, then `decide`. Do not show authors' names while voting.
+- Monthly titles (new, see "Monthly titles (Achievements)"): the Achievements tab from `GET /me/achievements/monthly` (all 9 titles by `metricKey`, colour when `highlight`; a month / year picker inside `availableRange`; handle `PERIOD_OUT_OF_RANGE`), a title's details from `.../{year}/{month}/{metricKey}`, **Collect** for XP prizes (`POST .../{allocationId}/collect`: the XP is no longer added automatically), the gift claim with the parent's consent, and the popup from `showPopup` (`POST .../popup/seen`). Rails `monthly_rewards`, `monthly_rewards/my_rewards`, `monthly_rewards/history`, `mark_popup_seen` and `reward_allocations/monthly/{id}/claim` are replaced.
+- Competition Prizes and Monthly Prizes (new, see "Competition Prizes and Monthly Prizes"): two sections of Achievements from `GET /me/competition-prizes` and `GET /me/monthly-prizes` (waiting prizes first, `summary` for a badge, the first few with **View all** when `hasMore`), one **Claim** for both kinds: XP with no body (`credited.totalXp` for the new total), a physical prize with the delivery details and the parent's consent. Handle `ALREADY_CLAIMED` (refresh) and `not_claimable`. Arena and TIP XP prizes need the claim once DB change 026 is applied, so ship this screen before (or with) 026. The Monthly titles section stays as it is.
 - About Us, Terms & Conditions and Contact Us (new, see that section): `GET /pages/about-us` and `GET /pages/terms` with `?languageId=` (the student's language; show a note when `fallback` is true, and render `content` as rich text), `POST /contact` with `name` and `message` (the form's Email shows the account email read-only and is not sent: the answer goes there; handle `DUPLICATE_MESSAGE` and `RATE_LIMITED`). Rails `bx_block_about_us/about_uses` (all languages at once), `terms_and_conditions` and `bx_block_contact_us/contacts` are replaced.
 - Streak and daily goal (new, see that section): the flame and "Your streak" screen from `GET /me/streak` (calendar per `month`), the result screen from `goals` in the answer that completes a session, the goals saved with `PATCH /me` `dailyGoal` / `streakGoal`. Rails `bx_block_profile/profiles/goal_progress` is replaced; the streak now grows with completed sessions, not sign-ins.
 - Edit account (new, see "Edit account"): the form saves with `PATCH /me` (send the fields; `null` clears), the login email with `POST /me/email-change` and the new page `/ConfirmEmailChange?token=` (verify, then confirm; then sign in again), the password with `POST /me/password` (store the new tokens it returns), Delete account with `POST /me/delete` (password, or Google for Google accounts; handle `SUBSCRIPTION_ACTIVE` and `PRIZE_IN_DELIVERY`). Show `pendingEmailChange` from `GET /me` with a Cancel button. Rails `account_block/accounts` update, `change_email_address`, `change_password`, `destroy` and `bx_block_profile/profiles/update_user_profile` are replaced; the change-password screen must ask for the current password.

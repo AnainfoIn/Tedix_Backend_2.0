@@ -46,6 +46,17 @@ const CHECKS: Record<string, string> = {
   // 022: tip_votes (+ tip_competitions.voting_*, tip_submissions.upload_count, reward allocations opened_at) and parent_consents:
   // TIP voting and the parent's consent for physical prizes
   tipVoting: `SELECT to_regclass('tip_votes') IS NOT NULL AND to_regclass('parent_consents') IS NOT NULL AS ok`,
+  // 023: event points of the XP rewards (shadow_fallback_xp, campaign_reward_xp, tip_reward_xp, monthly_reward_xp): every
+  // reward credited with an XP history row
+  xpHistoryEvents: `SELECT COUNT(DISTINCT key) = 4 AS ok FROM bx_block_educational_gamification_event_points
+    WHERE key IN ('shadow_fallback_xp', 'campaign_reward_xp', 'tip_reward_xp', 'monthly_reward_xp')`,
+  // 024: monthly_reward_allocations.collected_at / accounts_event_point_id: students collect monthly XP prizes; needs 023
+  monthlyRewardCollect: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'monthly_reward_allocations' AND column_name = 'collected_at') AS ok`,
+  // 025: monthly_reward_runs (+ configs.priority / criteria, allocations.run_id, one reward per student per month): the monthly job; needs 024
+  monthlyRewardJob: `SELECT to_regclass('monthly_reward_runs') IS NOT NULL AS ok`,
+  // 026: campaign_reward_allocations / tip_competition_reward_allocations.credited_at + accounts_event_point_id: students claim
+  // competition XP prizes (Competition Prizes); needs 023
+  competitionPrizeClaim: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'tip_competition_reward_allocations' AND column_name = 'credited_at') AS ok`,
 };
 
 export type DbChange = keyof typeof CHECKS;

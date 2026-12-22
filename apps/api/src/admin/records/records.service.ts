@@ -530,7 +530,7 @@ export function truthy(value: unknown): boolean {
 
 const DURATION_UNITS: Record<string, number> = { min: 60, mins: 60, minute: 60, minutes: 60, hour: 3600, hours: 3600, day: 86400, days: 86400 };
 
-/** Booster-style duration: "2 days, 3 hours, 30 mins" ↔ seconds. */
+/** A duration field: "2 days, 3 hours, 30 mins" ↔ seconds. */
 export function parseDuration(text: string): number | null {
   if (!/^(\d+\s+(mins|hours|days)\s*,?\s*)+$/i.test(text.trim())) return null;
   let total = 0;

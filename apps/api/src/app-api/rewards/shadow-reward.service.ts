@@ -3,12 +3,16 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
 import { safeHtml } from '../info/safe-html';
+import { FIXED_REWARD_XP, REWARD_XP_KEYS, XpService, XpSource } from '../xp/xp.service';
 
 type Tx = Prisma.TransactionClient;
 type Row = Record<string, any>;
 
-/** XP given instead of a Shadow when the user already has every Shadow (Rails ShadowsController FALLBACK_XP_AMOUNT). */
-export const SHADOW_FALLBACK_XP = 50;
+/**
+ * XP given instead of a Shadow when the user already has every Shadow (Rails ShadowsController FALLBACK_XP_AMOUNT): fixed at
+ * 50, the amount the texts show. Credited with the event `shadow_fallback_xp` (db change 023, same value, locked in Admin).
+ */
+export const SHADOW_FALLBACK_XP = FIXED_REWARD_XP[REWARD_XP_KEYS.shadowFallback];
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
 /** The Shadows of the active shields the account does not have yet. */
 const notUnlocked = (accountId: bigint) => Prisma.sql`
@@ -33,22 +37,23 @@ export class ShadowRewardService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
+    private readonly xp: XpService,
   ) {}
 
-  /** Inside the caller's transaction, after its checks. Locks the account row. */
-  async unlockNext(tx: Tx, accountId: bigint): Promise<ShadowUnlock> {
+  /**
+   * Inside the caller's transaction, after its checks. Locks the account row. `source`: the session claimed, kept in the XP
+   * history when the reward is XP (never multiplied).
+   */
+  async unlockNext(tx: Tx, accountId: bigint, source: XpSource): Promise<ShadowUnlock> {
     await tx.$queryRaw`SELECT id FROM accounts WHERE id = ${accountId} FOR UPDATE`;
     const [shadow] = await tx.$queryRaw<Row[]>`
       SELECT s.id, s.name, s.tagline, s.content, s.shadow_category_id, c.name AS category_name ${notUnlocked(accountId)}
       ORDER BY sh.created_at ASC, c.position ASC, s.created_at ASC
       LIMIT 1`;
     if (!shadow) {
-      await tx.$executeRaw`
-        UPDATE accounts SET total_xp = GREATEST(COALESCE(total_xp, 0) + ${SHADOW_FALLBACK_XP}, 0),
-          learning_premium = GREATEST(COALESCE(total_xp, 0) + ${SHADOW_FALLBACK_XP}, 0) >= 1000, updated_at = ${NOW}
-        WHERE id = ${accountId}`;
+      const award = await this.xp.awardReward(tx, accountId, REWARD_XP_KEYS.shadowFallback, { source, amount: SHADOW_FALLBACK_XP, metadata: { source: 'app_v2' } });
       const [a] = await tx.$queryRaw<{ total_xp: number }[]>`SELECT total_xp FROM accounts WHERE id = ${accountId}`;
-      return { reward: 'xp', xpAwarded: SHADOW_FALLBACK_XP, totalXp: a?.total_xp ?? null, shadow: null };
+      return { reward: 'xp', xpAwarded: award.creditedXp, totalXp: a?.total_xp ?? null, shadow: null };
     }
     await tx.$executeRaw`
       INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, active, created_at, updated_at)

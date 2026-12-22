@@ -136,7 +136,7 @@ export function reorder<T>(ids: T[], id: T, rank: number): T[] {
 
 /** Gift claim steps the admin takes: Claimed → Shipped → Delivered. */
 export function claimStepBlockedReason(step: 'ship' | 'deliver', reward: { prizeType: number; status: number }, finalized: boolean): string | null {
-  if (Number(reward.prizeType) !== PRIZE.gift) return 'Only gifts are shipped; XP rewards are credited when rewards are finalized.';
+  if (Number(reward.prizeType) !== PRIZE.gift) return 'Only gifts are shipped; XP rewards are added to the student\'s XP (at finalize, or when the student claims them).';
   if (!finalized) return 'Finalize the rewards before shipping gifts.';
   const status = Number(reward.status);
   if (step === 'ship') {

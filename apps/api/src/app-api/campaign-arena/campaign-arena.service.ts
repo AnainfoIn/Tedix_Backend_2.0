@@ -58,6 +58,8 @@ import {
 import { CreditMode } from '../common/challenge-clock';
 import { ARENA_CLOCK_COLUMNS, arenaCredit, arenaRemaining, endArenaSession, tierAfterAttempt } from './campaign-arena.sessions';
 import { PRIZE_STATUS, PRIZE_TYPE, REWARD_TYPE_NAME } from './campaign-results.rules';
+import { PrizeClaimService } from '../prizes/prize-claims.service';
+import { formatPrizeId, validXp } from '../prizes/prizes.rules';
 import { ALLOCATION_CLASS, CampaignResultsService, closingLock, rankedAttempts, SESSION_SCORE } from './campaign-results.service';
 import { afterLearningCompleted, CompletionGoals } from '../streak/streak.service';
 
@@ -211,6 +213,7 @@ export class CampaignArenaService {
     private readonly storage: StorageService,
     private readonly sponsors: SponsorsService,
     private readonly results: CampaignResultsService,
+    private readonly claims: PrizeClaimService,
     @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
@@ -430,10 +433,11 @@ export class CampaignArenaService {
       SELECT c.id, (SELECT COUNT(*)::int FROM campaign_leaderboards n WHERE n.campaign_id = c.id) AS participants, l.ranking, l.league
       FROM campaigns c LEFT JOIN campaign_leaderboards l ON l.campaign_id = c.id AND l.account_id = ${accountId} WHERE c.id = ANY(${ids}::bigint[])`;
     const prizes = await this.prisma.$queryRaw<Row[]>`
-      SELECT id, campaign_id, reward_type, prize_type, reward_gift_name, xp_amount, status, tracking_number
-      FROM campaign_reward_allocations WHERE account_id = ${accountId} AND campaign_id = ANY(${ids}::bigint[]) ORDER BY id DESC`;
+      SELECT a.id, a.campaign_id, a.reward_type, a.prize_type, a.reward_gift_name, a.xp_amount, a.status, a.tracking_number, c.arena_type
+      FROM campaign_reward_allocations a JOIN campaigns c ON c.id = a.campaign_id WHERE a.account_id = ${accountId} AND a.campaign_id = ANY(${ids}::bigint[]) ORDER BY a.id DESC`;
     const gifts = prizes.filter((p) => Number(p.prize_type) === PRIZE_TYPE.physical).map((p) => BigInt(p.id));
     const images = gifts.length ? await this.storage.filesForMany(ALLOCATION_CLASS, gifts, ['reward_gift_image']).catch(() => new Map()) : new Map();
+    const xpClaims = await this.claims.competitionClaimReady();
     for (const r of rows) {
       const p = prizes.find((x) => String(x.campaign_id) === String(r.id));
       const gift = !!p && Number(p.prize_type) === PRIZE_TYPE.physical;
@@ -444,13 +448,15 @@ export class CampaignArenaService {
         league: r.league ?? null,
         prize: p
           ? {
+              prizeId: formatPrizeId(p.arena_type === 'special' ? 'special' : 'periodic', p.id),
               rewardType: REWARD_TYPE_NAME[Number(p.reward_type)] ?? null,
               type: gift ? 'PHYSICAL' : 'XP',
               name: gift ? (p.reward_gift_name ?? null) : null,
               imageUrl: gift ? (images.get(String(p.id))?.reward_gift_image?.url ?? null) : null,
               xpAmount: gift ? null : (p.xp_amount ?? null),
               status,
-              canClaim: gift && status === 'pending',
+              // Gift: the address. XP (pending once db change 026 is applied): Competition Prizes credits it.
+              canClaim: status === 'pending' && (gift || (xpClaims && validXp(p.xp_amount))),
               trackingNumber: p.tracking_number ?? null,
             }
           : null,
@@ -468,14 +474,10 @@ export class CampaignArenaService {
         SELECT a.id, a.prize_type, a.status, c.leaderboard_finalized FROM campaign_reward_allocations a JOIN campaigns c ON c.id = a.campaign_id
         WHERE a.campaign_id = ${campaignId} AND a.account_id = ${accountId} AND c.arena_type = ${kind} ORDER BY a.id DESC LIMIT 1 FOR UPDATE OF a`;
       if (!p) throw new AppError(404, 'NOT_FOUND', `You have no prize in this ${arena.label} competition.`);
-      if (Number(p.prize_type) !== PRIZE_TYPE.physical) throw new AppError(409, 'REWARD_NOT_CLAIMABLE', 'XP prizes are added to your total automatically: there is nothing to claim.');
+      if (Number(p.prize_type) !== PRIZE_TYPE.physical) throw new AppError(409, 'REWARD_NOT_CLAIMABLE', 'XP prizes are claimed in Competition Prizes (POST /me/competition-prizes/{prizeId}/claim), not here.');
       if (Number(p.status ?? 0) !== 0) throw new AppError(409, 'REWARD_NOT_CLAIMABLE', 'This gift was already claimed.');
-      await tx.$executeRaw`
-        UPDATE campaign_reward_allocations
-           SET status = 1, full_name = ${body.fullName}, email = ${body.email}, phone = ${body.phone}, address_line1 = ${body.addressLine1},
-               address_line2 = ${body.addressLine2 ?? null}, city = ${body.city}, country = ${body.country}, postal_code = ${body.postalCode},
-               claimed_at = ${NOW}, approved_at = ${NOW}, updated_at = ${NOW}
-         WHERE id = ${p.id}`;
+      // The same claim as Competition Prizes (PrizeClaimService).
+      await this.claims.saveAddress(tx, 'campaign', BigInt(p.id), body);
     });
     return this.campaign(kind, accountId, campaignId);
   }

@@ -73,7 +73,7 @@ const upcoming = {
   id: 22, name: 'New Year Arena', state: 'upcoming', fromDate: '2027-01-01T00:00:00.000Z', toDate: '2027-01-07T18:29:00.000Z', startsInSeconds: 1641600,
   windowRemainingSeconds: 2246400, questionCount: 20, timeLimitSeconds: 300, sponsors: [], ...notPlayed, attempts: { ...notPlayed.attempts, nextSeconds: null }, canStart: false,
 };
-const gift = { rewardType: 'XP_RANKING', type: 'PHYSICAL', name: 'Wireless headphones', imageUrl: 'https://cdn.example.com/gifts/headphones.png', xpAmount: null, status: 'pending', canClaim: true, trackingNumber: null };
+const gift = { prizeId: 'periodic-55', rewardType: 'XP_RANKING', type: 'PHYSICAL', name: 'Wireless headphones', imageUrl: 'https://cdn.example.com/gifts/headphones.png', xpAmount: null, status: 'pending', canClaim: true, trackingNumber: null };
 const closed = {
   ...liveCampaign, id: 18, name: 'November Arena', state: 'ended', fromDate: '2026-11-20T00:00:00.000Z', toDate: '2026-11-30T18:29:00.000Z', windowRemainingSeconds: 0, sponsors: [],
   attempts: { max: 3, used: 2, left: 0, next: null, nextSeconds: null, list: [{ ...attempt1, best: true }, { ...attempt2, best: false }] },
