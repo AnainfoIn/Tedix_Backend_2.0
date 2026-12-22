@@ -59,7 +59,16 @@ interface ConfigRow {
   xpAmount: number | null;
   rewardGiftId: bigint | null;
   giftName: string | null;
+  criteria: unknown;
 }
+
+/** A title's settings in one month: today's for the current month, the run's copy for a month the 2.0 job processed. */
+interface Setting {
+  offered: boolean;
+  prize: { type: 'xp' | 'gift'; xp: number | null; gift: Gift | null } | null;
+  criteria: Record<string, number> | null;
+}
+type MonthSettings = Map<MetricKey, Setting>;
 
 type Gift = { id: number | null; name: string | null; imageUrl: string | null };
 
@@ -111,12 +120,11 @@ export class MonthlyAchievementsService {
     const now = ymAt(new Date());
     const [rows, processed] = await Promise.all([this.allocations(this.prisma, accountId, months), this.processedMonths(months)]);
     const rewards = await this.rewards(accountId, rows);
-    const configs = months.some((m) => ymIndex(m) === ymIndex(now)) ? await this.activeConfigs() : null;
     const status = (m: Ym) => monthStatus(m, now, processed.has(ymIndex(m)));
 
     const titles =
       period.type === 'month'
-        ? METRIC_KEYS.map((key) => this.monthTitle(key, period, now, rewards, configs))
+        ? await this.monthTitles(this.prisma, period, now, rewards)
         : METRIC_KEYS.map((key) => this.yearTitle(key, rewards));
     const earnedIn = (m: Ym) => rewards.filter((r) => r.year === m.year && r.month === m.month).length;
     return {
@@ -216,28 +224,35 @@ export class MonthlyAchievementsService {
     const now = ymAt(new Date());
     const [rows, processed] = await Promise.all([this.allocations(db, accountId, [m]), this.processedMonths([m], db)]);
     const rewards = await this.rewards(accountId, rows, db);
-    const configs = ymIndex(m) === ymIndex(now) ? await this.activeConfigs(db) : null;
+    const titles = await this.monthTitles(db, m, now, rewards);
     return {
       period: { ...m, status: monthStatus(m, now, processed.has(ymIndex(m))) as MonthStatus },
       availableRange: range,
-      title: this.monthTitle(key, m, now, rewards, configs),
+      title: titles.find((t) => t.metricKey === key)!,
     };
   }
 
-  private monthTitle(key: MetricKey, m: Ym, now: Ym, rewards: Reward[], configs: Map<MetricKey, { type: 'xp' | 'gift'; xp: number | null; gift: Gift | null }> | null) {
+  private async monthTitles(db: Db, m: Ym, now: Ym, rewards: Reward[]) {
+    const settings = ymIndex(m) === ymIndex(now) ? await this.activeConfigs(db) : await this.runSettings(db, m);
+    return METRIC_KEYS.map((key) => this.monthTitle(key, m, rewards, settings));
+  }
+
+  /**
+   * One title in one month. `settings`: today's (current month) or the copy the 2.0 job kept when it processed the month;
+   * null for a month Rails processed (no copy of its settings): then only what was really won is shown.
+   */
+  private monthTitle(key: MetricKey, m: Ym, rewards: Reward[], settings: MonthSettings | null) {
     const wins = rewards.filter((r) => r.metricKey === key && r.year === m.year && r.month === m.month);
     const reward = wins[0] ?? null;
-    const current = ymIndex(m) === ymIndex(now);
-    const config = current ? (configs?.get(key) ?? null) : null;
+    const setting = settings?.get(key) ?? null;
     return {
       metricKey: key,
       earned: !!reward,
       highlight: !!reward,
       earnedCount: wins.length,
-      offered: current ? !!config : null,
-      // Past months: only what was really won (no setting history before the monthly job of step 2b).
-      prize: reward ? { type: reward.type, xp: reward.xp, gift: reward.gift } : config,
-      criteria: null,
+      offered: settings ? !!setting?.offered : null,
+      prize: reward ? { type: reward.type, xp: reward.xp, gift: reward.gift } : setting?.offered ? setting.prize : null,
+      criteria: setting?.offered ? setting.criteria : null,
       reward,
       wins,
     };
@@ -285,29 +300,67 @@ export class MonthlyAchievementsService {
       SELECT DISTINCT (last_processed_year * 12 + last_processed_month - 1)::int FROM monthly_reward_configs
        WHERE last_processed_year IS NOT NULL AND last_processed_month IS NOT NULL
          AND (last_processed_year * 12 + last_processed_month - 1) BETWEEN ${from} AND ${to}`;
-    return new Set(rows.map((r) => Number(r.i)));
+    const out = new Set(rows.map((r) => Number(r.i)));
+    if (await this.jobReady()) {
+      const runs = await db.$queryRaw<{ i: number }[]>`
+        SELECT (year * 12 + month - 1)::int AS i FROM monthly_reward_runs WHERE status = 'completed' AND (year * 12 + month - 1) BETWEEN ${from} AND ${to}`;
+      for (const r of runs) out.add(Number(r.i));
+    }
+    return out;
+  }
+
+  /** db change 025: the monthly job (runs with a copy of each month's settings, thresholds). */
+  private jobReady() {
+    return hasDbChange(this.prisma, 'monthlyRewardJob');
   }
 
   /** Today's active setting per title (the current month). If two exist for one title, the newest. */
-  private async activeConfigs(db: Db = this.prisma) {
+  private async activeConfigs(db: Db = this.prisma): Promise<MonthSettings> {
+    const criteria = (await this.jobReady()) ? Prisma.sql`c.criteria` : Prisma.sql`NULL::jsonb`;
     const rows = await db.$queryRaw<ConfigRow[]>`
       SELECT DISTINCT ON (c.metric_type) c.metric_type AS "metricType", c.prize_type AS "prizeType", c.xp_amount AS "xpAmount",
-             c.reward_gift_id AS "rewardGiftId", g.name AS "giftName"
+             c.reward_gift_id AS "rewardGiftId", g.name AS "giftName", ${criteria} AS criteria
         FROM monthly_reward_configs c LEFT JOIN reward_gifts g ON g.id = c.reward_gift_id
        WHERE c.active IS TRUE
        ORDER BY c.metric_type, c.id DESC`;
-    const giftIds = rows.filter((r) => isGift(r.prizeType) && r.rewardGiftId != null).map((r) => r.rewardGiftId as bigint);
+    return this.settingsOf(
+      rows.map((r) => ({ key: metricKeyOf(r.metricType), active: true, gift: isGift(r.prizeType), xp: r.xpAmount, giftId: r.rewardGiftId, giftName: r.giftName, criteria: r.criteria })),
+    );
+  }
+
+  /** The settings the 2.0 job kept for a month it processed (monthly_reward_runs.configs); null for Rails months and without 025. */
+  private async runSettings(db: Db, m: Ym): Promise<MonthSettings | null> {
+    if (!(await this.jobReady())) return null;
+    const [run] = await db.$queryRaw<{ configs: unknown }[]>`
+      SELECT configs FROM monthly_reward_runs WHERE year = ${m.year} AND month = ${m.month} AND source = 'node' AND status = 'completed'`;
+    if (!run || !Array.isArray(run.configs)) return null;
+    return this.settingsOf(
+      (run.configs as Array<Record<string, any>>).map((c) => ({
+        key: METRIC_KEYS.includes(c.metricKey) ? (c.metricKey as MetricKey) : null,
+        active: !!c.active,
+        gift: c.prizeType === 'gift',
+        xp: c.xpAmount ?? null,
+        giftId: c.rewardGiftId == null ? null : BigInt(c.rewardGiftId),
+        giftName: c.rewardGiftName ?? null,
+        criteria: c.criteria,
+      })),
+    );
+  }
+
+  private async settingsOf(list: Array<{ key: MetricKey | null; active: boolean; gift: boolean; xp: number | null; giftId: bigint | null; giftName: string | null; criteria: unknown }>) {
+    const giftIds = [...new Set(list.filter((r) => r.gift && r.giftId != null).map((r) => r.giftId as bigint))];
     const images = giftIds.length ? await this.storage.filesForMany(GIFT_CLASS, giftIds, ['image']).catch(() => new Map()) : new Map();
-    const out = new Map<MetricKey, { type: 'xp' | 'gift'; xp: number | null; gift: Gift | null }>();
-    for (const r of rows) {
-      const key = metricKeyOf(r.metricType);
-      if (!key) continue;
-      out.set(
-        key,
-        isGift(r.prizeType)
-          ? { type: 'gift', xp: null, gift: { id: r.rewardGiftId == null ? null : Number(r.rewardGiftId), name: r.giftName, imageUrl: r.rewardGiftId == null ? null : (images.get(r.rewardGiftId.toString())?.image?.url ?? null) } }
-          : { type: 'xp', xp: r.xpAmount, gift: null },
-      );
+    const out: MonthSettings = new Map();
+    for (const r of list) {
+      if (!r.key) continue;
+      const criteria = r.criteria && typeof r.criteria === 'object' && !Array.isArray(r.criteria) && Object.keys(r.criteria).length ? (r.criteria as Record<string, number>) : null;
+      out.set(r.key, {
+        offered: r.active,
+        prize: r.gift
+          ? { type: 'gift', xp: null, gift: { id: r.giftId == null ? null : Number(r.giftId), name: r.giftName, imageUrl: r.giftId == null ? null : (images.get(r.giftId.toString())?.image?.url ?? null) } }
+          : { type: 'xp', xp: r.xp, gift: null },
+        criteria,
+      });
     }
     return out;
   }

@@ -8,17 +8,21 @@ import { ApiError, apiFetch } from '../../api';
 import { ClaimItem, GiftClaimsSection, WinnersList, plural } from './rewardClaims';
 import { Facts, Muted, Rec, Section } from './shared';
 
-/** Metrics, what the Rails calculator ranks students by (MonthlyMetricWinnerCalculator), and what metric_value holds. */
+/**
+ * Metrics, what the monthly job ranks students by (docs/XP_AND_MONTHLY_REWARDS.md §2c), and what metric_value holds.
+ * Counted: completed Lessons, Puzzle Mix, Training Arena and Weekly Challenges of the month (India time), base XP.
+ * Months given by the previous app keep the value Rails saved.
+ */
 export const METRICS = [
-  { id: 0, name: 'Best Focused Student', hint: 'Highest share of clean correct answers in the Training Arena (minimum number of attempts)', score: (v: number) => `${v}% clean correct answers` },
-  { id: 1, name: 'Improver of the Month', hint: 'Biggest XP growth compared with the previous month', score: (v: number) => `+${v.toLocaleString()} XP on the month before` },
-  { id: 2, name: 'Finest Weekly Challenger', hint: 'Most XP from weekly challenges (less time wins a tie)', score: (v: number) => `${v.toLocaleString()} XP from weekly challenges` },
-  { id: 3, name: 'Best Puzzle Mixer', hint: 'Most XP from Puzzle Mix (less time wins a tie)', score: (v: number) => `${v.toLocaleString()} XP from Puzzle Mix` },
-  { id: 4, name: 'Training Champion', hint: 'Most XP in the Training Arena (less time wins a tie)', score: (v: number) => `${v.toLocaleString()} XP in the Training Arena` },
-  { id: 5, name: 'Challenger of the Month', hint: 'Most sessions across training, Puzzle Mix, weekly challenges and lessons', score: (v: number) => `${v.toLocaleString()} sessions` },
-  { id: 6, name: 'Performer of the Month', hint: 'Most XP from lessons (accuracy breaks a tie)', score: (v: number) => `${v.toLocaleString()} XP from lessons` },
-  { id: 7, name: 'Best Achiever', hint: 'Most XP overall in the month', score: (v: number) => `${v.toLocaleString()} XP in the month` },
-  { id: 8, name: 'Best Shadow Finder', hint: 'Most shadows unlocked in the month', score: (v: number) => `${v.toLocaleString()} shadows unlocked` },
+  { id: 0, name: 'Best Focused Student', hint: 'Highest share of answers correct at the first try (provisional)', score: (v: number) => `${v}% correct at the first try` },
+  { id: 1, name: 'Improver of the Month', hint: 'Biggest XP growth compared with the previous month (provisional)', score: (v: number) => `+${v.toLocaleString()}% on the month before` },
+  { id: 2, name: 'Finest Weekly Challenger', hint: 'Most XP from Weekly Challenges (more challenges, then less time, wins a tie)', score: (v: number) => `${v.toLocaleString()} XP from weekly challenges` },
+  { id: 3, name: 'Best Puzzle Mixer', hint: 'Most XP from Puzzle Mix (more runs, then less time, wins a tie)', score: (v: number) => `${v.toLocaleString()} XP from Puzzle Mix` },
+  { id: 4, name: 'Training Champion', hint: 'Most XP in the Training Arena (more runs, then less time, wins a tie)', score: (v: number) => `${v.toLocaleString()} XP in the Training Arena` },
+  { id: 5, name: 'Most Consistent', hint: 'Most active days: days with a completed session (formerly Challenger of the Month)', score: (v: number) => `${v.toLocaleString()} active days` },
+  { id: 6, name: 'Performer of the Month', hint: 'Most XP from lessons, with enough distinct lessons (accuracy breaks a tie)', score: (v: number) => `${v.toLocaleString()} XP from lessons` },
+  { id: 7, name: 'Best Achiever', hint: 'Most XP in the month from Lessons, Puzzle Mix, Training Arena and Weekly Challenges', score: (v: number) => `${v.toLocaleString()} XP in the month` },
+  { id: 8, name: 'Best Shadow Finder', hint: 'Most Shadows unlocked in the month (the first to reach them wins a tie)', score: (v: number) => `${v.toLocaleString()} shadows unlocked` },
 ];
 export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const metricName = (id: number) => METRICS.find((m) => m.id === id)?.name ?? `Metric ${id}`;

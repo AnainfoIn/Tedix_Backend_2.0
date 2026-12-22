@@ -967,9 +967,10 @@ are black and white. Only the student's own rewards (no list of other winners). 
   account's month. `month` needs `year`.
 - **`period.status`**: `in_progress` (the current month: today's active prizes, `offered` per title; titles are given after it
   ends), `completed` (titles given), `not_processed` (a past month with no titles given yet).
-- **`prize`**: the current month: today's active setting (`offered: false`, `prize: null` for an inactive title). Past months: only
-  the prize actually won, as kept with the reward (type, XP, gift name and image); titles not won have `prize: null` (today's
-  settings are never shown for past months). `criteria`: null until thresholds are configured (step 2b).
+- **`prize`** / **`criteria`** / **`offered`**: the current month: today's active settings (`offered: false`, `prize: null` for an
+  inactive title). A month the 2.0 job processed: the settings it used, for every title. A month of the previous app: only the
+  prize actually won, as kept with the reward (type, XP, gift name and image); titles not won have `prize: null`, `offered: null`.
+  Today's settings are never shown for past months. `criteria`: the title's thresholds (null when not known or not set).
 - **`reward.status`**: XP `ready_to_collect` (`canCollect`), `collected`, `credited_legacy` (an old prize of the previous app:
   earned, nothing to collect); gift `claim_required` (`canClaim`), `claimed`, `shipped` (with `trackingNumber`), `delivered`;
   `parentConsent` for gifts.

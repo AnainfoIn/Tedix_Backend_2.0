@@ -52,6 +52,8 @@ const CHECKS: Record<string, string> = {
     WHERE key IN ('shadow_fallback_xp', 'campaign_reward_xp', 'tip_reward_xp', 'monthly_reward_xp')`,
   // 024: monthly_reward_allocations.collected_at / accounts_event_point_id: students collect monthly XP prizes; needs 023
   monthlyRewardCollect: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'monthly_reward_allocations' AND column_name = 'collected_at') AS ok`,
+  // 025: monthly_reward_runs (+ configs.priority / criteria, allocations.run_id, one reward per student per month): the monthly job; needs 024
+  monthlyRewardJob: `SELECT to_regclass('monthly_reward_runs') IS NOT NULL AS ok`,
 };
 
 export type DbChange = keyof typeof CHECKS;

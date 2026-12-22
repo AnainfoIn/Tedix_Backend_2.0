@@ -40,6 +40,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 022 | TIP voting and parent consent: voting window, entry uploads, opened prizes, `tip_votes`, `parent_consents` | not applied yet | not applied yet |
 | 023 | XP history events: the events of the XP rewards (every XP credit with a history row) | not applied yet | not applied yet |
 | 024 | Monthly reward XP collection: `collected_at` and the XP history row on monthly allocations (needs 023) | not applied yet | not applied yet |
+| 025 | Monthly rewards job: runs with each month's settings, title order and thresholds, one reward per student per month (needs 024) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1367,3 +1368,58 @@ nothing. Restart the API afterwards (it remembers that 024 was there).
 allocation is collected, on a database with the Rails schema. On the e2e databases (the Rails schema, then every change 001–024):
 the whole e2e suite, with `test/monthly-achievements.e2e-spec.ts` run with and without 024 (collect once with one history row and no
 Shield boost, a second and a simultaneous tap refused; without 024 nothing is credited). Not yet run on a copy of the Dev or prod data.
+
+## 025 Monthly rewards job
+
+Needed by the **2.0 monthly job** (`MonthlyJobService`, docs/XP_AND_MONTHLY_REWARDS.md §8) and Admin › Monthly Rewards ›
+**Job & thresholds**. **Additive** on Rails tables: no reward, prize or XP changes; only stuck `processing` flags are cleared.
+
+| Added | Meaning |
+| --- | --- |
+| `monthly_reward_configs.priority` (integer, unique, deferrable) | the order titles are given in; starts as Rails' order (Best Achiever 1 … Best Shadow Finder 9). A config created later goes to the end (a sequence from 100); Admin's reorder numbers them 1, 2, 3… |
+| `monthly_reward_configs.criteria` (jsonb, `{}`) | each title's thresholds, set in Admin. `{}` = not set: **the title is skipped** (never given on missing thresholds) |
+| `monthly_reward_runs` | one row per month: `source` (`node`, or `rails` for the months Rails already handled), `status` (`completed` / `failed`), `attempts`, `last_error`, `configs` (the settings used: the app shows them for that month), `stats`; unique `(year, month)` |
+| `monthly_reward_allocations.run_id` | the run that gave the reward (null for Rails' rewards) |
+| unique `index_monthly_reward_configs_on_metric_type` | one config per title (Rails checks it in Ruby only) |
+| unique `index_monthly_reward_allocations_one_per_month (account_id, year, month)` | one reward per student per month: the last guard against a second reward, from the 2.0 job **or Rails' job** if it were left on |
+
+Every month with a Rails allocation, or a config's `last_processed_*`, gets a `rails` run: the 2.0 job never processes it.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/025-monthly-reward-job
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-025-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | t | owner | t | user; then two STOP lists (expected: no rows); then information
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the tables' owner: is_owner t)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only): the columns and 4 indexes; duplicate_priorities 0, months_without_run 0, node_runs 0
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+`up.sql` refuses to run without 024 and to run twice. If `check-before.sql` lists a student with two rewards in one month or
+two configs for one title, `up.sql` cannot create the unique index and stops, changing nothing: decide about those rows first
+(nothing is deleted by the change).
+
+**Turning the job on** (after 025, in this order):
+1. Stop Rails' Sidekiq job `processing_monthly_rewards` (MonthlyRewardDistributionWorker).
+2. Deploy the API with `MONTHLY_REWARDS_ENABLED` unset: Admin › Monthly Rewards › Job & thresholds works, nothing is given.
+3. Set each title's thresholds (titles without them are skipped) and the order; keep Best Focused Student and Improver of the
+   Month **inactive** (provisional); check a **Preview** of last month.
+4. Set `MONTHLY_REWARDS_ENABLED=true` and restart. The job checks every 10 minutes and gives last month (India time) once;
+   "Process … now" in Admin does it at once. A failure saves nothing and is tried again (5 attempts; then "Process now").
+
+Undo: `down.sql`. It removes what `up.sql` added only while the 2.0 job has written nothing (no `node` run, no allocation with
+a run); otherwise it stops and changes nothing. Thresholds and the order set in Admin are lost by an undo.
+
+### How it was tested
+
+`check-before`, `up` without 024 (refused), `up` refused on a student with two rewards in a month (nothing changed), `up`, `verify`
+(the `rails` runs of the Rails months), a second `up` (refused), a config created afterwards (end of the order), a second
+reward in a month refused by the index, `down`, `up` again, and `down` refused after a `node` run, on a database with the Rails
+schema. On the e2e databases (every change 001–025): the whole e2e suite, with `test/monthly-job.e2e-spec.ts` (9 tests).
+Not yet run on a copy of the Dev or prod data.

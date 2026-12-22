@@ -66,6 +66,7 @@ import { GuestDefaultsService } from './guest/guest-defaults.service';
 import { GuestService } from './guest/guest.service';
 import { MonthlyAchievementsController } from './achievements/monthly-achievements.controller';
 import { MonthlyAchievementsService } from './achievements/monthly-achievements.service';
+import { MonthlyJobService } from './achievements/monthly-job.service';
 
 /**
  * The app API (/api/v1): what the Tedix app calls. Separate from the admin API (/admin/api):
@@ -117,6 +118,7 @@ import { MonthlyAchievementsService } from './achievements/monthly-achievements.
     CollectionService,
     SharingService,
     MonthlyAchievementsService,
+    MonthlyJobService,
     CurriculumService,
     GuestAccountsRepository,
     GuestDefaultsService,
@@ -124,6 +126,6 @@ import { MonthlyAchievementsService } from './achievements/monthly-achievements.
     GuestService,
   ],
   // The admin panel's App Users reuse the account rules and flows of the app (one implementation of each).
-  exports: [XpService, AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, StripeCustomerService, GuestAccountsRepository],
+  exports: [XpService, AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, StripeCustomerService, GuestAccountsRepository, MonthlyJobService],
 })
 export class AppApiModule {}

@@ -83,11 +83,14 @@ export const titleSchema = z.object({
   earned: z.boolean().meta({ description: 'Won in the period' }),
   highlight: z.boolean().meta({ description: 'Show it in colour (earned in the period); the others in black and white' }),
   earnedCount: z.number().int().meta({ description: 'Times won in the period (0 or 1 for a month)' }),
-  offered: z.boolean().nullable().meta({ description: 'Current month: the title is active (it can be won). null for past months' }),
-  prize: prize.nullable().meta({
-    description: 'Current month: today\'s active prize. Past months: the prize actually won (kept with the reward); null for titles not won. Year view: null',
+  offered: z.boolean().nullable().meta({
+    description: 'The title was active that month: the current month (today\'s settings) and months the 2.0 job processed (its copy). null for months of the previous app and year views',
   }),
-  criteria: z.record(z.string(), z.unknown()).nullable().meta({ description: 'The month\'s thresholds (null until thresholds are configured)' }),
+  prize: prize.nullable().meta({
+    description:
+      'Won: the prize actually won (kept with the reward). Not won: the month\'s prize when known (the current month: today\'s; a month the 2.0 job processed: its copy), else null (months of the previous app: no copy of their settings). Year view: null',
+  }),
+  criteria: z.record(z.string(), z.unknown()).nullable().meta({ description: 'The month\'s thresholds when known (same rule as prize, also for won titles); null otherwise', example: { minRuns: 3, minXp: 150 } }),
   reward: rewardSchema.nullable().meta({ description: 'Month: the student\'s reward for this title. Year: the latest one' }),
   wins: z.array(rewardSchema).meta({ description: 'Every reward of this title in the period, newest first' }),
 });

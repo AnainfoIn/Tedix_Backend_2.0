@@ -1,6 +1,6 @@
 # XP and Monthly Rewards: rules, gaps, and the designs of changes 023 (XP history events), 024 (monthly XP collection) and 025 (monthly job)
 
-Status: **review draft, revision 8** (step 2, the monthly titles API, implemented: §7; the job's db change renumbered 025). Revision 7 (reward event XP locked in Admin, the 50 XP fixed in code, §5.3 / §6.5; revision 6: Booster removed, §1.2; final audit §6). Revision 5: (XP rules at a glance §0 and the XP tracking implementation plan §5 added; monthly
+Status: **review draft, revision 9** (step 2b, the monthly job and Admin thresholds, implemented: §8). Revision 8: step 2, the monthly titles API (§7), the job's db change renumbered 025. Revision 7 (reward event XP locked in Admin, the 50 XP fixed in code, §5.3 / §6.5; revision 6: Booster removed, §1.2; final audit §6). Revision 5: (XP rules at a glance §0 and the XP tracking implementation plan §5 added; monthly
 rewards db change renumbered 024; revision 4: data review §2c, Booster kept §1.2)
 
 **Decision (22 Dec): old XP data is preserved as it is, never corrected or back-filled. From now on every XP change
@@ -168,7 +168,7 @@ an advisory lock or a "has award" check.
 |---|---|---|
 | 1 | **XP tracking (§5)**: `XpService.awardReward`; Shadow fallback, Campaign prize, TIP prize and the inactivity penalty through `XpService`; db change **023** (the event rows) | history added; amounts and timing unchanged |
 | 2 | **Monthly titles app API** (all titles, filters, details, tap to collect, gift claim, popup), §7, db change **024** (collection columns) | no (new) |
-| 2b | Monthly job and Admin thresholds, §3–4, db change **025** | no (new) |
+| 2b | **Monthly job and Admin thresholds**, §3–4 and §8, db change **025** | no (new; off until `MONTHLY_REWARDS_ENABLED=true`) |
 | 3 | Campaign and TIP XP prizes become **tap to collect**, together with the FE | yes: coordinate with FE |
 | 1b | **Booster removed** from Node 2.0 (§1.2, decision of 22 Dec): Shield is the only multiplier | no visible change (no Booster runs) |
 
@@ -363,6 +363,10 @@ Thresholds are stored per config (`criteria`, below) and edited in Admin. Propos
 ---
 
 ## 4. Database change 025: monthly job (design, step 2b; was numbered 024)
+
+> **As implemented (§8):** the XP collection columns moved to 024; `priority` is an integer with a sequence default (a config
+> created later goes to the end); runs have the statuses `completed` / `failed` only (a month is written in one transaction,
+> so a running state is never saved). The final scripts are in `db/changes/025-monthly-reward-job/` and docs/DB_CHANGES.md.
 
 Folder `db/changes/025-monthly-rewards/` (requires 023 and 024) with `check-before.sql`, `up.sql`, `verify.sql`, `down.sql`, and a section in
 `docs/DB_CHANGES.md`, like 019–022. `@kind additive`: Rails keeps working (it ignores new columns and the new table).
@@ -625,3 +629,45 @@ are step 2b (db change 025). APP_API.md "Monthly titles (Achievements)" document
   Without it, reading works and collect answers 503.
 - **Tests**: `monthly-achievements.rules.spec.ts` (range and India-time edges, statuses, schemas and examples);
   `test/monthly-achievements.e2e-spec.ts` (13 tests, with and without 024).
+
+---
+
+## 8. Step 2b: monthly job and Admin thresholds (implemented and tested locally, 22 Dec; not committed, 025 not applied)
+
+- **Rules** `app-api/achievements/monthly-job.rules.ts` (+ spec): the thresholds of each title (`CRITERIA`, with the §2c
+  proposals as "proposed" values only: nothing is saved by default), their validation, the per-title score and ranking, and
+  `selectWinners` (priority order, strict `winnerCount` cap, one reward per student per month, titles inactive or without
+  valid thresholds skipped). Tie-breakers: the title's own (table below), then less time, earlier last session, account id.
+- **Job** `app-api/achievements/monthly-job.service.ts`: every 10 minutes when `MONTHLY_REWARDS_ENABLED=true` and 025 is
+  applied; only last month (India time), once (a `completed` run), under an advisory lock. One transaction writes the run
+  (with the settings used and stats), the allocations (a copy of the prize; the gift's image attached; status pending: XP is
+  collected by the student, §7; gifts claimed), the winners' popup flag and Rails' `last_processed_*`. A failure saves nothing,
+  is recorded (`failed`, attempts, last error) and tried again up to 5 attempts; "Process now" in Admin goes on after that.
+  No XP is credited by the job.
+- **Counting** (as the data review, §2b): completed sessions by `completed_at` India time; Lessons, Puzzle Mix, Training
+  Arena (arena_type 0, no campaign), Weekly Challenge; Periodic/Special Arena not counted; base XP of the answers; eligible =
+  student role, verified, regular status, not blacklisted, not suspended on the run day, not a guest.
+
+| Title | Score (metric_value) | Thresholds | Tie-breaker |
+|---|---|---|---|
+| Best Achiever | XP | minXp, minActiveDays | active days |
+| Training Champion | training XP | minRuns, minXp | runs |
+| Finest Weekly Challenger | weekly XP | minChallenges, minXp | challenges |
+| Best Puzzle Mixer | Puzzle Mix XP | minRuns, minXp | runs |
+| Performer of the Month | lesson XP | minLessons (distinct), minXp | first-try %, distinct lessons |
+| Best Focused Student *(provisional)* | first-try % | minAnswers, minFirstTryPercent | answers |
+| Improver of the Month *(provisional)* | growth % | minPreviousXp, minXp, minGrowthPercent | XP |
+| Most Consistent | active days | minActiveDays | XP |
+| Best Shadow Finder | Shadows unlocked | minShadows | the first to reach them |
+
+- **Admin** `admin/monthly-job/` (`/admin/api/monthly_reward_job`: overview, `PUT configs/{id}/criteria`, `PUT order`,
+  `GET preview`, `POST process`) and the **Job & thresholds** tab of Monthly Rewards (`monthlyJob.tsx`): the job's state, the
+  titles with their order and thresholds (editor with "Use proposed values"), Preview, runs. The metric hints of the Admin
+  pages now describe the 2.0 calculation ("Challenger of the Month" shown as Most Consistent).
+- **App** (§7): for a month the 2.0 job processed, `prize`, `criteria` and `offered` come from the run's copy for every title
+  (today's settings are still never used for past months); Rails months unchanged; the current month shows thresholds too.
+- **Tests**: `monthly-job.rules.spec.ts`; `test/monthly-job.e2e-spec.ts` (thresholds and order in Admin, Preview saves nothing,
+  off by default, a failure recorded and retried, two runs at once give the month once, India-time month edges, ineligible
+  students and arena attempts not counted, the app shows the run's settings after a config change, XP collected through XpService).
+- **Before turning it on**: docs/DB_CHANGES.md 025 "Turning the job on" (stop Rails' job first). Re-run the data review on
+  production-like data and confirm concerns 1–2 of §2c (Training and Weekly XP) before activating those titles.
