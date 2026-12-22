@@ -4,7 +4,7 @@ import { throwIfErrors } from '../../common/validation-error';
 import { PrismaService } from '../../prisma/prisma.service';
 import { isGift, METRIC_KEYS, metricKeyOf, Ym, ymAt, ymIndex } from '../../app-api/achievements/monthly-achievements.rules';
 import { CRITERIA, criteriaErrors, MAX_JOB_ATTEMPTS, PROPOSED_ORDER, PROPOSED_WINNERS, proposedCriteria, validCriteria } from '../../app-api/achievements/monthly-job.rules';
-import { monthlyJobEnabled, MonthlyJobService } from '../../app-api/achievements/monthly-job.service';
+import { MonthlyJobService } from '../../app-api/achievements/monthly-job.service';
 
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
 
@@ -26,20 +26,22 @@ export class MonthlyJobAdminService {
   async overview() {
     const ready = await this.job.ready();
     const due = this.job.dueMonth();
-    if (!ready) return { enabled: monthlyJobEnabled(), ready, dueMonth: due, dueRun: null, maxAttempts: MAX_JOB_ATTEMPTS, titles: [], runs: [] };
-    const [configs, runs] = await Promise.all([
+    if (!ready) return { ready, dueMonth: due, dueRun: null, maxAttempts: MAX_JOB_ATTEMPTS, missingThresholds: [], titles: [], runs: [] };
+    const [configs, missingThresholds, runs] = await Promise.all([
       this.job.configs(this.prisma),
+      this.job.missingThresholds(),
       this.prisma.$queryRaw<Record<string, unknown>[]>`
         SELECT id, year, month, source, status, attempts, started_at AS "startedAt", finished_at AS "finishedAt", last_error AS "lastError", stats
           FROM monthly_reward_runs ORDER BY year DESC, month DESC LIMIT 36`,
     ]);
     const runList = runs.map((r) => ({ ...r, id: Number(r.id), year: Number(r.year), month: Number(r.month), attempts: Number(r.attempts) }));
     return {
-      enabled: monthlyJobEnabled(),
       ready,
       dueMonth: due,
       dueRun: runList.find((r) => r.year === due.year && r.month === due.month) ?? null,
       maxAttempts: MAX_JOB_ATTEMPTS,
+      // Active titles without thresholds: the job gives nothing until they are set.
+      missingThresholds,
       titles: configs.map((c) => {
         const key = metricKeyOf(c.metricType)!;
         return {
@@ -149,10 +151,11 @@ export class MonthlyJobAdminService {
     };
   }
 
-  /** "Process last month now": the job's run for last month (also one that gave up). Refused while the job is off. */
+  /** "Process last month now": the job's run for last month (also one that gave up). Refused while an active title has no thresholds. */
   async processNow() {
     await this.ready();
-    if (!monthlyJobEnabled()) throw new ConflictException('The monthly rewards job is off (MONTHLY_REWARDS_ENABLED is not true): stop Rails\' monthly job first, then turn it on.');
+    const missing = await this.job.missingThresholds();
+    if (missing.length) throw new ConflictException(`Set the thresholds of every active title first (missing: ${missing.join(', ')}).`);
     const outcome = await this.job.process(this.job.dueMonth(), { manual: true }).catch((e: Error) => {
       throw new ConflictException(`Last month could not be processed: ${e.message}`);
     });

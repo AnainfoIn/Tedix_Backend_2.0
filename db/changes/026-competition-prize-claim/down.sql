@@ -1,8 +1,8 @@
 -- 026 Undo: removes the two columns and the index of both prize tables, only while no prize has been claimed in the app
 -- (the link to the XP history would be lost). If a student already claimed an XP prize, this stops with an error and
 -- changes nothing.
--- Before an undo, turn COMPETITION_XP_CLAIM off; after it, the 2.0 API credits competition XP automatically again and
--- refuses app XP claims (503 NEEDS_DB_CHANGE). XP prizes left pending meanwhile are listed by check-before.sql and stay
+-- After an undo, the 2.0 API credits new competition XP automatically again and refuses app XP claims (503
+-- NEEDS_DB_CHANGE). XP prizes left pending meanwhile are listed by check-before.sql and stay
 -- pending. Restart the API afterwards (it remembers that 026 was there).
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f down.sql
 BEGIN;

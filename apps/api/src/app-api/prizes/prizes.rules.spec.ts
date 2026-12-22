@@ -1,7 +1,6 @@
 import { PRIZE_EXAMPLES } from './prizes.examples';
 import {
   competitionPrizeStatus,
-  competitionXpClaimEnabled,
   formatPrizeId,
   matchesFilter,
   monthlyPrizeStatus,
@@ -55,7 +54,7 @@ describe('monthly prize status', () => {
   ])('%s', (_name, row, expected) => expect(monthlyPrizeStatus(row)).toBe(expected));
 });
 
-describe('filters and settings', () => {
+describe('filters and queries', () => {
   it('to_claim, claimed (done) and all', () => {
     const all: PrizeStatus[] = ['to_claim', 'credited', 'claimed', 'shipped', 'delivered', 'not_claimable'];
     expect(all.filter((s) => matchesFilter(s, 'to_claim'))).toEqual(['to_claim']);
@@ -65,20 +64,6 @@ describe('filters and settings', () => {
 
   it('XP amounts: positive whole numbers only', () => {
     expect([40, '40', 0, -5, 1.5, null, undefined, 'x'].map(validXp)).toEqual([true, true, false, false, false, false, false, false]);
-  });
-
-  it('COMPETITION_XP_CLAIM is off unless true', () => {
-    const before = process.env.COMPETITION_XP_CLAIM;
-    try {
-      for (const [v, on] of [[undefined, false], ['', false], ['false', false], ['1', false], ['true', true], [' TRUE ', true]] as const) {
-        if (v === undefined) delete process.env.COMPETITION_XP_CLAIM;
-        else process.env.COMPETITION_XP_CLAIM = v;
-        expect([v, competitionXpClaimEnabled()]).toEqual([v, on]);
-      }
-    } finally {
-      if (before === undefined) delete process.env.COMPETITION_XP_CLAIM;
-      else process.env.COMPETITION_XP_CLAIM = before;
-    }
   });
 
   it('list queries: defaults, at most 50 per page', () => {

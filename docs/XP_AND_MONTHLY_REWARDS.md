@@ -1,6 +1,6 @@
 # XP and Monthly Rewards: rules, gaps, and the designs of changes 023 (XP history events), 024 (monthly XP collection) and 025 (monthly job)
 
-Status: **review draft, revision 11** (Competition Prizes and Monthly Prizes: one claim standard, competition XP claimed with `COMPETITION_XP_CLAIM`, db change 026: §10). Revision 10: the nine titles redesigned and agreed, a student can win several titles (§9). Revision 9: step 2b, the monthly job and Admin thresholds (§8). Revision 8: step 2, the monthly titles API (§7), the job's db change renumbered 025. Revision 7 (reward event XP locked in Admin, the 50 XP fixed in code, §5.3 / §6.5; revision 6: Booster removed, §1.2; final audit §6). Revision 5: (XP rules at a glance §0 and the XP tracking implementation plan §5 added; monthly
+Status: **review draft, revision 11** (Competition Prizes and Monthly Prizes: one claim standard, competition XP claimed once db change 026 is applied; no feature switches: §10). Revision 10: the nine titles redesigned and agreed, a student can win several titles (§9). Revision 9: step 2b, the monthly job and Admin thresholds (§8). Revision 8: step 2, the monthly titles API (§7), the job's db change renumbered 025. Revision 7 (reward event XP locked in Admin, the 50 XP fixed in code, §5.3 / §6.5; revision 6: Booster removed, §1.2; final audit §6). Revision 5: (XP rules at a glance §0 and the XP tracking implementation plan §5 added; monthly
 rewards db change renumbered 024; revision 4: data review §2c, Booster kept §1.2)
 
 **Decision (22 Dec): old XP data is preserved as it is, never corrected or back-filled. From now on every XP change
@@ -30,8 +30,8 @@ credited; Shadow fallback, Campaign and TIP XP move to the common XP function in
 | Share | 10 | first share of an item | no | at once | once per item |
 | Guest AHA | 50 | guest solves the AHA exercise | no | at once | once per account |
 | Shadow fallback | 50 | Shadow claim when no Shadow is left | no | at the claim (tap) | session `shadow_unlocked` |
-| Campaign XP prize | set by Admin | campaign results | no | **claim** with `COMPETITION_XP_CLAIM` (026); else at results | allocation `credited_at` + one history row (§10) |
-| TIP XP prize | set by Admin | Admin finalizes the TIP | no | **claim** with `COMPETITION_XP_CLAIM` (026); else at finalize | allocation `credited_at` + one history row (§10) |
+| Campaign XP prize | set by Admin | campaign results | no | **claim** once 026 is applied; else at results | allocation `credited_at` + one history row (§10) |
+| TIP XP prize | set by Admin | Admin finalizes the TIP | no | **claim** once 026 is applied; else at finalize | allocation `credited_at` + one history row (§10) |
 | Monthly XP prize | set by Admin | monthly job | no | **claim** (Monthly Prizes, or the older collect) | allocation `collected_at` + one history row |
 | Inactivity | −100 (never below 0) | sign-in after 7+ days away | no | at sign-in | once per absence |
 
@@ -168,7 +168,7 @@ an advisory lock or a "has award" check.
 |---|---|---|
 | 1 | **XP tracking (§5)**: `XpService.awardReward`; Shadow fallback, Campaign prize, TIP prize and the inactivity penalty through `XpService`; db change **023** (the event rows) | history added; amounts and timing unchanged |
 | 2 | **Monthly titles app API** (all titles, filters, details, tap to collect, gift claim, popup), §7, db change **024** (collection columns) | no (new) |
-| 2b | **Monthly job and Admin thresholds**, §3–4 and §8, db change **025** | no (new; off until `MONTHLY_REWARDS_ENABLED=true`) |
+| 2b | **Monthly job and Admin thresholds**, §3–4 and §8, db change **025** | no (new; waits until every active title has thresholds) |
 | 3 | Campaign and TIP XP prizes become **tap to collect**, together with the FE | yes: coordinate with FE |
 | 1b | **Booster removed** from Node 2.0 (§1.2, decision of 22 Dec): Shield is the only multiplier | no visible change (no Booster runs) |
 
@@ -244,7 +244,7 @@ with two rewards in a month; no config sharing a metric; none stuck in processin
    at this size one student changes everything. Thresholds are kept in natural units, which do not drift with
    participation, and stay editable in Admin.
 3. **Re-run the same review on production-like data** (2–3 months, read-only, run by you) before
-   `MONTHLY_REWARDS_ENABLED` is switched on, and adjust the defaults in Admin if needed.
+   the job's thresholds are set (it gives nothing until then), and adjust the defaults in Admin if needed.
 
 ### Calculation concerns found
 
@@ -311,7 +311,7 @@ Achiever) takes the most active student, and the next places go to others.
 - **Best Focused Student (provisional):** the candidate needs enough answers for a rate to mean something (60) and a
   rate clearly above this data's median (52–58%). **Not final** until the "first try" calculation (§2b) is approved and
   validated on real data. Its config should stay **inactive** until then: the existing Best Focused Student config is
-  **active** (gift, 5 winners), so it must be deactivated in Admin before `MONTHLY_REWARDS_ENABLED` is switched on.
+  **active** (gift, 5 winners), so it must be deactivated in Admin before the thresholds are set (the job runs once every active title has them).
 - **Improver of the Month (provisional):** needs a real base the month before (200 XP), a real month now (300 XP) and
   a clear growth (+25%), so that 10 → 100 XP never wins. Only one candidate in this data, with negative growth:
   **not final**; keep the config **inactive** until validated on production-like data.
@@ -321,8 +321,8 @@ db change), with Best Focused Student and Improver left inactive.
 
 ## 3. Monthly rewards flow (approved decisions applied)
 
-- **Job:** Node, behind env `MONTHLY_REWARDS_ENABLED=true` (off by default). The Rails Sidekiq job
-  `processing_monthly_rewards` must be disabled first. A check every 10 minutes; a run takes a Postgres advisory lock, so
+- **Job:** Node, no switch (22 Dec: Rails is no longer running). It gives nothing while an active title has no thresholds,
+  so a month is never given half set up. The Rails Sidekiq job `processing_monthly_rewards` stays off. A check every 10 minutes; a run takes a Postgres advisory lock, so
   one instance works at a time.
 - **Which month:** only the previous India-time month, once it has ended. Months already handled (a run row exists,
   including the backfilled Rails months) are never processed again. A failed run is retried by the job; an admin can also
@@ -460,10 +460,11 @@ belongs to 023 and stays). Rails data is never touched (the cleared `processing`
 
 ### 4.6 Order of deployment
 
-1. Disable the Rails `processing_monthly_rewards` Sidekiq job.
+1. Keep the Rails `processing_monthly_rewards` Sidekiq job off (Rails is no longer running).
 2. Run `check-before.sql`, resolve anything listed, apply `up.sql`, run `verify.sql`.
-3. Deploy Node with `MONTHLY_REWARDS_ENABLED` unset (APIs and Admin work, nothing is allocated).
-4. Set thresholds in Admin, review a Preview, then set `MONTHLY_REWARDS_ENABLED=true`.
+3. Deploy Node (APIs and Admin work; nothing is allocated while an active title has no thresholds).
+4. Set thresholds in Admin (or Apply proposed settings) and review a Preview: the job gives last month within 10 minutes once
+   every active title has them (or at once with "Process now").
 
 ---
 
@@ -632,14 +633,14 @@ are step 2b (db change 025). APP_API.md "Monthly titles (Achievements)" document
 
 ---
 
-## 8. Step 2b: monthly job and Admin thresholds (implemented and tested locally, 22 Dec; not committed, 025 not applied)
+## 8. Step 2b: monthly job and Admin thresholds (implemented and tested locally, 22 Dec; 025 applied and verified on the local DB `tedix_dev_baseline_20261210` only, not on Dev or production)
 
 - **Rules** `app-api/achievements/monthly-job.rules.ts` (+ spec): the thresholds of each title (`CRITERIA`, with the §2c
   proposals as "proposed" values only: nothing is saved by default), their validation, the per-title score and ranking, and
   `selectWinners` (priority order, strict `winnerCount` cap, one reward per student per month, titles inactive or without
   valid thresholds skipped). Tie-breakers: the title's own (table below), then less time, earlier last session, account id.
-- **Job** `app-api/achievements/monthly-job.service.ts`: every 10 minutes when `MONTHLY_REWARDS_ENABLED=true` and 025 is
-  applied; only last month (India time), once (a `completed` run), under an advisory lock. One transaction writes the run
+- **Job** `app-api/achievements/monthly-job.service.ts`: every 10 minutes once 025 is applied and every active title has
+  thresholds (`thresholds_missing` otherwise: nothing written, the month waits); only last month (India time), once (a `completed` run), under an advisory lock. One transaction writes the run
   (with the settings used and stats), the allocations (a copy of the prize; the gift's image attached; status pending: XP is
   collected by the student, §7; gifts claimed), the winners' popup flag and Rails' `last_processed_*`. A failure saves nothing,
   is recorded (`failed`, attempts, last error) and tried again up to 5 attempts; "Process now" in Admin goes on after that.
@@ -724,7 +725,7 @@ Tests: `monthly-job.rules.spec.ts` (every title, building the month, several tit
 (10 tests: each title's winners from seeded activity, several titles for one student, time-up runs counted and exited runs and
 campaign attempts not, India-time edges, Apply proposed settings, the same title twice refused).
 
-## 10. Step 3: Competition Prizes and Monthly Prizes, one claim standard (implemented and tested locally, 22 Dec; not committed, 026 not applied)
+## 10. Step 3: Competition Prizes and Monthly Prizes, one claim standard (implemented and tested locally, 22 Dec; 026 applied and verified on the local DB `tedix_dev_baseline_20261210` only, not on Dev or production)
 
 Agreed with the FE developer (22 Dec): two prize sections in Achievements, two separate lists with the same claim rules.
 APP_API.md "Competition Prizes and Monthly Prizes" has the calls.
@@ -745,9 +746,9 @@ APP_API.md "Competition Prizes and Monthly Prizes" has the calls.
    after a parent's consent, as before.
 3. A second claim or simultaneous taps: `409 ALREADY_CLAIMED`, nothing added.
 
-**Competition XP and existing flows.** Making competition XP claim-to-receive changes what live students get, so it is behind
-`COMPETITION_XP_CLAIM` (off by default) and needs db change 026. Off: arena results and TIP Finalize credit XP at once as before (listed
-as `credited`). On: they allocate it pending (Finalize answers `waitingForClaim`); the arena result and TIP `myResult` show
+**Competition XP and existing flows.** Claim-to-receive starts when db change 026 is applied (no server switch: Rails is no longer
+running, 22 Dec). Before 026: arena results and TIP Finalize credit XP at once as before (listed as `credited`). With 026: they
+allocate it pending (Finalize answers `waitingForClaim`); the arena result and TIP `myResult` show
 `status: pending`, `canClaim: true` and the `prizeId`. XP credited before (status 4 without `credited_at`) is `credited` and can never
 be claimed again. Pending XP that Rails left uncredited (status 0 in a finished competition) would become claimable: 026's
 `check-before.sql` lists such rows.

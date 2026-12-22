@@ -2,7 +2,8 @@
  * End-to-end tests of the monthly rewards job (db change 025) against a real Postgres: thresholds and order set in Admin,
  * a Preview that saves nothing, the job processing last month once with the nine titles (India time boundaries, eligible
  * students only, runs stopped by the time limit counted, Periodic/Special Arena attempts never counted, several titles for
- * one student, strict caps, titles without thresholds skipped),
+ * one student, strict caps, titles without thresholds skipped), no switch: the job waits until every active title has
+ * thresholds,
  * a failure saved as a failed run and retried, two runs at once giving the month once, the copy of the month's settings
  * shown by the app, and XP still collected through XpService. Dates are relative to today (India time).
  * Needs TEST_DATABASE_URL pointing at a throwaway database.
@@ -102,7 +103,6 @@ describeDb('Monthly rewards job (e2e)', () => {
     process.env.APP_WEB_URL = 'https://app.tedix.test/';
     process.env.MAIL_TRANSPORT = 'memory';
     process.env.STORAGE_SERVICE = 'memory';
-    delete process.env.MONTHLY_REWARDS_ENABLED;
     prisma = new PrismaClient({ datasourceUrl: DB });
     await x('DROP SCHEMA public CASCADE');
     await x('CREATE SCHEMA public');
@@ -212,7 +212,6 @@ describeDb('Monthly rewards job (e2e)', () => {
   }, 180_000);
 
   afterAll(async () => {
-    delete process.env.MONTHLY_REWARDS_ENABLED;
     await app?.close();
     await prisma?.$disconnect();
   });
@@ -232,8 +231,14 @@ describeDb('Monthly rewards job (e2e)', () => {
 
   it('admin: without thresholds every title is skipped; thresholds are validated', async () => {
     const o = (await admin.get('/monthly_reward_job')).body.data;
-    expect(o).toMatchObject({ enabled: false, ready: true, dueMonth: due, dueRun: null });
+    expect(o).toMatchObject({ ready: true, dueMonth: due, dueRun: null });
     expect(o.titles).toHaveLength(9);
+    expect([...o.missingThresholds].sort()).toEqual([...ORDER].sort());
+    // No switch: the job waits until every active title has thresholds (nothing given, the month stays open).
+    expect(await job.tick()).toEqual({ status: 'skipped', ...due, reason: 'thresholds_missing' });
+    const refused = await admin.post('/monthly_reward_job/process');
+    expect([refused.status, refused.body.message]).toEqual([409, expect.stringMatching(/thresholds of every active title/)]);
+    expect(await q('SELECT id FROM monthly_reward_runs')).toEqual([]);
     expect(o.titles.every((t: any) => t.criteria === null && t.criteriaReady === false)).toBe(true);
     const p = (await admin.get(`/monthly_reward_job/preview?year=${due.year}&month=${due.month}`)).body.data;
     expect(p.titles.every((t: any) => t.skipped === 'no_thresholds' && t.winners.length === 0)).toBe(true);
@@ -244,6 +249,9 @@ describeDb('Monthly rewards job (e2e)', () => {
     expect((await admin.put('/monthly_reward_job/configs/999999/criteria', { criteria: {} })).status).toBe(404);
     const grade = await admin.put(`/monthly_reward_job/configs/${configs.performer_of_month}/criteria`, { criteria: { minLessons: 4, minAverageGrade: 7.5 } });
     expect([grade.status, grade.body.errors]).toEqual([200, undefined]);
+    // One title set, eight still missing: still waiting.
+    expect((await admin.get('/monthly_reward_job')).body.data.missingThresholds).toHaveLength(8);
+    expect(await job.tick()).toEqual({ status: 'skipped', ...due, reason: 'thresholds_missing' });
   });
 
   it('admin: "Apply proposed settings" sets the agreed thresholds, winner counts and order (prizes and Active untouched)', async () => {
@@ -279,14 +287,8 @@ describeDb('Monthly rewards job (e2e)', () => {
     expect((await admin.get('/monthly_reward_job/preview?year=2030&month=1')).status).toBe(422);
   });
 
-  it('off by default: nothing processed; Process now refused', async () => {
-    expect(await job.tick()).toEqual({ status: 'skipped', ...due, reason: 'disabled' });
-    expect((await admin.post('/monthly_reward_job/process')).status).toBe(409);
-    expect(await q('SELECT id FROM monthly_reward_runs')).toEqual([]);
-  });
-
   it('a failure saves nothing, is recorded, and is tried again', async () => {
-    process.env.MONTHLY_REWARDS_ENABLED = 'true';
+    expect((await admin.get('/monthly_reward_job')).body.data.missingThresholds).toEqual([]);
     await x('ALTER TABLE account_shadows RENAME TO account_shadows_away');
     try {
       expect(await job.tick()).toBeNull();
@@ -372,7 +374,7 @@ describeDb('Monthly rewards job (e2e)', () => {
 
   it('admin: the runs and the month in the overview; the Preview counts the given titles', async () => {
     const o = (await admin.get('/monthly_reward_job')).body.data;
-    expect(o.enabled).toBe(true);
+    expect(o.missingThresholds).toEqual([]);
     expect(o.dueRun).toMatchObject({ ...due, source: 'node', status: 'completed', attempts: 2 });
     expect(o.runs[0].stats.winners).toBe(12);
     const p = (await admin.get(`/monthly_reward_job/preview?year=${due.year}&month=${due.month}`)).body.data;

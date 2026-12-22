@@ -7,7 +7,6 @@ import { StorageService } from '../../storage/storage.service';
 import { AppError } from '../common/app-error';
 import { claimSchema } from '../tip-competitions/tip-competitions.schemas';
 import { REWARD_XP_KEYS, XpService } from '../xp/xp.service';
-import { competitionXpClaimEnabled } from './prizes.rules';
 
 type Tx = Prisma.TransactionClient;
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
@@ -46,11 +45,11 @@ export const PRIZE_TABLES = {
 export type PrizeTable = keyof typeof PRIZE_TABLES;
 
 /**
- * db change 026 is applied and COMPETITION_XP_CLAIM=true: a new Periodic / Special Arena or TIP XP prize is allocated
- * pending (no XP, no history row) and credited when the student claims it. Otherwise it is credited at once, as before.
+ * db change 026 is applied: a new Periodic / Special Arena or TIP XP prize is allocated pending (no XP, no history row)
+ * and credited when the student claims it. Before 026 (no claim columns) it is credited at once, as before.
  */
 export async function competitionXpPending(prisma: Pick<PrismaService, '$queryRawUnsafe'>) {
-  return competitionXpClaimEnabled() && (await hasDbChange(prisma, 'competitionPrizeClaim'));
+  return hasDbChange(prisma, 'competitionPrizeClaim');
 }
 
 /**

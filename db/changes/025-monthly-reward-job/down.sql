@@ -15,7 +15,13 @@ END $$;
 DROP INDEX IF EXISTS index_monthly_reward_allocations_one_per_title;
 ALTER TABLE monthly_reward_allocations DROP COLUMN run_id;
 DROP TABLE monthly_reward_runs;
-DROP INDEX IF EXISTS index_monthly_reward_configs_on_metric_type;
+-- Only the index 025 created (its comment says so); Rails' own index of that name (most databases) is kept.
+DO $$
+BEGIN
+  IF obj_description(to_regclass('index_monthly_reward_configs_on_metric_type'), 'pg_class') = 'created by db change 025' THEN
+    DROP INDEX index_monthly_reward_configs_on_metric_type;
+  END IF;
+END $$;
 ALTER TABLE monthly_reward_configs DROP CONSTRAINT monthly_reward_configs_priority;
 ALTER TABLE monthly_reward_configs DROP COLUMN criteria, DROP COLUMN priority;
 DROP SEQUENCE IF EXISTS monthly_reward_configs_priority_seq;

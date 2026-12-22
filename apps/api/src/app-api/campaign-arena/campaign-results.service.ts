@@ -197,7 +197,7 @@ export class CampaignResultsService implements OnModuleInit, OnModuleDestroy {
       UNION SELECT l.account_id FROM campaign_leaderboards l LEFT JOIN accounts a ON a.id = l.account_id
              WHERE l.campaign_id = ${campaignId} AND (a.id IS NULL OR a.status = ${ACCOUNT_DELETED})`;
     const winners = chooseWinners(usable.map((r) => ({ id: BigInt(r.id), rewardType: Number(r.reward_type), winnerCount: Number(r.winner_count) })), candidates, excluded.map((e) => BigInt(e.account_id)));
-    // COMPETITION_XP_CLAIM with db change 026: XP prizes wait for the student's claim (Competition Prizes); otherwise credited now.
+    // With db change 026, XP prizes wait for the student's claim (Competition Prizes); before it, credited now.
     const xpPending = await competitionXpPending(this.prisma);
     const rewardOf = new Map(usable.map((r) => [String(r.id), r]));
     // Accounts are locked in one order, so two campaigns closing at once cannot wait for each other.

@@ -640,7 +640,7 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect(await q(`SELECT 1 FROM arena_sessions WHERE campaign_id = ${id}`)).toEqual([]);
   });
 
-  it('closing: the official leaderboard from the best attempts, winners passed on, XP credited, all of it once', async () => {
+  it('closing: the official leaderboard from the best attempts, winners passed on, XP pending until claimed, all of it once', async () => {
     await x(`INSERT INTO reward_gifts (id, name, description, created_at, updated_at) VALUES (1, 'Headphones', 'd', ${NOW}, ${NOW})`);
     await x(`INSERT INTO active_storage_blobs (id, key, filename, content_type, byte_size, checksum, service_name, created_at) VALUES (901, 'gift-key', 'gift.png', 'image/png', 10, 'x', 'local', ${NOW})`);
     await x(`INSERT INTO active_storage_attachments (name, record_type, record_id, blob_id, created_at) VALUES ('image', 'BxBlockEducationalGamification::RewardGift', 1, 901, ${NOW})`);
@@ -679,10 +679,17 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     const prizes = await q(`SELECT account_id, reward_type, prize_type, status, xp_amount, rank, reward_gift_name FROM campaign_reward_allocations WHERE campaign_id = ${id} ORDER BY reward_type`);
     expect(prizes.map((p: any) => [nameOf[String(p.account_id)], p.reward_type, p.prize_type, p.status, p.xp_amount, p.reward_gift_name])).toEqual([
       ['eva', 0, 0, 0, null, 'Headphones'], // the gift waits for the address
-      ['fay', 1, 1, 4, 40, null], // Quick Solver: eva is faster but has a prize
-      ['gus', 2, 1, 4, 40, null], // the longest streak of those left
-      ['hal', 3, 1, 4, 40, null],
+      ['fay', 1, 1, 0, 40, null], // Quick Solver: eva is faster but has a prize
+      ['gus', 2, 1, 0, 40, null], // the longest streak of those left
+      ['hal', 3, 1, 0, 40, null],
     ]);
+    // XP prizes are pending (db change 026): nothing is credited until each winner claims it.
+    for (const w of ['eva', 'fay', 'gus', 'hal', 'pay', 'ivy']) expect([w, (await account(w)).total_xp - xp[w]]).toEqual([w, 0]);
+    expect((await item('periodic', 'gus', id)).result.prize).toMatchObject({ rewardType: 'FIVE_IN_A_ROW', type: 'XP', xpAmount: 40, status: 'pending', canClaim: true });
+    for (const w of ['fay', 'gus', 'hal']) {
+      const prizeId = (await item('periodic', w, id)).result.prize.prizeId;
+      expect([w, (await appApi(w).post(`/me/competition-prizes/${prizeId}/claim`, {})).status]).toEqual([w, 200]);
+    }
     for (const [w, plus] of [['eva', 0], ['fay', 40], ['gus', 40], ['hal', 40], ['pay', 0], ['ivy', 0]] as const) expect([w, (await account(w)).total_xp - xp[w]]).toEqual([w, plus]);
     // Each XP prize has its XP history row (the allocation as source), never multiplied; the gift has none.
     const prizeXp = await q(`SELECT ap.account_id, ap.xp, ap.accounts_booster_id, ap.metadata FROM bx_block_educational_gamification_accounts_event_points ap
@@ -716,10 +723,8 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect((await item('periodic', 'eva', id)).result.prize).toMatchObject({ status: 'shipped', trackingNumber: 'RO123' });
   }, 60_000);
 
-  it('with COMPETITION_XP_CLAIM: XP prizes are allocated pending (no XP, no history row) and credited once when claimed', async () => {
-    const before = process.env.COMPETITION_XP_CLAIM;
-    process.env.COMPETITION_XP_CLAIM = 'true';
-    try {
+  it('XP prizes are allocated pending (no XP, no history row) and credited once when claimed', async () => {
+    {
       const id = await liveCampaign('Claim mode', 'periodic', [1, 2]);
       await x(`UPDATE campaign_rewards SET xp_amount = 35 WHERE campaign_id = ${id}`);
       await play('periodic', 'eva', id, 1, 20, false, 150);
@@ -749,9 +754,6 @@ describeDb('Periodic and Special Arena (e2e)', () => {
       expect((await history()).map((h: any) => [Number(h.account_id), h.xp, h.metadata.source_id])).toEqual([[accountIds.eva, 35, Number(evaPrize.id)]]);
       expect((await item('periodic', 'eva', id)).result.prize).toMatchObject({ status: 'credited', canClaim: false });
       expect((await account('fay')).total_xp).toBe(xp0.fay); // fay has not claimed hers
-    } finally {
-      if (before === undefined) delete process.env.COMPETITION_XP_CLAIM;
-      else process.env.COMPETITION_XP_CLAIM = before;
     }
   }, 60_000);
 
@@ -771,7 +773,7 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect(await results().run()).toBeGreaterThanOrEqual(3);
     for (const id of [railsClosed, byAdmin, empty]) expect((await q(`SELECT status, leaderboard_finalized AS f FROM campaigns WHERE id = ${id}`))[0]).toEqual({ status: 2, f: true });
     expect(await q(`SELECT account_id, rank FROM campaign_reward_allocations WHERE campaign_id = ${railsClosed}`)).toEqual([{ account_id: BigInt(accountIds.ivy), rank: 2 }]);
-    expect(await item('special', 'ivy', byAdmin)).toMatchObject({ resultStatus: 'FINAL', attempt: { endedReason: 'campaign_closed', score: 10 }, result: { rank: 1, prize: { type: 'XP', status: 'credited' } } });
+    expect(await item('special', 'ivy', byAdmin)).toMatchObject({ resultStatus: 'FINAL', attempt: { endedReason: 'campaign_closed', score: 10 }, result: { rank: 1, prize: { type: 'XP', status: 'pending', canClaim: true } } });
     expect(await q(`SELECT 1 FROM campaign_leaderboards WHERE campaign_id = ${empty}`)).toEqual([]);
     expect(await results().run()).toBe(0);
   });

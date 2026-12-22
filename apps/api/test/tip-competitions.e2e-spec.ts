@@ -233,11 +233,15 @@ describeDb('TIP competitions (e2e)', () => {
     // A list changed by someone else is not finalized.
     expect((await admin.post(`/tip_competitions/${id}/rewards/finalize`, { expectedRewards: 1 })).status).toBe(409);
 
-    // Finalize: XP credited (total and Learning badge), everything locked.
+    // Finalize: everything locked; the XP reward waits for ben's claim (db change 026), then is credited (total and Learning badge).
     const fin = await admin.post(`/tip_competitions/${id}/rewards/finalize`, { expectedRewards: 2 });
-    expect([fin.status, fin.body.data.competition.stage]).toEqual([201, 'finalized']);
-    const [ben] = await q<{ total_xp: number; learning_premium: boolean }>(`SELECT total_xp, learning_premium FROM accounts WHERE id = ${accountIds.ben}`);
-    expect(ben).toEqual({ total_xp: 1040, learning_premium: true });
+    expect([fin.status, fin.body.data.competition.stage, fin.body.result]).toEqual([201, 'finalized', { credited: 0, xp: 0, gifts: 1, waitingForClaim: 1 }]);
+    const benXp = async () => (await q<{ total_xp: number; learning_premium: boolean }>(`SELECT total_xp, learning_premium FROM accounts WHERE id = ${accountIds.ben}`))[0];
+    expect(await benXp()).toEqual({ total_xp: 990, learning_premium: false });
+    const benPrize = (await student('ben').get(`/${id}`)).body.data.myResult;
+    expect(benPrize).toMatchObject({ rewardStatus: 'pending', canClaim: true, prizeId: `tip-${benReward.id}` });
+    expect((await http().post(`/api/v1/me/competition-prizes/${benPrize.prizeId}/claim`).set('Authorization', `Bearer ${tokens.ben}`).send({})).status).toBe(200);
+    expect(await benXp()).toEqual({ total_xp: 1040, learning_premium: true });
     // The XP prize is in the XP history (the allocation as source), once, even when Finalize is asked again below.
     const tipXp = await q(`SELECT ap.xp, ap.metadata FROM bx_block_educational_gamification_accounts_event_points ap
        JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id WHERE ap.account_id = ${accountIds.ben} AND e.key = 'tip_reward_xp'`);
@@ -263,10 +267,8 @@ describeDb('TIP competitions (e2e)', () => {
     expect((await student('cid').post(`/${id}/reward/claim`, claim)).status).toBe(404);
   });
 
-  it('with COMPETITION_XP_CLAIM: finalize leaves XP rewards pending; the student claims them in Competition Prizes, credited once', async () => {
-    const before = process.env.COMPETITION_XP_CLAIM;
-    process.env.COMPETITION_XP_CLAIM = 'true';
-    try {
+  it('finalize leaves XP rewards pending; the student claims them in Competition Prizes, credited once', async () => {
+    {
       const id = await competition('Claim mode tip', { live: true });
       expect((await student('dan').submit(id, 'My tip', image)).status).toBe(201);
       expect((await admin.post(`/tip_competitions/${id}/rewards/close`)).status).toBe(201);
@@ -291,9 +293,6 @@ describeDb('TIP competitions (e2e)', () => {
       expect((await q<{ total_xp: number }>(`SELECT total_xp FROM accounts WHERE id = ${accountIds.dan}`))[0].total_xp).toBe(xp0 + 30);
       expect(await history()).toEqual([{ xp: 30, metadata: { tip_competition_id: Number(id), source_type: 'TipCompetitionRewardAllocation', source_id: Number(row.id), base_xp: 30 } }]);
       expect((await student('dan').get(`/${id}`)).body.data.myResult).toMatchObject({ rewardStatus: 'credited', canClaim: false });
-    } finally {
-      if (before === undefined) delete process.env.COMPETITION_XP_CLAIM;
-      else process.env.COMPETITION_XP_CLAIM = before;
     }
   });
 

@@ -2,19 +2,20 @@
 -- @kind additive
 -- @requires 024 (monthly XP collection), 023 (XP history events)
 --
--- The 2.0 API gives the monthly titles itself (docs/XP_AND_MONTHLY_REWARDS.md §3–4; MonthlyJobService, behind
--- MONTHLY_REWARDS_ENABLED=true). This change adds:
+-- The 2.0 API gives the monthly titles itself (docs/XP_AND_MONTHLY_REWARDS.md §3–4; MonthlyJobService: it runs once this
+-- change is applied and every active title has its thresholds set in Admin). This change adds:
 --   monthly_reward_configs.priority     the order titles are processed and shown in; starts as Rails' order
 --   monthly_reward_configs.criteria     the thresholds of each title, set in Admin ({} = not set: the title is skipped)
 --   monthly_reward_runs                 one row per month processed, with the settings used (shown by the app for that month)
 --   monthly_reward_allocations.run_id   the run that gave the reward (null for Rails' rewards)
---   unique indexes: one config per metric; one reward per student per title per month (a student can win several titles;
---   the last guard against the same title twice, from the 2.0 job or from Rails' job if it were ever left on).
+--   unique indexes: one config per metric (Rails' own index is reused when the database has it); one reward per student
+--   per title per month (a student can win several titles; the last guard against the same title twice, from the 2.0 job
+--   or from Rails' job if it were ever left on).
 -- Every month Rails already handled (an allocation exists, or a config's last_processed_*) gets a 'rails' run: the 2.0
 -- job never processes it again. Stuck `processing` flags are cleared (the 2.0 job does not use them).
 --
 -- Additive: no existing reward, config value or XP is changed (only the stuck flags). Rails ignores the new columns and
--- the new table. STOP Rails' Sidekiq job `processing_monthly_rewards` before turning the 2.0 job on.
+-- the new table. Rails' Sidekiq job `processing_monthly_rewards` must not run (Rails is no longer used).
 --
 --   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f up.sql
 -- Run it as the tables' owner (check-before.sql says). Undo: down.sql.
@@ -33,6 +34,41 @@ BEGIN
   END IF;
 END $$;
 
+-- One config per metric (checked first: the table rewrite below rebuilds every index of the table, which would hide an
+-- invalid one). Rails' own migration (20260825174105_create_monthly_reward_configs) already creates this exact
+-- index on most databases: it is kept and reused as it is. Created here only where it is missing (marked by a comment, so
+-- it is known to belong to 025). An index of that name with another definition, or not valid, stops the change.
+DO $$
+DECLARE
+  rel  record;
+  idx  record;
+BEGIN
+  SELECT c.oid, c.relkind INTO rel FROM pg_class c
+   WHERE c.relname = 'index_monthly_reward_configs_on_metric_type' AND c.relnamespace = current_schema()::regnamespace;
+  IF NOT FOUND THEN
+    CREATE UNIQUE INDEX index_monthly_reward_configs_on_metric_type ON monthly_reward_configs (metric_type);
+    COMMENT ON INDEX index_monthly_reward_configs_on_metric_type IS 'created by db change 025';
+    RETURN;
+  END IF;
+  IF rel.relkind <> 'i' THEN
+    RAISE EXCEPTION 'index_monthly_reward_configs_on_metric_type exists but is not an index (relkind %): nothing was changed', rel.relkind;
+  END IF;
+  SELECT i.indrelid = 'monthly_reward_configs'::regclass AS on_table,
+         i.indisunique AS is_unique, i.indisvalid AS is_valid, i.indisready AS is_ready,
+         i.indnatts = 1 AND i.indnkeyatts = 1 AS one_column,
+         i.indkey[0] = (SELECT attnum FROM pg_attribute WHERE attrelid = 'monthly_reward_configs'::regclass AND attname = 'metric_type') AS on_metric_type,
+         i.indexprs IS NULL AND i.indpred IS NULL AS plain,
+         (SELECT amname FROM pg_am WHERE oid = (SELECT relam FROM pg_class WHERE oid = i.indexrelid)) AS method,
+         pg_get_indexdef(i.indexrelid) AS definition
+    INTO idx FROM pg_index i WHERE i.indexrelid = rel.oid;
+  -- NULL-safe: any missing or NULL metadata counts as an invalid index.
+  IF NOT COALESCE(idx.on_table AND idx.is_unique AND idx.is_valid AND idx.is_ready AND idx.one_column AND idx.on_metric_type AND idx.plain AND idx.method = 'btree', false) THEN
+    RAISE EXCEPTION 'index_monthly_reward_configs_on_metric_type exists but is not a valid unique btree index on monthly_reward_configs (metric_type): % (valid: %). Fix or rebuild it first; nothing was changed',
+      idx.definition, idx.is_valid;
+  END IF;
+  RAISE NOTICE 'index_monthly_reward_configs_on_metric_type already exists (%): reused, not changed', idx.definition;
+END $$;
+
 -- Configs: order and thresholds. A config created later (2.0 Admin or Rails' admin) goes to the end of the order
 -- (a sequence from 100); Admin's reorder numbers them 1, 2, 3...
 CREATE SEQUENCE monthly_reward_configs_priority_seq START 100;
@@ -47,7 +83,6 @@ UPDATE monthly_reward_configs SET priority = CASE metric_type
 ALTER TABLE monthly_reward_configs ALTER COLUMN priority SET NOT NULL;
 -- Deferrable: Admin reorders every title in one transaction.
 ALTER TABLE monthly_reward_configs ADD CONSTRAINT monthly_reward_configs_priority UNIQUE (priority) DEFERRABLE INITIALLY IMMEDIATE;
-CREATE UNIQUE INDEX index_monthly_reward_configs_on_metric_type ON monthly_reward_configs (metric_type);
 UPDATE monthly_reward_configs SET processing = false WHERE processing IS TRUE;
 
 -- One row per processed month.

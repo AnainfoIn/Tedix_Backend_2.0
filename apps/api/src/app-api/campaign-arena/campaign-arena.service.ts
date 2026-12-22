@@ -455,7 +455,7 @@ export class CampaignArenaService {
               imageUrl: gift ? (images.get(String(p.id))?.reward_gift_image?.url ?? null) : null,
               xpAmount: gift ? null : (p.xp_amount ?? null),
               status,
-              // Gift: the address. XP (pending only with COMPETITION_XP_CLAIM): Competition Prizes credits it (db change 026).
+              // Gift: the address. XP (pending once db change 026 is applied): Competition Prizes credits it.
               canClaim: status === 'pending' && (gift || (xpClaims && validXp(p.xp_amount))),
               trackingNumber: p.tracking_number ?? null,
             }

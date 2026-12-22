@@ -17,7 +17,7 @@ SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema =
        current_user AS run_as;
 
 -- For your decision (expected: no rows). XP prizes still `pending` (status 0) in competitions whose results are out:
--- after up.sql (with COMPETITION_XP_CLAIM=true) the student could claim them in the app. Rails and the 2.0 API mark
+-- after up.sql the student could claim them in the app. Rails and the 2.0 API mark
 -- XP prizes `credited` (4) when they give them, so a pending one is unusual. Nothing is changed by this change; if any
 -- row must not be claimable, say so before applying.
 SELECT 'campaign' AS source, a.id, a.account_id, a.campaign_id AS competition_id, a.xp_amount, a.status, a.created_at

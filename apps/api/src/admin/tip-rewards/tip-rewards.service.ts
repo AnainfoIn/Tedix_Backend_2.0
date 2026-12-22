@@ -274,9 +274,9 @@ export class TipRewardsService {
 
   /**
    * Rails finalize_rewards: credits each Pending XP reward to the student's total XP (with an XP history row, never
-   * multiplied), gifts stay Pending for the student's claim, and the competition's rewards are locked. With
-   * COMPETITION_XP_CLAIM=true and db change 026, XP rewards also stay Pending: the student claims them in the app
-   * (Competition Prizes), which credits them then (`waitingForClaim`). `expectedRewards` is the number of
+   * multiplied), gifts stay Pending for the student's claim, and the competition's rewards are locked. Once db change
+   * 026 is applied, XP rewards also stay Pending: the student claims them in the app (Competition Prizes), which credits
+   * them then (`waitingForClaim`). `expectedRewards` is the number of
    * rewards the admin saw, so nothing is finalized on a list someone else has changed meanwhile.
    */
   async finalize(competitionId: bigint, expectedRewards: unknown) {

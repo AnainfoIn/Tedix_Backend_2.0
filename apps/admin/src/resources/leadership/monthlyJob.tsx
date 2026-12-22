@@ -17,7 +17,7 @@ interface Title {
   criteria: Record<string, number> | null; criteriaReady: boolean; criteriaFields: Field[]; proposedWinners: number;
 }
 interface Run { id: number; year: number; month: number; source: 'node' | 'rails'; status: 'completed' | 'failed'; attempts: number; startedAt: string | null; finishedAt: string | null; lastError: string | null; stats: Rec | null }
-interface Overview { enabled: boolean; ready: boolean; dueMonth: { year: number; month: number }; dueRun: Run | null; maxAttempts: number; titles: Title[]; runs: Run[] }
+interface Overview { ready: boolean; missingThresholds: string[]; dueMonth: { year: number; month: number }; dueRun: Run | null; maxAttempts: number; titles: Title[]; runs: Run[] }
 interface Preview {
   year: number; month: number; inProgress: boolean; studentsWithActivity: number; alreadyRewarded: number;
   titles: Array<{ configId: number; metricKey: string; skipped: 'inactive' | 'no_thresholds' | null; eligible: number; alreadyRewarded: number; winners: Array<{ accountId: number; student: string; rank: number; value: number }> }>;
@@ -102,19 +102,19 @@ export function MonthlyJobPanel() {
   return (
     <Box>
       <Section title="Job" subtitle="Last month's titles are given once the month has ended (India time). Each title is decided on its own: a student can win several titles.">
-        {!data.enabled && (
+        {data.missingThresholds.length > 0 && (
           <Alert severity="warning" sx={{ mb: 2 }}>
-            <AlertTitle>The 2.0 job is off</AlertTitle>
-            Nothing is given until MONTHLY_REWARDS_ENABLED=true on the server. Stop Rails' monthly job first, set the thresholds below and check a Preview.
+            <AlertTitle>Waiting for thresholds</AlertTitle>
+            Nothing is given until every active title has its thresholds ({data.missingThresholds.length} missing). Set them below (or apply the proposed settings) and check a Preview.
           </Alert>
         )}
         <Facts items={[
-          ['Job', data.enabled ? 'On (checks every 10 minutes)' : 'Off'],
+          ['Job', data.missingThresholds.length ? 'Waiting for thresholds' : 'On (checks every 10 minutes)'],
           ['Month to process', monthName(data.dueMonth)],
           ['Its state', due ? `${due.status === 'completed' ? 'Processed' : `Failed (${due.attempts} of ${data.maxAttempts} attempts)`}${due.source === 'rails' ? ' by the previous app' : ''}` : 'Not processed yet'],
           ...(due?.lastError && due.status === 'failed' ? ([['Last error', due.lastError]] as Array<[string, string]>) : []),
         ]} />
-        <Button variant="contained" sx={{ mt: 1 }} disabled={busy || !data.enabled || due?.status === 'completed'} onClick={processNow}>Process {monthName(data.dueMonth)} now</Button>
+        <Button variant="contained" sx={{ mt: 1 }} disabled={busy || data.missingThresholds.length > 0 || due?.status === 'completed'} onClick={processNow}>Process {monthName(data.dueMonth)} now</Button>
       </Section>
 
       <Section

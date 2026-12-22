@@ -10,8 +10,8 @@
  *    account, through XpService.awardReward: exactly one XP history row, never multiplied by a Shield. A second claim
  *    credits nothing (ALREADY_CLAIMED).
  *  - a physical prize is claimed with the delivery details; an admin ships it (after a parent's consent) and marks it delivered.
- * Competition XP is allocated pending only with COMPETITION_XP_CLAIM=true and db change 026; otherwise it is still credited
- * when results are built / the TIP competition is finalized, and listed as `credited`.
+ * Competition XP is allocated pending once db change 026 is applied (it holds the claim columns); before it, results build /
+ * TIP Finalize still credit it at once, and it is listed as `credited`.
  */
 
 /** A prize's state for the app (both lists). */
@@ -97,6 +97,3 @@ export function monthlyPrizeStatus(p: MonthlyPrizeState): PrizeStatus {
 /** Whether a status passes the list filter. */
 export const matchesFilter = (status: PrizeStatus, filter: StatusFilter) =>
   filter === 'all' || (filter === 'to_claim' ? status === 'to_claim' : status !== 'to_claim' && status !== 'not_claimable');
-
-/** `COMPETITION_XP_CLAIM=true`: new competition XP prizes wait for the student's claim (with db change 026). Off by default. */
-export const competitionXpClaimEnabled = () => (process.env.COMPETITION_XP_CLAIM ?? '').trim().toLowerCase() === 'true';

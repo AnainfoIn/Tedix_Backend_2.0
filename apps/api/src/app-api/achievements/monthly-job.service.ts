@@ -5,7 +5,7 @@ import { APP_TIME_ZONE } from '../../common/time-zone';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
 import { isGift, MetricKey, metricKeyOf, Ym, ymAt, ymIndex, ymOf } from './monthly-achievements.rules';
-import { buildStudents, ConfigForRun, MAX_JOB_ATTEMPTS, selectWinners, SessionRow, StudentMonth, TitleResult } from './monthly-job.rules';
+import { buildStudents, ConfigForRun, MAX_JOB_ATTEMPTS, selectWinners, SessionRow, StudentMonth, TitleResult, validCriteria } from './monthly-job.rules';
 
 type Db = Prisma.TransactionClient | PrismaService;
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
@@ -15,8 +15,6 @@ const GIFT_CLASS = 'BxBlockEducationalGamification::RewardGift';
 /** One instance at a time processes a month (two servers, or the job and an admin's "Process now"). */
 const JOB_LOCK = Prisma.sql`hashtext('monthly-reward-job')`;
 
-/** `MONTHLY_REWARDS_ENABLED=true` turns the job on (off by default, so Rails' job can be stopped first: docs/DB_CHANGES.md 025). */
-export const monthlyJobEnabled = () => (process.env.MONTHLY_REWARDS_ENABLED ?? '').trim().toLowerCase() === 'true';
 
 export interface ConfigRow {
   id: bigint;
@@ -47,11 +45,12 @@ export interface ConfigSnapshot {
 
 export type RunOutcome =
   | { status: 'completed'; runId: bigint; year: number; month: number; winners: number }
-  | { status: 'skipped'; year: number; month: number; reason: 'already_processed' | 'gave_up' | 'disabled' | 'needs_db_change' };
+  | { status: 'skipped'; year: number; month: number; reason: 'already_processed' | 'gave_up' | 'thresholds_missing' | 'needs_db_change' };
 
 /**
- * The monthly rewards job (docs/XP_AND_MONTHLY_REWARDS.md §3). Every 10 minutes, when `MONTHLY_REWARDS_ENABLED=true`
- * and db change 025 is applied, it processes **last month** (India time) once it has ended and has no completed run:
+ * The monthly rewards job (docs/XP_AND_MONTHLY_REWARDS.md §3). Every 10 minutes, once db change 025 is applied and every
+ * active title has its thresholds (Admin › Monthly Rewards › Job & thresholds; until then nothing is given and the month
+ * waits), it processes **last month** (India time) once it has ended and has no completed run:
  * in ONE transaction, the run row (with the settings used), the allocations (each title on its own: a student can win several) (a copy of the prize; XP prizes pending
  * until the student collects them, gifts pending until claimed), the popup flag of the winners, and Rails'
  * last_processed_* on the configs. A failure saves nothing, is recorded on the run (attempts, last_error) and tried again
@@ -70,10 +69,6 @@ export class MonthlyJobService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit(): void {
     if (process.env.NODE_ENV === 'test') return;
-    if (!monthlyJobEnabled()) {
-      this.logger.log('Monthly rewards job is off (MONTHLY_REWARDS_ENABLED is not true)');
-      return;
-    }
     this.timer = setInterval(() => void this.tick(), CHECK_INTERVAL_MS);
     this.timer.unref();
     setTimeout(() => void this.tick(), 30_000).unref();
@@ -111,8 +106,9 @@ export class MonthlyJobService implements OnModuleInit, OnModuleDestroy {
    * also starts again a run that gave up after MAX_JOB_ATTEMPTS.
    */
   async process(m: Ym, opts: { manual: boolean }): Promise<RunOutcome> {
-    if (!monthlyJobEnabled()) return { status: 'skipped', ...m, reason: 'disabled' };
     if (!(await this.ready())) return { status: 'skipped', ...m, reason: 'needs_db_change' };
+    // An active title without thresholds would be skipped for good once the month is given: wait until Admin sets them all.
+    if ((await this.missingThresholds()).length) return { status: 'skipped', ...m, reason: 'thresholds_missing' };
     const due = this.dueMonth();
     if (ymIndex(m) !== ymIndex(due)) throw new Error(`Only last month (${due.year}-${due.month}) is processed, not ${m.year}-${m.month}`);
     try {
@@ -138,6 +134,13 @@ export class MonthlyJobService implements OnModuleInit, OnModuleDestroy {
       this.logger.error(`Monthly rewards of ${m.year}-${m.month} failed: ${message}`);
       throw e;
     }
+  }
+
+  /** The active titles whose thresholds are not set (or not valid): the job waits for them. */
+  async missingThresholds(): Promise<MetricKey[]> {
+    if (!(await this.ready())) return [];
+    const configs = await this.configs(this.prisma);
+    return configs.filter((c) => c.active && metricKeyOf(c.metricType) && !validCriteria(metricKeyOf(c.metricType)!, c.criteria)).map((c) => metricKeyOf(c.metricType)!);
   }
 
   /** The winners a month would get now, without saving anything (Admin › Preview). Any month up to the current one. */

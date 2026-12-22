@@ -40,15 +40,16 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 022 | TIP voting and parent consent: voting window, entry uploads, opened prizes, `tip_votes`, `parent_consents` | not applied yet | not applied yet |
 | 023 | XP history events: the events of the XP rewards (every XP credit with a history row) | not applied yet | not applied yet |
 | 024 | Monthly reward XP collection: `collected_at` and the XP history row on monthly allocations (needs 023) | not applied yet | not applied yet |
-| 025 | Monthly rewards job: runs with each month's settings, title order and thresholds, each title once per student per month (needs 024) | not applied yet | not applied yet |
-| 026 | Competition prize claims: `credited_at` and the XP history row on Periodic / Special Arena and TIP allocations (needs 023) | not applied yet | not applied yet |
+| 025 | Monthly rewards job: runs with each month's settings, title order and thresholds, each title once per student per month (needs 024) | not applied yet (local DB `tedix_dev_baseline_20261210`: applied and verified 2026-12-22) | not applied yet |
+| 026 | Competition prize claims: `credited_at` and the XP history row on Periodic / Special Arena and TIP allocations (needs 023) | not applied yet (local DB `tedix_dev_baseline_20261210`: applied and verified 2026-12-22) | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
 There is no 004: an earlier draft (a template column on exercises) was dropped before it was applied
 anywhere; templates use the existing Rails columns instead.
 
-When a change is applied, write the date in the table above.
+When a change is applied, write the date in the table above. The Dev and Prod columns are the shared servers; a change
+applied only on a developer's local database is noted in brackets and does not count as applied on Dev.
 
 Dev was changed before the planned prod-to-dev data copy. If dev is ever restored from a prod dump
 (`pg_restore --clean`), restore it into an empty database or undo 003, 002, 001 first, then run
@@ -1406,14 +1407,14 @@ psql "$DATABASE_URL" -f $C/verify.sql
 month or two configs for one title, `up.sql` cannot create the unique index and stops, changing nothing: decide about those rows first
 (nothing is deleted by the change).
 
-**Turning the job on** (after 025, in this order):
-1. Stop Rails' Sidekiq job `processing_monthly_rewards` (MonthlyRewardDistributionWorker).
-2. Deploy the API with `MONTHLY_REWARDS_ENABLED` unset: Admin › Monthly Rewards › Job & thresholds works, nothing is given.
-3. Create a config for each title (prize, Active), then **Apply proposed settings** (the agreed thresholds, numbers of winners
-   and order: docs/XP_AND_MONTHLY_REWARDS.md §9) or set them by hand (titles without thresholds are skipped); check a
-   **Preview** of last month.
-4. Set `MONTHLY_REWARDS_ENABLED=true` and restart. The job checks every 10 minutes and gives last month (India time) once;
-   "Process … now" in Admin does it at once. A failure saves nothing and is tried again (5 attempts; then "Process now").
+**The job** (no switch: Rails is no longer running, the 2.0 API is the only backend). Once 025 is applied the job checks every
+10 minutes, but gives nothing while an **active** title has no thresholds (Admin shows "Waiting for thresholds"; "Process now" is
+refused): the month waits, it is not given without them. So, after 025:
+1. Create a config for each title (prize, Active), then **Apply proposed settings** (the agreed thresholds, numbers of winners
+   and order: docs/XP_AND_MONTHLY_REWARDS.md §9) or set them by hand; check a **Preview** of last month.
+2. As soon as every active title has thresholds, the job gives last month (India time) once, within 10 minutes; "Process … now"
+   in Admin does it at once. A failure saves nothing and is tried again (5 attempts; then "Process now").
+Rails' Sidekiq job `processing_monthly_rewards` must stay stopped.
 
 Undo: `down.sql`. It removes what `up.sql` added only while the 2.0 job has written nothing (no `node` run, no allocation with
 a run); otherwise it stops and changes nothing. Thresholds and the order set in Admin are lost by an undo.
@@ -1430,8 +1431,8 @@ Not yet run on a copy of the Dev or prod data.
 ## 026 Competition prize claims
 
 Needed so that students **claim their competition XP prizes** (Periodic Arena, Special Arena, TIP) in the app
-(`POST /me/competition-prizes/{prizeId}/claim`, APP_API.md "Competition Prizes and Monthly Prizes"). With
-`COMPETITION_XP_CLAIM=true`, an XP prize is only allocated when results are built / a TIP competition is finalized (status
+(`POST /me/competition-prizes/{prizeId}/claim`, APP_API.md "Competition Prizes and Monthly Prizes"). Once 026 is applied,
+an XP prize is only allocated when results are built / a TIP competition is finalized (status
 `pending`, no XP, no history row); the claim credits it through `XpService.awardReward` (one XP history row with the event
 `campaign_reward_xp` or `tip_reward_xp` from 023, never multiplied by a Shield) and records on the allocation when and with which
 history row, so a second claim credits nothing. **Additive**: two empty columns and one index on each of two Rails tables; no existing
@@ -1464,14 +1465,13 @@ psql "$DATABASE_URL" -f $C/verify.sql
 `pending` (status 0) in competitions whose results are out. After 026 a student can claim those. Rails and the 2.0 API mark XP prizes
 `credited` when they give them, so a pending one is unusual: decide about any listed row before applying.
 
-**The switch** `COMPETITION_XP_CLAIM` (off by default; set it in the API's environment, not in the database): turn it on together
-with the app version that shows Competition Prizes, after 026 is applied. While it is off (or without 026) competition XP is credited
-as before, when results are built / at Finalize, and the lists show it as `credited`. Turning it off later only changes new prizes:
-XP prizes already pending stay pending and can still be claimed (with 026).
+**No switch**: applying 026 is what turns claims on. Apply it together with (or after) the app version that shows Competition
+Prizes: from then on new arena and TIP XP prizes wait for the student's claim. Without 026, competition XP is credited as before,
+when results are built / at Finalize, and the lists show it as `credited`.
 
 Without 026 the lists, details and physical prize claims work; claiming XP answers `503 NEEDS_DB_CHANGE` and credits nothing.
 
-Undo: turn `COMPETITION_XP_CLAIM` off first, then `down.sql`. It removes the columns and the indexes only while no XP prize has been
+Undo: `down.sql`. It removes the columns and the indexes only while no XP prize has been
 claimed in the app; otherwise it stops and changes nothing. Restart the API afterwards (it remembers that 026 was there).
 
 ### How it was tested

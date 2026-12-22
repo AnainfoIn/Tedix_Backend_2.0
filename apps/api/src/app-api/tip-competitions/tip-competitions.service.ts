@@ -539,7 +539,7 @@ export class TipCompetitionsService {
       ...votes,
       prize: prizeOf(r, images.get(r.id.toString()) ?? null),
       rewardStatus: status,
-      // Gift: the address. XP (pending only with COMPETITION_XP_CLAIM): Competition Prizes credits it (db change 026).
+      // Gift: the address. XP (pending once db change 026 is applied): Competition Prizes credits it.
       canClaim: status === 'pending' && (gift || ((await this.claims.competitionClaimReady()) && validXp(r.xpAmount))),
       trackingNumber: r.trackingNumber,
       opened: !!r.openedAt,

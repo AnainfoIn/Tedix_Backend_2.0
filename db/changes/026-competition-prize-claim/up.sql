@@ -2,9 +2,8 @@
 -- @kind additive
 -- @requires 023 (the events campaign_reward_xp and tip_reward_xp)
 --
--- Students claim their competition prizes in the app (POST /me/competition-prizes/{prizeId}/claim). With
--- COMPETITION_XP_CLAIM=true, an XP prize is only allocated (pending, no XP) when results are built or a TIP competition
--- is finalized; the claim credits it through XpService (one XP history row, event campaign_reward_xp or tip_reward_xp,
+-- Students claim their competition prizes in the app (POST /me/competition-prizes/{prizeId}/claim). Once this change is
+-- applied, an XP prize is only allocated (pending, no XP) when results are built or a TIP competition is finalized; the claim credits it through XpService (one XP history row, event campaign_reward_xp or tip_reward_xp,
 -- never multiplied by a Shield) and records here when it was claimed and which XP history row it wrote. A second claim
 -- finds credited_at set and credits nothing.
 --   credited_at               when the student claimed the XP prize (null: not claimed in the app)
