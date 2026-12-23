@@ -23,6 +23,14 @@ export function shieldStatus(s: ShieldState): ShieldStatus {
   return s.active && s.unlockedShadows >= s.totalShadows ? 'claimable' : 'locked';
 }
 
+/**
+ * The Shield the student is progressing towards: the first active one, in sequence, with a Shadow still to earn. The next Shadow
+ * earned is one of its (ShadowRewardService.unlockNext), so progression never waits for a claim or an activation. None: every Shadow is earned.
+ */
+export function currentShield<T extends Pick<ShieldState, 'active' | 'totalShadows' | 'unlockedShadows'>>(inSequence: T[]): T | undefined {
+  return inSequence.find((s) => s.active && s.unlockedShadows < s.totalShadows);
+}
+
 export const BOOST_STATUSES = ['locked', 'available', 'active', 'expired'] as const;
 export type BoostStatus = (typeof BOOST_STATUSES)[number];
 

@@ -23,8 +23,7 @@ import { pagesFor } from './records/pages';
 import { AdminUserCreate, AdminUserEdit, AdminUserList, AdminUserShow } from './resources/adminUsers';
 import { RoleList } from './resources/roles';
 import {
-  ShadowCategoryCreate, ShadowCategoryEdit, ShadowCategoryList, ShadowCategoryShow, ShadowCreate, ShadowEdit, ShadowList, ShadowShow,
-  ShieldCreate, ShieldEdit, ShieldList, ShieldShow,
+  ShadowCategoryEdit, ShadowCategoryList, ShadowCategoryShow, ShadowEdit, ShadowList, ShadowShow, ShieldEdit, ShieldList, ShieldShow,
 } from './resources/leadership/shields';
 import { RewardGiftCreate, RewardGiftEdit, RewardGiftList, RewardGiftShow } from './resources/leadership/rewardGifts';
 
@@ -92,9 +91,10 @@ const CUSTOM_PAGES: Record<string, object> = {
   weekly_challenges: { list: WeeklyChallengeList, show: WeeklyChallengeShow, create: WeeklyChallengeCreate, edit: WeeklyChallengeEdit },
   tip_competitions: { list: TipCompetitionList, show: TipCompetitionShow, create: TipCompetitionCreate, edit: TipCompetitionEdit },
   monthly_reward_configs: { list: MonthlyRewardList, show: MonthlyRewardShow, create: MonthlyRewardCreate, edit: MonthlyRewardEdit },
-  shields: { list: ShieldList, show: ShieldShow, create: ShieldCreate, edit: ShieldEdit },
-  shadow_categories: { list: ShadowCategoryList, show: ShadowCategoryShow, create: ShadowCategoryCreate, edit: ShadowCategoryEdit },
-  shadows: { list: ShadowList, show: ShadowShow, create: ShadowCreate, edit: ShadowEdit },
+  // Shields, Shadow Categories, Shadows: a final catalogue, only texts and images are edited (no create).
+  shields: { list: ShieldList, show: ShieldShow, edit: ShieldEdit },
+  shadow_categories: { list: ShadowCategoryList, show: ShadowCategoryShow, edit: ShadowCategoryEdit },
+  shadows: { list: ShadowList, show: ShadowShow, edit: ShadowEdit },
   reward_gifts: { list: RewardGiftList, show: RewardGiftShow, create: RewardGiftCreate, edit: RewardGiftEdit },
 };
 

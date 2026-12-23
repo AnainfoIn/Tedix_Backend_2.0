@@ -17,7 +17,7 @@ const summarySchema = z.object({
 const lockedShadowSchema = z
   .object({
     id: z.number().int(),
-    slot: z.number().int().meta({ description: 'Its number in the album of the Shield, from 1' }),
+    slot: z.number().int().meta({ description: 'Its number in the album of the Shield, from 1: it goes on from one category to the next, in the order Shadows are earned' }),
     unlocked: z.literal(false),
   })
   .meta({ description: 'Not unlocked yet: nothing else is sent' });
@@ -31,8 +31,6 @@ const unlockedShadowSchema = z
     name: z.string(),
     tagline: z.string(),
     content: z.string().meta({ description: 'Cleaned HTML' }),
-    shadowCategoryId: z.number().int(),
-    shadowCategoryName: z.string(),
     imageUrl: z.string().nullable(),
   })
   .meta({ description: 'Unlocked: the card' });
@@ -65,8 +63,17 @@ const activeBoostSchema = z
   .nullable()
   .meta({ description: 'The Shield boosting XP now, or `null`' });
 
+const categorySchema = z.object({
+  id: z.number().int(),
+  position: z.number().int().meta({ description: 'Its place in the Shield, from 1' }),
+  name: z.string(),
+  progress: count('Shadows of this category'),
+  shadows: z.array(z.union([unlockedShadowSchema, lockedShadowSchema])).meta({ description: 'Every Shadow, unlocked or not, in sequence' }),
+});
+
 export const shieldSchema = z.object({
   id: z.number().int(),
+  position: z.number().int().meta({ description: 'Its place in the sequence, from 1' }),
   name: z.string(),
   status: z.enum(SHIELD_STATUSES).meta({
     description:
@@ -78,13 +85,18 @@ export const shieldSchema = z.object({
   content: z.string().nullable().meta({ description: 'Cleaned HTML. `null` until the Shield is claimed' }),
   imageUrl: z.string().nullable().meta({ description: '`null` until the Shield is claimed' }),
   boost: boostSchema,
-  shadows: z.array(z.union([unlockedShadowSchema, lockedShadowSchema])).meta({ description: 'In album order' }),
+  categories: z.array(categorySchema).meta({ description: 'Its Shadow categories, in sequence' }),
 });
 
 export const collectionSchema = z.object({
   summary: summarySchema,
+  currentShieldId: z.number().int().nullable().meta({
+    description:
+      'The Shield the student is progressing towards: open the Collection on it. It moves on as soon as all its Shadows are earned; the finished Shield stays `claimable` until claimed. ' +
+      '`null`: every Shadow is earned',
+  }),
   activeBoost: activeBoostSchema,
-  shields: z.array(shieldSchema).meta({ description: 'Oldest first, as Rails' }),
+  shields: z.array(shieldSchema).meta({ description: 'In sequence' }),
 });
 
 export const claimShieldSchema = z.object({

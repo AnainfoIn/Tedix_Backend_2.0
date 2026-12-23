@@ -5,7 +5,7 @@ import { RequirePermission } from '../ability/require-permission.decorator';
 import { AdminController } from '../admin-controller.decorator';
 import { parseIdList } from '../contents/contents.service';
 import { RESOURCES } from './defs';
-import { PositionBodyDocs, recordBodyDocs, recordListDocs, recordOperationDocs } from './records-swagger';
+import { PositionBodyDocs, recordBodyDocs, recordListDocs, recordMoveDocs, recordOperationDocs } from './records-swagger';
 import { ResourceDef } from './defs/types';
 import { Files, RecordsService } from './records.service';
 
@@ -79,10 +79,11 @@ function recordController(def: ResourceDef): Type<unknown> {
 
     @Put(':id/position')
     @RequirePermission('manage', def.permission)
-    @recordOperationDocs(def, `Move a ${def.singular} in the list order`, 'edit')
+    @recordMoveDocs(def)
     @PositionBodyDocs()
     async move(@Param('id') id: string, @Body() body: { position?: unknown }) {
       allow('edit');
+      if (def.position?.locked) throw new MethodNotAllowedException(`The order of ${def.label} cannot be changed here`);
       return { data: await this.records.move(def, parseId(id), Number(body?.position)) };
     }
   }

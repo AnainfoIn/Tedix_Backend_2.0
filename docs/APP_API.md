@@ -445,10 +445,19 @@ Profile > Collection: the Shadows album (one page per Shield) and the Shields ("
 
 | Call | What it does |
 | --- | --- |
-| `GET /collection` | `summary` (Shadows and Shields: `unlocked` / `total`), `activeBoost` (the Shield boosting XP now, or `null`) and every Shield with its `status`, `progress`, `boost` and Shadows in album order |
+| `GET /collection` | `summary` (Shadows and Shields: `unlocked` / `total`), `activeBoost` (the Shield boosting XP now, or `null`) and `currentShieldId` and every Shield with its `status`, `progress`, `boost` and `categories`, each with its Shadows: all in sequence |
 | `POST /shields/{shieldId}/claim` | "Claim": unlocks a Shield whose Shadows are all unlocked. Answers the Shield, now with its content and image, and the new `summary`. `409 SHIELD_NOT_COMPLETE` (`errors.shadows`: `4 of 6`) otherwise |
 | `POST /shields/{shieldId}/activate` | "Activate": starts the XP boost of a claimed Shield. No body. Answers `newlyActivated`, `activeBoost` and the Shield. `409 SHIELD_NOT_CLAIMED`, `SHIELD_ALREADY_USED`, `SHIELD_BOOST_RUNNING` |
 
+- **Structure**: `shields[]` → `categories[]` → `shadows[]`. `position` (Shield, category) and `slot` (Shadow, counted through the whole
+  Shield) are the sequence, from 1, the order Shadows are earned in. One call has everything; nothing is repeated.
+- **Current Shield**: `currentShieldId` is the first active Shield with a Shadow still to earn. It moves on as soon as all Shadows are
+  earned; the finished Shield stays `claimable` until claimed. `null`: every Shadow is earned. Claim and activation never change it.
+- **Guests**: `403 ACCOUNT_REQUIRED` on all three routes. Shadows earned as a guest are there after registering.
+- **Final catalogue**: Shields, Shadow Categories and Shadows are predefined. Admins only edit names, the Shadow tagline, content and
+  images; the change shows at once to everyone, and progress is not touched. Creating, deleting and reordering answer 405; changing a
+  Shield's effect, `active`, a category's Shield or a Shadow's category answers 422. A replaced image is kept (attachment
+  `previous_image`, listed as `previousImages` in the admin).
 - **Status of a Shield**: `coming_soon` (no Shadows yet), `locked`, `claimable` (every Shadow unlocked, not claimed) and `unlocked`
   (claimed: kept for good, whatever changes later).
 - **Locked items stay secret**: a locked Shadow has only `id`, `slot` (its number in the album) and `unlocked: false`; a Shield not

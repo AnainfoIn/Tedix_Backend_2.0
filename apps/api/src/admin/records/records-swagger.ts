@@ -94,5 +94,10 @@ function range(field: FieldDef): Schema {
   };
 }
 
+export const recordMoveDocs = (def: ResourceDef) =>
+  def.position?.locked
+    ? ApiOperation({ summary: `Move a ${def.singular} in the list order`, description: `Not available: the order of ${def.label} cannot be changed here (answers 405).` })
+    : recordOperationDocs(def, `Move a ${def.singular} in the list order`, 'edit');
+
 export const PositionBodyDocs = () =>
   ApiBody({ schema: { type: 'object', properties: { position: { type: 'integer' } }, required: ['position'] } });

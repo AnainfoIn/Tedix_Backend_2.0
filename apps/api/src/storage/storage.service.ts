@@ -14,6 +14,15 @@ export interface UploadedFile {
   size: number;
 }
 
+/** Attachment name of the files kept after a replacement: `image` -> `previous_image`. */
+const previousName = (name: string) => `previous_${name}`;
+
+export interface PreviousFile extends AttachedFile {
+  /** When it was attached, and when the next file took its place. */
+  addedAt: string;
+  replacedAt: string | null;
+}
+
 export interface AttachedFile {
   id: number;
   filename: string;
@@ -91,20 +100,50 @@ export class StorageService {
     }
     const key = railsBlobKey();
     await this.store.put(key, file.buffer, file.mimetype, file.originalname);
-    const blob = await this.prisma.storageBlob.create({
-      data: {
-        key,
-        filename: file.originalname,
-        contentType: file.mimetype,
-        metadata: JSON.stringify({ identified: true }),
-        byteSize: BigInt(file.size),
-        checksum: md5Base64(file.buffer),
-        serviceName: RAILS_SERVICE_NAME,
-      },
-    });
+    const blob = await this.prisma.storageBlob.create({ data: blobData(key, file) });
     const old = await this.prisma.storageAttachment.findMany({ where: { recordType, recordId, name } });
     await this.prisma.storageAttachment.create({ data: { name, recordType, recordId, blobId: blob.id } });
     for (const attachment of old) await this.detach(attachment.id, attachment.blobId);
+  }
+
+  /**
+   * As `attach`, but the file it replaces stays: its attachment is renamed `previous_<name>`, so nothing shows it as the current
+   * one and its blob is never purged. One transaction: readers see the old file or the new one, never none or both.
+   */
+  async replaceKeepingPrevious(recordType: string, recordId: bigint, name: string, file: UploadedFile): Promise<void> {
+    if (!this.store.configured) {
+      throw new ServiceUnavailableException('File storage is not configured yet, so files cannot be uploaded.');
+    }
+    const key = railsBlobKey();
+    await this.store.put(key, file.buffer, file.mimetype, file.originalname);
+    await this.prisma.$transaction(async (tx) => {
+      // Two admins at once: one after the other, so the first one's file is kept too.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${recordType}:${recordId}:${name}`}, 0))`;
+      const blob = await tx.storageBlob.create({ data: blobData(key, file) });
+      await tx.storageAttachment.updateMany({ where: { recordType, recordId, name }, data: { name: previousName(name) } });
+      await tx.storageAttachment.create({ data: { name, recordType, recordId, blobId: blob.id } });
+    });
+  }
+
+  /** The files `replaceKeepingPrevious` kept, newest first. */
+  async previousFiles(recordType: string, recordId: bigint, name: string): Promise<PreviousFile[]> {
+    const rows = await this.prisma.storageAttachment.findMany({ where: { recordType, recordId, name: { in: [name, previousName(name)] } }, orderBy: { id: 'asc' } });
+    const blobs = await this.prisma.storageBlob.findMany({ where: { id: { in: rows.map((r) => r.blobId) } } });
+    const out: PreviousFile[] = [];
+    for (const [i, row] of rows.entries()) {
+      const blob = blobs.find((b) => b.id === row.blobId);
+      if (row.name === name || !blob) continue;
+      out.unshift({
+        id: Number(blob.id),
+        filename: blob.filename,
+        contentType: blob.contentType,
+        byteSize: Number(blob.byteSize),
+        url: await this.store.url(blob.key, blob.filename, blob.contentType),
+        addedAt: row.createdAt.toISOString(),
+        replacedAt: rows[i + 1]?.createdAt.toISOString() ?? null,
+      });
+    }
+    return out;
   }
 
   /**
@@ -170,6 +209,16 @@ export class StorageService {
     );
   }
 }
+
+const blobData = (key: string, file: UploadedFile) => ({
+  key,
+  filename: file.originalname,
+  contentType: file.mimetype,
+  metadata: JSON.stringify({ identified: true }),
+  byteSize: BigInt(file.size),
+  checksum: md5Base64(file.buffer),
+  serviceName: RAILS_SERVICE_NAME,
+});
 
 /** Same format as Rails `SecureRandom.base36(28)`: 28 lowercase letters and digits. */
 export function railsBlobKey(): string {

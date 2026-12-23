@@ -4,7 +4,7 @@ import { tidyDocument } from '../../swagger';
 import { AppAuthGuard } from '../common/app-auth.guard';
 import { CollectionController } from './collection.controller';
 import { COLLECTION_EXAMPLES } from './collection.examples';
-import { boostStatus, shieldStatus } from './collection.rules';
+import { boostStatus, currentShield, shieldStatus } from './collection.rules';
 import { activateShieldSchema, claimShieldSchema, collectionSchema } from './collection.schemas';
 import { CollectionService } from './collection.service';
 
@@ -17,6 +17,14 @@ describe('Collection', () => {
     expect(status(6, 6, { active: false })).toBe('locked');
     expect(status(6, 7, { claimed: true })).toBe('unlocked');
     expect(status(0, 0, { claimed: true, active: false })).toBe('unlocked');
+  });
+
+  it('the current Shield is the first active one with a Shadow left to earn, claimed or not', () => {
+    const s = (id: number, unlockedShadows: number, totalShadows: number, active = true) => ({ id, unlockedShadows, totalShadows, active });
+    expect(currentShield([s(1, 2, 7), s(2, 0, 3)])?.id).toBe(1);
+    expect(currentShield([s(1, 7, 7), s(2, 0, 3)])?.id).toBe(2); // finished: no wait for the claim
+    expect(currentShield([s(1, 7, 7), s(2, 0, 0), s(3, 0, 3, false), s(4, 0, 1)])?.id).toBe(4); // without Shadows, or inactive: skipped
+    expect(currentShield([s(1, 7, 7), s(2, 3, 3)])).toBeUndefined();
   });
 
   it('a boost is available once claimed, then active, then expired for good', () => {

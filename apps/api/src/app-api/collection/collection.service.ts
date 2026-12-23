@@ -7,7 +7,7 @@ import { StorageService } from '../../storage/storage.service';
 import { AppError } from '../common/app-error';
 import { safeHtml } from '../info/safe-html';
 import { SHIELD_MULTIPLIER, SHIELD_RUNNING } from '../xp/shield-boost';
-import { boostStatus, shieldStatus } from './collection.rules';
+import { boostStatus, currentShield, shieldStatus } from './collection.rules';
 
 type Row = Record<string, any>;
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
@@ -52,7 +52,7 @@ export class CollectionService implements OnModuleInit, OnModuleDestroy {
 
   /** Active Shields, plus inactive ones the student has or has a Shadow of: what was earned never disappears. */
   async collection(accountId: bigint) {
-    const [shields, shadows] = await Promise.all([
+    const [shields, rows] = await Promise.all([
       this.prisma.$queryRaw<Row[]>`
         SELECT s.id, s.name, s.content, COALESCE(s.active, false) AS active, own.id IS NOT NULL AS claimed, own.unlocked_at,
           COALESCE(own.multiplier, s.xp_multiplier) AS multiplier, s.duration_value, s.duration_unit, own.id AS own_id, own.activated_at, own.active_until,
@@ -65,13 +65,14 @@ export class CollectionService implements OnModuleInit, OnModuleDestroy {
           SELECT 1 FROM account_shadows x JOIN shadows sh ON sh.id = x.shadow_id JOIN shadow_categories c ON c.id = sh.shadow_category_id
           WHERE x.account_id = ${accountId} AND c.shield_id = s.id)
         ORDER BY s.created_at ASC, s.id ASC`,
-      // The album order is the order Shadows are earned in (ShadowRewardService.unlockNext).
+      // Every category (one without Shadows: a row with no Shadow), in the order Shadows are earned in (ShadowRewardService.unlockNext).
       this.prisma.$queryRaw<Row[]>`
         SELECT sh.id, sh.name, sh.tagline, sh.content, c.id AS category_id, c.name AS category_name, c.shield_id, own.id IS NOT NULL AS unlocked, own.unlocked_at
-        FROM shadows sh JOIN shadow_categories c ON c.id = sh.shadow_category_id
+        FROM shadow_categories c LEFT JOIN shadows sh ON sh.shadow_category_id = c.id
         LEFT JOIN LATERAL (SELECT a.id, a.unlocked_at FROM account_shadows a WHERE a.account_id = ${accountId} AND a.shadow_id = sh.id ORDER BY a.id LIMIT 1) own ON true
-        ORDER BY c.position ASC, sh.created_at ASC, sh.id ASC`,
+        ORDER BY c.position ASC, sh.created_at ASC, sh.id ASC, c.id ASC`,
     ]);
+    const shadows = rows.filter((r) => r.id !== null);
     // Image links only for what the student has.
     const [shieldImages, shadowImages] = await Promise.all([
       this.images(SHIELD, shields.filter((s) => s.claimed).map((s) => s.id)),
@@ -79,14 +80,18 @@ export class CollectionService implements OnModuleInit, OnModuleDestroy {
     ]);
     // The one XpService applies (Rails account.active_shield).
     const [running] = shields.filter((s) => s.running).sort((a, b) => Number(a.own_id - b.own_id));
-    const list = shields.map((s) => {
+    const states = shields.map((s) => {
       const mine = shadows.filter((x) => x.shield_id === s.id);
-      const unlocked = mine.filter((x) => x.unlocked).length;
+      return { id: Number(s.id), active: s.active as boolean, claimed: s.claimed as boolean, totalShadows: mine.length, unlockedShadows: mine.filter((x) => x.unlocked).length };
+    });
+    const list = shields.map((s, i) => {
+      const { totalShadows: total, unlockedShadows: unlocked } = states[i];
       return {
         id: Number(s.id),
+        position: i + 1,
         name: s.name as string,
-        status: shieldStatus({ active: s.active, claimed: s.claimed, totalShadows: mine.length, unlockedShadows: unlocked }),
-        progress: { unlocked, total: mine.length },
+        status: shieldStatus(states[i]),
+        progress: { unlocked, total },
         unlockedAt: s.claimed ? iso(s.unlocked_at) : null,
         content: s.claimed ? safeHtml(s.content) : null,
         imageUrl: s.claimed ? shieldImages.get(String(s.id)) ?? null : null,
@@ -100,22 +105,7 @@ export class CollectionService implements OnModuleInit, OnModuleDestroy {
           activeUntil: iso(s.active_until),
           remainingSeconds: s.running ? (s.remaining as number) : 0,
         },
-        shadows: mine.map((x, i) =>
-          x.unlocked
-            ? {
-                id: Number(x.id),
-                slot: i + 1,
-                unlocked: true as const,
-                unlockedAt: iso(x.unlocked_at),
-                name: x.name as string,
-                tagline: x.tagline as string,
-                content: safeHtml(x.content),
-                shadowCategoryId: Number(x.category_id),
-                shadowCategoryName: x.category_name as string,
-                imageUrl: shadowImages.get(String(x.id)) ?? null,
-              }
-            : { id: Number(x.id), slot: i + 1, unlocked: false as const },
-        ),
+        categories: this.categories(rows.filter((r) => r.shield_id === s.id), shadowImages),
       };
     });
     const sum = (pick: (s: (typeof list)[number], i: number) => number) => list.reduce((n, s, i) => n + pick(s, i), 0);
@@ -125,6 +115,7 @@ export class CollectionService implements OnModuleInit, OnModuleDestroy {
         shadows: { unlocked: sum((s) => s.progress.unlocked), total: sum((s, i) => (shields[i].active ? s.progress.total : s.progress.unlocked)) },
         shields: { unlocked: list.filter((s) => s.status === 'unlocked').length, total: list.length },
       },
+      currentShieldId: currentShield(states)?.id ?? null,
       activeBoost: running
         ? {
             shieldId: Number(running.id),
@@ -137,6 +128,37 @@ export class CollectionService implements OnModuleInit, OnModuleDestroy {
         : null,
       shields: list,
     };
+  }
+
+  /** The categories of a Shield with their Shadows, from the rows of one Shield in sequence. */
+  private categories(rows: Row[], images: Map<string, string | null>) {
+    const byId = new Map<string, { name: string; shadows: Row[] }>();
+    let slot = 0;
+    for (const r of rows) {
+      const key = String(r.category_id);
+      if (!byId.has(key)) byId.set(key, { name: r.category_name, shadows: [] });
+      if (r.id !== null) byId.get(key)!.shadows.push({ ...r, slot: ++slot });
+    }
+    return [...byId].map(([id, { name, shadows }], i) => ({
+      id: Number(id),
+      position: i + 1,
+      name,
+      progress: { unlocked: shadows.filter((x) => x.unlocked).length, total: shadows.length },
+      shadows: shadows.map((x) =>
+        x.unlocked
+          ? {
+              id: Number(x.id),
+              slot: x.slot as number,
+              unlocked: true as const,
+              unlockedAt: iso(x.unlocked_at),
+              name: x.name as string,
+              tagline: x.tagline as string,
+              content: safeHtml(x.content),
+              imageUrl: images.get(String(x.id)) ?? null,
+            }
+          : { id: Number(x.id), slot: x.slot as number, unlocked: false as const },
+      ),
+    }));
   }
 
   /**
