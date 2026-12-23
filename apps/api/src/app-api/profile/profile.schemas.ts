@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { pendingEmailSchema } from '../account/account.schemas';
+import { accessorySchema, baseAvatarSchema } from '../banana-rewards/banana-rewards.schemas';
 import { idName } from '../common/schemas';
 
 export const unitSchema = z
@@ -38,7 +39,7 @@ export const meSchema = z.object({
   grade: idName.nullable(),
   city: idName.nullable(),
   school: idName.nullable(),
-  avatar: z.object({ favoriteColor: z.string().nullable(), health: z.string().nullable(), needsSetup: z.boolean().meta({ description: 'No colour chosen yet: show the avatar picker' }) }),
+  avatar: z.object({ favoriteColor: z.string().nullable(), health: z.string().nullable(), needsSetup: z.boolean().meta({ description: 'No colour chosen yet: show the avatar picker' }), base: baseAvatarSchema, accessory: accessorySchema.nullable().meta({ description: 'The accessory worn (Banana Rewards), or `null`: the plain avatar' }) }),
   xp: z.object({ total: z.number().int(), medals: z.number().int(), learningPremium: z.boolean(), paymentPremium: z.boolean() }),
   goals: z.object({
     daily: z.string().nullable().meta({ description: 'Stored daily goal (Rails enum: super_easy, easy, really_committed, totally_dedicated)' }),

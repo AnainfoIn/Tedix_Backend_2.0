@@ -66,7 +66,7 @@ class FakeDb {
 describe('current unit of a Grade 9 student (GET and PUT /me/unit)', () => {
   const setup = () => {
     const db = new FakeDb();
-    return { db, service: new ProfileService(db as any, new DefaultUnitService(), { pending: async () => null } as any) };
+    return { db, service: new ProfileService(db as any, new DefaultUnitService(), { pending: async () => null } as any, { worn: async () => null } as any) };
   };
 
   it('PUT saves a Grade 12 unit with its own grade and names; the account grade is not touched', async () => {

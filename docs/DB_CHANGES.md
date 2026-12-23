@@ -42,6 +42,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 024 | Monthly reward XP collection: `collected_at` and the XP history row on monthly allocations (needs 023) | not applied yet | not applied yet |
 | 025 | Monthly rewards job: runs with each month's settings, title order and thresholds, each title once per student per month (needs 024) | not applied yet (local DB `tedix_dev_baseline_20261210`: applied and verified 2026-12-22) | not applied yet |
 | 026 | Competition prize claims: `credited_at` and the XP history row on Periodic / Special Arena and TIP allocations (needs 023) | not applied yet (local DB `tedix_dev_baseline_20261210`: applied and verified 2026-12-22) | not applied yet |
+| 027 | Banana Rewards: `avatar_accessories` and `banana_rewards` (accessories won after Lessons) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1481,3 +1482,56 @@ allocation is claimed, on a database with the Rails schema and 001–025. On the
 001–026): the whole e2e suite, with `test/prizes.e2e-spec.ts` (both lists, filters, pages, claims; XP credited once with one history
 row, simultaneous taps refused, XP credited before claims never credited again), and the claim-mode cases of
 `campaign-arena.e2e-spec.ts` (results build) and `tip-competitions.e2e-spec.ts` (Finalize). Not yet run on a copy of the Dev or prod data.
+
+## 027 Banana Rewards
+
+Needed for the accessories an admin creates (Rewards > Banana Rewards) and the bananas students win after Lessons (APP_API.md "Banana
+Rewards"). **Additive**: two new tables; no existing table or row changes. Rails does not see them; its own banana columns on `accounts`
+are neither read nor written, so choices made in the old app are not carried over.
+
+| Table | Meaning |
+| --- | --- |
+| `avatar_accessories` | `name` (unique, whatever the case), `label`, `active`, `position`, and where the overlay goes on the base avatar: `overlay_x`, `overlay_y`, `overlay_width` (%), `overlay_rotation` (degrees). Its images are Active Storage attachments of `record_type` `AvatarAccessory`: `image` (for the Collection) and `overlay_image` (transparent SVG / PNG). The base avatar is a file of the API, not a row |
+| `banana_rewards` | one row per banana: open, claimed (`accessory_id`, `claimed_at`: the student owns the accessory; `worn`: on the avatar now) or expired (`expired_at`: ignored until the next completed Lesson) |
+
+The database keeps the rules: one banana per Lesson session, one open banana per student, an accessory once per student, one worn
+accessory per student, and an accessory somebody has cannot be deleted.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/027-banana-rewards
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-027-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | the tables' owner | can_reference and can_create: t when this user can run up.sql
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the owner of accounts and lesson_sessions; as another user than the API's: then also the GRANTs below)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): t | 7 | t | t
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself:
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON avatar_accessories, banana_rewards TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE avatar_accessories_id_seq, banana_rewards_id_seq TO tedix;
+```
+
+Without 027 Lessons work as before and give no banana; the new calls answer `503 NEEDS_DB_CHANGE`. After it, students get bananas once an
+active accessory with both images exists: nothing is created by the change.
+
+**Applied an earlier version of 027** (before 23 December 2026, 18:00: without the `overlay_` columns)? Run `down.sql`, then `up.sql` again, and create
+the accessories again: `verify.sql` shows `overlay f` there.
+
+Undo: `down.sql`, only while no accessory has been claimed; otherwise it stops and changes nothing. Restart the API afterwards (it
+remembers that 027 was there).
+
+### How it was tested
+
+`check-before`, `up` as a user without the rights (refused), `up`, `verify` without and with the grants, a second `up` (refused), `down`, `up`
+again, and `down` refused once an accessory is claimed, on a throwaway database with the Rails schema and 001-026. `test/banana-rewards.e2e-spec.ts`:
+in a database set to the India time zone: the app before and after the change, the admin's checks, the draw, claims (also simultaneous), the avatar, and every rule of the
+database. Not yet run on a copy of the Dev or prod data.

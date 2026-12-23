@@ -1,6 +1,7 @@
 import { applyDecorators } from '@nestjs/common';
 import { ApiParam } from '@nestjs/swagger';
 import { z } from 'zod';
+import { bananaRewardSchema } from '../banana-rewards/banana-rewards.schemas';
 import {
   actionResultFields,
   completionGoalsSchema,
@@ -41,6 +42,7 @@ export const sessionSummarySchema = z.object({
   maxXp: z.number().int().optional().meta({ description: '10 per graded exercise + 50 per micro lesson with a summary video (start and GET)', example: 150 }),
   grade: z.number().nullable().meta({ description: 'Result screen: Rails grade 1 to 10 (10 x correct first try / graded exercises); null until completed', example: null }),
   minutes: z.number().int().meta({ description: 'Whole minutes of active time (Rails daily goals)', example: 0 }),
+  bananaReward: bananaRewardSchema,
 });
 
 export const sessionViewSchema = z.object({
@@ -74,6 +76,7 @@ export const openedSchema = z.object({
   microLessonId: z.number().int(),
   firstTime: z.boolean(),
   goals: completionGoalsSchema.meta({ description: 'A lesson without exercises completes when its last micro lesson is opened: then the streak and goal XP, else null' }),
+  bananaReward: bananaRewardSchema,
 });
 export const summaryViewedSchema = z.object({
   microLessonId: z.number().int(),

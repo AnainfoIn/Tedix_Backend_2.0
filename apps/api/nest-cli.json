@@ -13,7 +13,8 @@
     ],
     "assets": [
       { "include": "mail/templates/**/*.{html,txt}", "watchAssets": true },
-      { "include": "mail/assets/*.png" }
+      { "include": "mail/assets/*.png" },
+      { "include": "app-api/banana-rewards/assets/*.svg", "watchAssets": true }
     ]
   }
 }

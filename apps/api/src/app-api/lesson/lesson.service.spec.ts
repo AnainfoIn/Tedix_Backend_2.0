@@ -111,6 +111,10 @@ class FakeDb {
     }
     // Completing returns the session's account (then the streak check runs, see below).
     if (t.startsWith('UPDATE lesson_sessions SET status')) return ((this.completedCalls += 1), [{ account_id: 7n }]);
+    // The banana after a completed session (banana-rewards/banana-draw.ts; the e2e tests cover it): an account without a profile.
+    if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) banana_reward$/.test(t)) return 1;
+    if (t.startsWith('SELECT (a.activated IS TRUE')) return [{ ok: false }];
+    if (t.startsWith('UPDATE banana_rewards SET expired_at')) return 0;
     // The streak and daily goal check after a completed session (streak/streak.service.ts; the e2e tests cover it).
     if (/^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) streak_rewards$/.test(t)) return 1;
     if (t.includes('pg_advisory_xact_lock') && t.includes('streak')) return 1;

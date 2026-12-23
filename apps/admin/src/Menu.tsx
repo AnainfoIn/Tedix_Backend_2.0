@@ -44,7 +44,7 @@ const SHOW_OTHER_MENUS = false;
  */
 const SECTIONS: Array<{ name: string; resources: string[] }> = [
   { name: 'Competitions', resources: ['campaigns', 'weekly_challenges', 'tip_competitions', 'sponsors'] },
-  { name: 'Rewards', resources: ['monthly_reward_configs', 'reward_gifts'] },
+  { name: 'Rewards', resources: ['monthly_reward_configs', 'reward_gifts', 'avatar_accessories'] },
   { name: 'Shields & Shadows', resources: ['shields', 'shadow_categories', 'shadows'] },
   // Student Feedback (report_problems, feedback, ratings) is hidden for now; its pages still open by address.
   { name: 'Cities & Schools', resources: ['cities', 'schools'] },

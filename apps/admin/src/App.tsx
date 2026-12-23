@@ -25,6 +25,7 @@ import { RoleList } from './resources/roles';
 import {
   ShadowCategoryEdit, ShadowCategoryList, ShadowCategoryShow, ShadowEdit, ShadowList, ShadowShow, ShieldEdit, ShieldList, ShieldShow,
 } from './resources/leadership/shields';
+import { AccessoryCreate, AccessoryEdit, AccessoryList, AccessoryShow } from './resources/leadership/bananaRewards';
 import { RewardGiftCreate, RewardGiftEdit, RewardGiftList, RewardGiftShow } from './resources/leadership/rewardGifts';
 
 /** Hand-built pages that replace the generic ones for these resources. */
@@ -95,6 +96,7 @@ const CUSTOM_PAGES: Record<string, object> = {
   shields: { list: ShieldList, show: ShieldShow, edit: ShieldEdit },
   shadow_categories: { list: ShadowCategoryList, show: ShadowCategoryShow, edit: ShadowCategoryEdit },
   shadows: { list: ShadowList, show: ShadowShow, edit: ShadowEdit },
+  avatar_accessories: { list: AccessoryList, show: AccessoryShow, create: AccessoryCreate, edit: AccessoryEdit },
   reward_gifts: { list: RewardGiftList, show: RewardGiftShow, create: RewardGiftCreate, edit: RewardGiftEdit },
 };
 

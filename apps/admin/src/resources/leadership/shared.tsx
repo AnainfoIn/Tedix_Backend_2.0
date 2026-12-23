@@ -459,7 +459,7 @@ export interface ImageRule {
 export const IMAGE_RULE: ImageRule = { types: ['image/jpeg', 'image/jpg', 'image/png'], maxMb: 5 };
 
 const formatBytes = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
-const typeName = (t: string) => (t.includes('png') ? 'PNG' : t.includes('jp') ? 'JPG' : t.split('/')[1]?.toUpperCase() ?? t);
+const typeName = (t: string) => (t.includes('svg') ? 'SVG' : t.includes('png') ? 'PNG' : t.includes('jp') ? 'JPG' : t.split('/')[1]?.toUpperCase() ?? t);
 
 /** Validator for an expected pixel size (only for a newly picked file). */
 export const imageSizeCheck = (rule: ImageRule) => async (value: unknown): Promise<string | undefined> => {
@@ -492,8 +492,9 @@ function imageSize(file: File): Promise<{ w: number; h: number } | null> {
  * Image input with an immediate preview at the image's real size (scaled down only when wider than the
  * form, which is then said), its pixel size, type and file size, and Replace / Remove buttons.
  * Wrong types and files over the size limit are refused at once, with the reason.
+ * `asData`: the picked file is held as a data: address, which the panel's security policy lets every <img> show (blob: not).
  */
-export function ImagePicker({ source, label, rule = IMAGE_RULE, helperText, validate, disabled, canRemove = true }: { source: string; label: string; rule?: ImageRule; helperText?: ReactNode; validate?: any; disabled?: boolean; canRemove?: boolean }) {
+export function ImagePicker({ source, label, rule = IMAGE_RULE, helperText, validate, disabled, canRemove = true, asData = false }: { source: string; label: string; rule?: ImageRule; helperText?: ReactNode; validate?: any; disabled?: boolean; canRemove?: boolean; asData?: boolean }) {
   const { field, fieldState, formState, isRequired } = useInput({ source, validate });
   const value = field.value as Rec | null | undefined;
   const src: string | undefined = value ? (value.rawFile ? value.src : value.src ?? value.url ?? undefined) : undefined;
@@ -530,8 +531,15 @@ export function ImagePicker({ source, label, rule = IMAGE_RULE, helperText, vali
       setPickError(`“${f.name}” is ${formatBytes(f.size)}. The limit is ${rule.maxMb} MB.`);
       return;
     }
-    field.onChange({ rawFile: f, src: URL.createObjectURL(f), title: f.name });
-    field.onBlur();
+    const picked = (url: string) => {
+      field.onChange({ rawFile: f, src: url, title: f.name });
+      field.onBlur();
+    };
+    if (!asData) return picked(URL.createObjectURL(f));
+    const reader = new FileReader();
+    reader.onload = () => picked(String(reader.result));
+    reader.onerror = () => setPickError(`“${f.name}” could not be read. Choose it again.`);
+    reader.readAsDataURL(f);
   };
   const fieldError = (fieldState.isTouched || formState.isSubmitted) && fieldState.error?.message ? String(fieldState.error.message) : null;
   const shownError: ReactNode = pickError ?? (fieldError ? <ValidationError error={fieldError} /> : null);

@@ -3,6 +3,8 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { EmailChangeService } from '../account/email-change.service';
 import { DefaultUnitService, UnitView } from '../accounts/default-unit.service';
+import { baseAvatar } from '../banana-rewards/base-avatar';
+import { BananaRewardsService } from '../banana-rewards/banana-rewards.service';
 import { AppError } from '../common/app-error';
 import { dailyGoalOf, streakGoalOf } from '../streak/streak.rules';
 import { currentStreakOf } from '../streak/streak.service';
@@ -25,6 +27,7 @@ export class ProfileService {
     private readonly prisma: PrismaService,
     private readonly units: DefaultUnitService,
     private readonly emailChange: EmailChangeService,
+    private readonly bananas: BananaRewardsService,
   ) {}
 
   /** `guest`: the caller is a guest (Guest Flow): `isGuest` in the answer. */
@@ -68,7 +71,7 @@ export class ProfileService {
       grade: ref(r.grade_id, r.grade_name),
       city: ref(r.city_id, r.city_name),
       school: ref(r.school_id, r.school_name),
-      avatar: { favoriteColor, health: r.avatar_health ?? null, needsSetup: !favoriteColor },
+      avatar: { favoriteColor, health: r.avatar_health ?? null, needsSetup: !favoriteColor, base: baseAvatar(), accessory: guest ? null : await this.bananas.worn(accountId) },
       xp: { total: r.total_xp ?? 0, medals: r.medals ?? 0, learningPremium: !!r.learning_premium, paymentPremium: !!r.payment_premium },
       goals: {
         daily: r.daily_goal ?? null,
