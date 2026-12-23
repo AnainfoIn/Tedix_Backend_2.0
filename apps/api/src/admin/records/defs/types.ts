@@ -82,6 +82,8 @@ export interface FieldDef {
   /** Message when the file type is not accepted (after the label). */
   acceptMessage?: string;
   maxMb?: number;
+  /** Images: a replaced file is kept in storage and listed on the record as `previous<Name>s`, instead of being deleted. */
+  keepPrevious?: boolean;
   /** Default value for new records. */
   defaultValue?: unknown;
   /** Only shown, required and saved while another field has one of these values. */
@@ -143,13 +145,15 @@ export interface ResourceDef {
   /** Actions beyond list and show. */
   actions: Array<'create' | 'edit' | 'delete'>;
   fields: FieldDef[];
+  /** An update that would change a field not in the form, the id or the position is refused with 422, instead of ignoring it. */
+  refuseLocked?: boolean;
   defaultSort?: { field: string; order: 'ASC' | 'DESC' };
   /** Columns the search box looks in. */
   search?: string[];
   /** Field shown when another page refers to a record of this resource. */
   representation?: string;
-  /** acts_as_list: records can be moved up and down within the scope column. */
-  position?: { scope?: string };
+  /** acts_as_list: records can be moved up and down within the scope column. `locked`: the order is shown but can't be changed (405). */
+  position?: { scope?: string; locked?: boolean };
   /** Rails `dependent: :restrict_with_error`: delete is refused while any exists. */
   restrictDependents?: Dependent[];
   /** Rails `dependent: :destroy` / `:delete_all`: removed together with the record. */

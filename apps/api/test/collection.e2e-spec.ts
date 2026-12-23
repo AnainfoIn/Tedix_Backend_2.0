@@ -48,6 +48,7 @@ describeDb('Collection (e2e)', () => {
   const get = (who: string) => http().get('/api/v1/collection').set('Authorization', `Bearer ${tokens[who]}`);
   const claim = (who: string, shield: number | string, body: object = {}) => http().post(`/api/v1/shields/${shield}/claim`).set('Authorization', `Bearer ${tokens[who]}`).send(body);
   const activate = (who: string, shield: number | string, body: object = {}) => http().post(`/api/v1/shields/${shield}/activate`).set('Authorization', `Bearer ${tokens[who]}`).send(body);
+  const shadowsOf = (shield: any) => shield.categories.flatMap((c: any) => c.shadows);
   const now = "(now() AT TIME ZONE 'UTC')";
   const own = (who: string, ...shadows: number[]) =>
     x(`INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, active, created_at, updated_at) VALUES ${shadows.map((s) => `(${ids[who]}, ${s}, ${now}, false, ${now}, ${now})`).join(', ')}`);
@@ -71,7 +72,7 @@ describeDb('Collection (e2e)', () => {
     await x(`INSERT INTO shields (id, name, content, xp_multiplier, duration_value, duration_unit, active, created_at, updated_at) VALUES
       (1, 'Focus', '<p>Secret power</p><script>alert(1)</script>', 2, 1, 'days', true, '2026-01-01', ${now}), (2, 'Team', 'Team secret', 2, 1, 'days', true, '2026-01-02', ${now}),
       (3, 'Retired', 'Old power', 2, 1, 'days', false, '2026-01-03', ${now})`);
-    await x(`INSERT INTO shadow_categories (id, shield_id, name, position, created_at, updated_at) VALUES (1, 1, 'Late', 2, ${now}, ${now}), (2, 1, 'Early', 1, ${now}, ${now}), (3, 3, 'Old', 1, ${now}, ${now})`);
+    await x(`INSERT INTO shadow_categories (id, shield_id, name, position, created_at, updated_at) VALUES (1, 1, 'Late', 2, ${now}, ${now}), (2, 1, 'Early', 1, ${now}, ${now}), (3, 3, 'Old', 1, ${now}, ${now}), (4, 1, 'Empty', 3, ${now}, ${now})`);
     await x(`INSERT INTO shadows (id, shadow_category_id, name, tagline, content, created_at, updated_at) VALUES
       (1, 2, 'Doubt', 'Sure?', '<p onclick="x()">d</p>', '2026-01-01', ${now}), (2, 2, 'Ping', 'Ping!', 'p', '2026-01-02', ${now}), (3, 1, 'Bullie', 'Hehe', 'b', '2026-01-01', ${now}), (4, 3, 'Ghost', 'Boo', 'g', '2026-01-01', ${now})`);
     await x(`INSERT INTO active_storage_blobs (id, key, filename, byte_size, checksum, service_name, created_at) SELECT i, 'blob' || i, i || '.png', 1, 'x', 'minio', ${now} FROM generate_series(1, 14) i`);
@@ -81,7 +82,7 @@ describeDb('Collection (e2e)', () => {
     await x(`INSERT INTO account_block_countries (id, name, alpha2, alpha3, country_code, created_at, updated_at) VALUES (1, 'Romania', 'RO', 'ROU', '40', ${now}, ${now})`);
     await x(`INSERT INTO categories (id, name, country_id, created_at, updated_at) VALUES (1, 'Grade 6', 1, ${now}, ${now})`);
     await x(`INSERT INTO bx_block_language_options_languages (id, name, language_code, emoji_flag, created_at, updated_at) VALUES (1, 'English', 'GBR', 'x', ${now}, ${now})`);
-    for (const who of ['new', 'part', 'full', 'owner', 'old']) {
+    for (const who of ['new', 'part', 'full', 'owner', 'old', 'mover', 'editor']) {
       const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, created_at, updated_at)
         VALUES ('${who}@tedix.test', '${HASH}', true, 'EmailAccount', 2, 1, 0, 70, ${now}, ${now}) RETURNING id`);
       ids[who] = Number(a.id);
@@ -125,10 +126,15 @@ describeDb('Collection (e2e)', () => {
     const locked = (id: number, slot: number) => ({ id, slot, unlocked: false });
     expect(r.body.data).toEqual({
       summary: { shadows: { unlocked: 0, total: 3 }, shields: { unlocked: 0, total: 2 } },
+      currentShieldId: 1,
       activeBoost: null,
       shields: [
-        { id: 1, name: 'Focus', status: 'locked', progress: { unlocked: 0, total: 3 }, unlockedAt: null, content: null, imageUrl: null, boost: { status: 'locked', canActivate: false, multiplier: 2, durationValue: 1, durationUnit: 'days', activatedAt: null, activeUntil: null, remainingSeconds: 0 }, shadows: [locked(1, 1), locked(2, 2), locked(3, 3)] },
-        { id: 2, name: 'Team', status: 'coming_soon', progress: { unlocked: 0, total: 0 }, unlockedAt: null, content: null, imageUrl: null, boost: { status: 'locked', canActivate: false, multiplier: 2, durationValue: 1, durationUnit: 'days', activatedAt: null, activeUntil: null, remainingSeconds: 0 }, shadows: [] },
+        { id: 1, position: 1, name: 'Focus', status: 'locked', progress: { unlocked: 0, total: 3 }, unlockedAt: null, content: null, imageUrl: null, boost: { status: 'locked', canActivate: false, multiplier: 2, durationValue: 1, durationUnit: 'days', activatedAt: null, activeUntil: null, remainingSeconds: 0 }, categories: [
+          { id: 2, position: 1, name: 'Early', progress: { unlocked: 0, total: 2 }, shadows: [locked(1, 1), locked(2, 2)] },
+          { id: 1, position: 2, name: 'Late', progress: { unlocked: 0, total: 1 }, shadows: [locked(3, 3)] },
+          { id: 4, position: 3, name: 'Empty', progress: { unlocked: 0, total: 0 }, shadows: [] },
+        ] },
+        { id: 2, position: 2, name: 'Team', status: 'coming_soon', progress: { unlocked: 0, total: 0 }, unlockedAt: null, content: null, imageUrl: null, boost: { status: 'locked', canActivate: false, multiplier: 2, durationValue: 1, durationUnit: 'days', activatedAt: null, activeUntil: null, remainingSeconds: 0 }, categories: [] },
       ],
     });
     expect(JSON.stringify(r.body)).not.toMatch(/Doubt|Ping|Bullie|Ghost|Retired|secret|Secret|blob/);
@@ -137,8 +143,9 @@ describeDb('Collection (e2e)', () => {
   it('shows the cards of unlocked Shadows only, with cleaned content', async () => {
     const focus = (await get('part')).body.data.shields[0];
     expect(focus).toMatchObject({ status: 'locked', progress: { unlocked: 1, total: 3 }, content: null, imageUrl: null });
-    expect(focus.shadows[0]).toMatchObject({ id: 1, slot: 1, unlocked: true, name: 'Doubt', tagline: 'Sure?', content: '<p>d</p>', shadowCategoryName: 'Early', imageUrl: 'memory://blob1' });
-    expect(focus.shadows.slice(1)).toEqual([{ id: 2, slot: 2, unlocked: false }, { id: 3, slot: 3, unlocked: false }]);
+    expect(focus.categories.map((c: any) => [c.name, c.progress])).toEqual([['Early', { unlocked: 1, total: 2 }], ['Late', { unlocked: 0, total: 1 }], ['Empty', { unlocked: 0, total: 0 }]]);
+    expect(shadowsOf(focus)[0]).toMatchObject({ id: 1, slot: 1, unlocked: true, name: 'Doubt', tagline: 'Sure?', content: '<p>d</p>', imageUrl: 'memory://blob1' });
+    expect(shadowsOf(focus).slice(1)).toEqual([{ id: 2, slot: 2, unlocked: false }, { id: 3, slot: 3, unlocked: false }]);
   });
 
   it('keeps what was earned: a Shield claimed in the old app, and Shadows of an inactive Shield', async () => {
@@ -184,11 +191,43 @@ describeDb('Collection (e2e)', () => {
     for (const slot of [1, 2, 3]) {
       const won = await prisma.$transaction((tx) => rewards.unlockNext(tx, BigInt(ids.new), { type: 'Test', id: 0 }));
       const focus = (await get('new')).body.data.shields[0];
-      expect(focus.shadows.map((s: any) => s.unlocked)).toEqual([1, 2, 3].map((n) => n <= slot));
-      expect(focus.shadows[slot - 1].name).toBe(won.shadow!.name);
+      expect(shadowsOf(focus).map((s: any) => s.unlocked)).toEqual([1, 2, 3].map((n) => n <= slot));
+      expect(shadowsOf(focus)[slot - 1].name).toBe(won.shadow!.name);
       expect(focus.status).toBe(slot === 3 ? 'claimable' : 'locked');
     }
     expect((await claim('new', 1)).body.data.newlyUnlocked).toBe(true);
+  });
+
+  it('moves to the next Shield once all Shadows are earned, whatever is claimed or activated', async () => {
+    const rewards = app.get(ShadowRewardService);
+    const state = async () => {
+      const d = (await get('mover')).body.data;
+      return [d.currentShieldId, d.shields[0].status, d.shields[0].boost.status, d.shields[1].status];
+    };
+    const earn = () => prisma.$transaction((tx) => rewards.unlockNext(tx, BigInt(ids.mover), { type: 'Test', id: 0 }));
+    // Team (Shield 2) gets two Shadows for this test.
+    await x(`INSERT INTO shadow_categories (id, shield_id, name, position, created_at, updated_at) VALUES (20, 2, 'Together', 1, ${now}, ${now})`);
+    await x(`INSERT INTO shadows (id, shadow_category_id, name, tagline, content, created_at, updated_at) VALUES (20, 20, 'Echo', 'e', 'e', '2026-01-01', ${now}), (21, 20, 'Wolf', 'w', 'w', '2026-01-02', ${now})`);
+    try {
+      expect(await state()).toEqual([1, 'locked', 'locked', 'locked']);
+      await earn(); await earn();
+      expect(await state()).toEqual([1, 'locked', 'locked', 'locked']);
+      await earn();
+      expect(await state()).toEqual([2, 'claimable', 'locked', 'locked']);
+      // The next Shadow is one of the current Shield, while Shield 1 still waits for its claim.
+      expect((await earn()).shadow!.name).toBe('Echo');
+      expect(await state()).toEqual([2, 'claimable', 'locked', 'locked']);
+      expect((await claim('mover', 1)).body.data.newlyUnlocked).toBe(true);
+      expect(await state()).toEqual([2, 'unlocked', 'available', 'locked']);
+      expect((await activate('mover', 1)).body.data.newlyActivated).toBe(true);
+      expect(await state()).toEqual([2, 'unlocked', 'active', 'locked']);
+      await earn();
+      expect(await state()).toEqual([null, 'unlocked', 'active', 'claimable']); // every Shadow earned
+    } finally {
+      await x(`DELETE FROM account_shadows WHERE shadow_id IN (20, 21)`);
+      await x(`DELETE FROM shadows WHERE id IN (20, 21)`);
+      await x(`DELETE FROM shadow_categories WHERE id = 20`);
+    }
   });
 
   // ------------------------------------------------------------------ activation and the XP boost
@@ -321,5 +360,55 @@ describeDb('Collection (e2e)', () => {
     await x(`UPDATE account_shields SET xp_multiplier = NULL WHERE account_id = ${ids.full} AND shield_id = 5`);
     expect((await get('full')).body.data.activeBoost).toMatchObject({ shieldId: 5, multiplier: 2 });
     expect(await award('full', XP_KEYS.correctAfterRetry)).toMatchObject({ creditedXp: 20 });
+  });
+
+  it('an admin editing names, texts and images changes what students read, and nothing of their progress', async () => {
+    await x(`INSERT INTO roles (id, name, created_at, updated_at) VALUES (90, 'Admin', ${now}, ${now})`);
+    await x(`INSERT INTO admin_users (email, encrypted_password, role_id, created_at, updated_at) VALUES ('boss@tedix.test', '${HASH}', 90, ${now}, ${now})`);
+    const token = (await http().post('/admin/api/auth/login').send({ email: 'boss@tedix.test', password: 'secret123' })).body.data.token;
+    const put = (url: string) => http().put(`/admin/api${url}`).set('Authorization', `Bearer ${token}`);
+    const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000fa0000003208020000004f4f5d5c0000000049454e44ae426082', 'hex');
+
+    // "editor": Shield 1 earned, claimed and running (3 Shadows); one Shadow of Shield 2, which is now the current one.
+    await x(`INSERT INTO shadow_categories (id, shield_id, name, position, created_at, updated_at) VALUES (30, 2, 'Together', 1, ${now}, ${now})`);
+    await x(`INSERT INTO shadows (id, shadow_category_id, name, tagline, content, created_at, updated_at) VALUES (30, 30, 'Echo', 'Echo!', 'e', '2026-01-01', ${now}), (31, 30, 'Wolf', 'Howl', 'w', '2026-01-02', ${now}), (32, 30, 'Grab', 'Mine', 'g', '2026-01-03', ${now})`);
+    await x(`SELECT setval(pg_get_serial_sequence('active_storage_blobs', 'id'), 100)`); // the files of this suite have fixed ids
+    await x(`INSERT INTO active_storage_attachments (name, record_type, record_id, blob_id, created_at) VALUES ('image', 'BxBlockEducationalGamification::Shadow', 31, 4, ${now})`); // an image is required
+    await own('editor', 1, 2, 3, 30);
+    expect((await claim('editor', 1)).status).toBe(200);
+    expect((await activate('editor', 1)).status).toBe(200);
+
+    const rows = async () =>
+      JSON.stringify(await q(`SELECT (SELECT json_agg(s ORDER BY id) FROM account_shadows s) AS shadows, (SELECT json_agg(s ORDER BY id) FROM account_shields s) AS shields,
+        (SELECT json_agg(json_build_array(id, total_xp, learning_premium) ORDER BY id) FROM accounts) AS accounts,
+        (SELECT json_agg(json_build_array(id, xp_multiplier, duration_value, duration_unit, active, created_at) ORDER BY id) FROM shields) AS catalogue,
+        (SELECT json_agg(json_build_array(id, shield_id, position) ORDER BY id) FROM shadow_categories) AS categories, (SELECT json_agg(json_build_array(id, shadow_category_id, created_at) ORDER BY id) FROM shadows) AS sequence`));
+    /** The answer without what an admin may edit, and the running countdown. */
+    const shape = (d: any) =>
+      JSON.stringify(d, (k, v) => (['name', 'tagline', 'content', 'imageUrl', 'remainingSeconds'].includes(k) ? undefined : v));
+    const beforeRows = await rows();
+    const before = (await get('editor')).body.data;
+    expect([before.currentShieldId, before.shields[0].status, before.shields[0].boost.status]).toEqual([2, 'unlocked', 'active']);
+
+    const edits = [
+      await put('/shields/1').field('name', 'Focused').field('content', '<p>New power</p>').attach('image', PNG, { filename: 'new.png', contentType: 'image/png' }),
+      await put('/shields/2').send({ name: 'Teamwork' }),
+      await put('/shadow_categories/2').send({ name: 'Earliest' }),
+      await put('/shadows/1').field('name', 'Mr. Doubt').field('tagline', 'Really sure?').field('content', '<p>New text</p>').attach('image', PNG, { filename: 'new.png', contentType: 'image/png' }),
+      await put('/shadows/31').send({ name: 'Lone Wolf' }), // the next one to earn
+    ];
+    expect(edits.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+
+    expect(await rows()).toBe(beforeRows);
+    const after = (await get('editor')).body.data;
+    expect(shape(after)).toBe(shape(before));
+    expect(after.shields[0]).toMatchObject({ name: 'Focused', content: '<p>New power</p>', categories: [{ name: 'Earliest' }, {}, {}] });
+    expect(after.activeBoost).toMatchObject({ name: 'Focused', activeUntil: before.activeBoost.activeUntil });
+    expect(shadowsOf(after.shields[0])[0]).toMatchObject({ name: 'Mr. Doubt', tagline: 'Really sure?', content: '<p>New text</p>' });
+    expect([after.shields[0].imageUrl === before.shields[0].imageUrl, shadowsOf(after.shields[0])[0].imageUrl === shadowsOf(before.shields[0])[0].imageUrl]).toEqual([false, false]);
+    // Locked Shadows stay secret after a rename, and the next one earned is still the next in sequence.
+    expect(JSON.stringify(after)).not.toMatch(/Lone Wolf/);
+    const next = await prisma.$transaction((tx) => app.get(ShadowRewardService).unlockNext(tx, BigInt(ids.editor), { type: 'Test', id: 0 }));
+    expect([Number(next.shadow!.id), next.shadow!.name]).toEqual([31, 'Lone Wolf']);
   });
 });

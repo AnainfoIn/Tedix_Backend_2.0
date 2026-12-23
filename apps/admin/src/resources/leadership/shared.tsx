@@ -493,7 +493,7 @@ function imageSize(file: File): Promise<{ w: number; h: number } | null> {
  * form, which is then said), its pixel size, type and file size, and Replace / Remove buttons.
  * Wrong types and files over the size limit are refused at once, with the reason.
  */
-export function ImagePicker({ source, label, rule = IMAGE_RULE, helperText, validate, disabled }: { source: string; label: string; rule?: ImageRule; helperText?: ReactNode; validate?: any; disabled?: boolean }) {
+export function ImagePicker({ source, label, rule = IMAGE_RULE, helperText, validate, disabled, canRemove = true }: { source: string; label: string; rule?: ImageRule; helperText?: ReactNode; validate?: any; disabled?: boolean; canRemove?: boolean }) {
   const { field, fieldState, formState, isRequired } = useInput({ source, validate });
   const value = field.value as Rec | null | undefined;
   const src: string | undefined = value ? (value.rawFile ? value.src : value.src ?? value.url ?? undefined) : undefined;
@@ -574,7 +574,7 @@ export function ImagePicker({ source, label, rule = IMAGE_RULE, helperText, vali
       )}
       <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
         <MuiButton size="small" variant="outlined" disabled={disabled} onClick={() => inputRef.current?.click()}>{value ? 'Replace image' : 'Choose image'}</MuiButton>
-        {value && <MuiButton size="small" color="error" disabled={disabled} onClick={() => { setPickError(null); field.onChange(null); field.onBlur(); }}>Remove</MuiButton>}
+        {value && canRemove && <MuiButton size="small" color="error" disabled={disabled} onClick={() => { setPickError(null); field.onChange(null); field.onBlur(); }}>Remove</MuiButton>}
       </Stack>
       <input
         ref={inputRef}

@@ -18,12 +18,13 @@ export class CollectionController {
 
   @Get('collection')
   @ApiOperation({
-    summary: 'The student\'s Shadows and Shields',
+    summary: 'The student\'s Shields, their categories and Shadows',
     description:
-      'The counts of the profile (`summary`), and every Shield with its status, its progress and its Shadows in album order. ' +
+      'Everything of the Collection in one call: the counts (`summary`), the Shield in progress (`currentShieldId`), and every Shield with its status, its progress, its categories and their Shadows, all in sequence. ' +
+      'Progress, claim and activation are separate: `currentShieldId`, `status` and `boost`. ' +
       '`activeBoost` is the Shield boosting XP now; each Shield has its `boost` (multiplier, duration, start, end, status). ' +
       'What is locked stays secret: a locked Shadow has only its `id` and `slot`, a Shield not claimed has no `content` and no `imageUrl`. ' +
-      'An inactive Shield is listed only for a student who has it or one of its Shadows.',
+      'An inactive Shield is listed only for a student who has it or one of its Shadows. Guests get 403 ACCOUNT_REQUIRED.',
   })
   @ApiData(200, 'The collection', collectionSchema, EX.collection)
   @ApiErrors([], { validation: false })

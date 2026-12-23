@@ -11,6 +11,8 @@ import { join } from 'path';
 import request from 'supertest';
 import { ExerciseWriter } from '../src/generate-question/exercise-writer';
 import { AppModule } from '../src/app.module';
+import { MemoryObjectStore } from '../src/storage/object-store';
+import { StorageService } from '../src/storage/storage.service';
 import { setupApp } from '../src/setup-app';
 
 const DB = process.env.TEST_DATABASE_URL;
@@ -240,25 +242,104 @@ describeDb('generic admin resources (e2e)', () => {
     'hex',
   ); // 250×50 header only: enough for the size check and the upload
 
-  it('requires images, orders shadow categories and lists them on the shield', async () => {
-    const server = app.getHttpServer();
+  it('requires images', async () => {
     const auth = { Authorization: `Bearer ${tokens.admin}` };
-    const noImage = await api().post('/shields', { name: 'Iron', content: '<p>x</p>', xpMultiplier: 2, durationUnit: 'days', durationValue: 3 });
+    const noImage = await api().post('/reward_gifts', { name: 'Mug', description: 'A mug' });
     expect(noImage.body.errors.image).toEqual(['Display image must be attached']);
-    const shield = await request(server).post('/admin/api/shields').set(auth)
-      .field('name', 'Iron').field('content', '<p>Strong</p>').field('xpMultiplier', '2').field('durationUnit', 'weeks').field('durationValue', '1')
-      .attach('image', PNG, { filename: 'iron.png', contentType: 'image/png' });
-    expect(shield.status).toBe(201);
-    expect(shield.body.data.image).toMatchObject({ filename: 'iron.png' });
-    const shieldId = shield.body.data.id;
-    const a = (await api().post('/shadow_categories', { shieldId, name: 'Forest' })).body.data;
-    const b = (await api().post('/shadow_categories', { shieldId, name: 'Sea' })).body.data;
-    expect([a.position, b.position]).toEqual([1, 2]);
-    await api().put(`/shadow_categories/${b.id}/position`, { position: 1 });
-    const list = await api().get(`/shadow_categories?shieldId=${shieldId}&sort=position&order=ASC`);
-    expect(list.body.data.map((c: { name: string }) => c.name)).toEqual(['Sea', 'Forest']);
-    const blocked = await api().del(`/shields/${shieldId}`);
-    expect(blocked.body.message).toBe('Cannot delete record because dependent shadow categories exist');
+    const gift = await request(app.getHttpServer()).post('/admin/api/reward_gifts').set(auth)
+      .field('name', 'Mug').field('description', 'A mug').attach('image', PNG, { filename: 'mug.png', contentType: 'image/png' });
+    expect(gift.status).toBe(201);
+    expect(gift.body.data.image).toMatchObject({ filename: 'mug.png' });
+  });
+
+  describe('Shields, Shadow Categories and Shadows: a final catalogue', () => {
+    const at = "'2026-01-01'";
+    const x = (sql: string) => prisma.$executeRawUnsafe(sql);
+    const rows = () => prisma.$queryRawUnsafe(`SELECT (SELECT json_agg(s ORDER BY id) FROM shields s) AS a, (SELECT json_agg(c ORDER BY id) FROM shadow_categories c) AS b, (SELECT json_agg(h ORDER BY id) FROM shadows h) AS c,
+      (SELECT json_agg(t ORDER BY id) FROM active_storage_attachments t) AS d`);
+    const image = (url: string, name: string, extra: Record<string, string> = {}) => {
+      const r = request(app.getHttpServer()).put(`/admin/api${url}`).set({ Authorization: `Bearer ${tokens.admin}` });
+      for (const [k, v] of Object.entries(extra)) r.field(k, v);
+      return r.attach('image', PNG, { filename: name, contentType: 'image/png' });
+    };
+
+    beforeAll(async () => {
+      await x(`INSERT INTO shields (id, name, content, xp_multiplier, duration_value, duration_unit, active, created_at, updated_at) VALUES (901, 'Iron', 'c', 2, 1, 'weeks', true, ${at}, ${at}), (902, 'Gold', 'c', 2, 1, 'weeks', true, ${at}, ${at})`);
+      await x(`INSERT INTO shadow_categories (id, shield_id, name, position, created_at, updated_at) VALUES (901, 901, 'Forest', 2, ${at}, ${at}), (902, 901, 'Sea', 1, ${at}, ${at}), (903, 901, 'Empty', 3, ${at}, ${at})`);
+      await x(`INSERT INTO shadows (id, shadow_category_id, name, tagline, content, created_at, updated_at) VALUES (901, 901, 'Wisp', 'Boo', 'c', ${at}, ${at}), (902, 902, 'Shade', 'Hey', 'c', ${at}, ${at})`);
+      await x(`INSERT INTO active_storage_blobs (id, key, filename, byte_size, checksum, service_name, created_at) VALUES (901, 'first-shadow', 'first.png', 1, 'x', 'minio', ${at}), (902, 'first-shield', 'iron.png', 1, 'x', 'minio', ${at})`);
+      await x(`INSERT INTO active_storage_attachments (name, record_type, record_id, blob_id, created_at) VALUES ('image', 'BxBlockEducationalGamification::Shadow', 901, 901, ${at}), ('image', 'BxBlockEducationalGamification::Shield', 901, 902, ${at})`);
+    });
+
+    it('is never added to, deleted from or reordered, not even by a full Admin', async () => {
+      const before = await rows();
+      const bodies = {
+        shields: { name: 'Steel', content: '<p>x</p>', xpMultiplier: 3, durationUnit: 'days', durationValue: 3, active: false },
+        shadow_categories: { shieldId: 901, name: 'Sky' },
+        shadows: { shadowCategoryId: 902, name: 'New', tagline: 'Hey', content: '<p>x</p>' },
+      };
+      for (const [key, body] of Object.entries(bodies)) {
+        const id = key === 'shadow_categories' ? 903 : 902;
+        const answers = [await api().post(`/${key}`, body), await api().del(`/${key}/${id}`)];
+        expect([key, answers.map((r) => r.status)]).toEqual([key, [405, 405]]);
+      }
+      expect((await api().put('/shadow_categories/901/position', { position: 1 })).status).toBe(405);
+      for (const key of ['shields', 'shadows']) expect((await api().put(`/${key}/901/position`, { position: 1 })).status).toBe(404);
+      expect(await rows()).toEqual(before);
+      const list = await api().get('/shadow_categories?shieldId=901&sort=position&order=ASC');
+      expect(list.body.data.map((c: { name: string }) => c.name)).toEqual(['Sea', 'Forest', 'Empty']);
+    });
+
+    it.each([
+      ['/shields/901', { id: 5 }, 'id'], ['/shields/901', { xpMultiplier: 3 }, 'xpMultiplier'], ['/shields/901', { durationValue: 9 }, 'durationValue'],
+      ['/shields/901', { durationUnit: 'months' }, 'durationUnit'], ['/shields/901', { active: false }, 'active'], ['/shields/901', { createdAt: '2020-01-01T00:00:00Z' }, 'createdAt'],
+      ['/shadow_categories/901', { shieldId: 902 }, 'shieldId'], ['/shadow_categories/901', { position: 1 }, 'position'], ['/shadow_categories/901', { id: 5 }, 'id'],
+      ['/shadows/901', { shadowCategoryId: 902 }, 'shadowCategoryId'], ['/shadows/901', { createdAt: '2020-01-01T00:00:00Z' }, 'createdAt'], ['/shadows/901', { id: 902 }, 'id'],
+      ['/shields/901', { removeImage: true }, 'image'], ['/shadows/901', { removeImage: true }, 'image'],
+    ])('PUT %s refuses %j, and saves nothing of the request', async (url, locked, field) => {
+      const before = await rows();
+      const r = await api().put(url, { name: 'Sneaky', ...locked });
+      expect([r.status, Object.keys(r.body.errors)]).toEqual([422, [field]]);
+      expect(await rows()).toEqual(before);
+    });
+
+    it('refuses a locked field sent with a file (multipart) too', async () => {
+      const before = await rows();
+      const r = await image('/shields/901', 'x.png', { xpMultiplier: '3' });
+      expect([r.status, r.body.errors]).toEqual([422, { xpMultiplier: ['XP multiplier cannot be changed'] }]);
+      expect(await rows()).toEqual(before);
+    });
+
+    it('edits names, tagline and content; a whole record sent back unchanged is fine; names stay unique', async () => {
+      const whole = (await api().get('/shields/901')).body.data;
+      expect((await api().put('/shields/901', { ...whole, name: 'Iron Will', content: '<p>Strong</p>' })).body.data).toMatchObject({ id: 901, name: 'Iron Will', content: '<p>Strong</p>', xpMultiplier: 2, durationValue: 1, durationUnit: 'weeks', active: true, createdAt: whole.createdAt });
+      expect((await api().put('/shadow_categories/901', { name: 'Woods' })).body.data).toMatchObject({ id: 901, name: 'Woods', shieldId: 901, position: 2 });
+      expect((await api().put('/shadows/901', { name: 'Will o Wisp', tagline: 'Follow me', content: '<p>Light</p>' })).body.data).toMatchObject({ id: 901, name: 'Will o Wisp', tagline: 'Follow me', content: '<p>Light</p>', shadowCategoryId: 901 });
+      expect((await api().put('/shields/901', { name: 'gold' })).body.errors).toHaveProperty('name');
+      expect((await api().put('/shadow_categories/901', { name: 'Sea' })).body.errors).toHaveProperty('name');
+      expect((await api().put('/shadows/901', { name: 'Shade' })).body.errors).toHaveProperty('name');
+      expect((await api('viewer').put('/shadows/901', { name: 'Nope' })).status).toBe(403);
+    });
+
+    it('keeps every replaced image, also when two admins replace it at once', async () => {
+      const files = (app.get(StorageService).store as MemoryObjectStore).files;
+      files.set('first-shadow', PNG);
+      const one = (await image('/shadows/901', 'second.png')).body.data;
+      expect([one.image.filename, one.previousImages.map((f: any) => f.filename)]).toEqual(['second.png', ['first.png']]);
+      expect(one.previousImages[0]).toMatchObject({ url: 'memory://first-shadow', addedAt: '2026-01-01T00:00:00.000Z', replacedAt: expect.any(String) });
+      const both = await Promise.all([image('/shadows/901', 'third.png'), image('/shadows/901', 'fourth.png')]);
+      expect(both.map((r) => r.status)).toEqual([200, 200]);
+      const now = (await api().get('/shadows/901')).body.data;
+      expect([now.image.filename, ...now.previousImages.map((f: any) => f.filename)].sort()).toEqual(['first.png', 'fourth.png', 'second.png', 'third.png']);
+      expect(now.previousImages.at(-1).filename).toBe('first.png');
+      for (const f of [now.image, ...now.previousImages]) expect(files.has(f.url.replace('memory://', ''))).toBe(true);
+      expect(await prisma.$queryRawUnsafe(`SELECT name, COUNT(*)::int AS n FROM active_storage_attachments WHERE record_type = 'BxBlockEducationalGamification::Shadow' AND record_id = 901 GROUP BY name ORDER BY name`))
+        .toEqual([{ name: 'image', n: 1 }, { name: 'previous_image', n: 3 }]);
+      expect((await image('/shields/901', 'iron2.png')).body.data).toMatchObject({ image: { filename: 'iron2.png' }, previousImages: [{ filename: 'iron.png' }] });
+      // A text edit leaves the images alone; other resources still replace for good.
+      expect((await api().put('/shadows/901', { tagline: 'Again' })).body.data.previousImages).toHaveLength(3);
+      expect((await api().get('/reward_gifts')).body.data[0]).not.toHaveProperty('previousImages');
+    });
   });
 
   it('asks for the gift or the XP depending on the prize type', async () => {

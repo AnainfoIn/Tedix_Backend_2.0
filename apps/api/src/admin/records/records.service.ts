@@ -110,6 +110,9 @@ export class RecordsService {
     const fields = await this.liveFields(def);
     const row = await this.findRow(def, fields, id);
     const [record] = await this.present(def, fields, [row], true);
+    for (const f of def.railsClass ? fields.filter((x) => isFile(x) && x.keepPrevious) : []) {
+      record[`previous${f.name[0].toUpperCase()}${f.name.slice(1)}s`] = await this.storage.previousFiles(def.railsClass!, id, attachmentName(f));
+    }
     return record;
   }
 
@@ -149,6 +152,7 @@ export class RecordsService {
   async update(def: ResourceDef, id: bigint, input: Row, files: Files) {
     const fields = await this.liveFields(def);
     const current = await this.findRow(def, fields, id);
+    if (def.refuseLocked) refuseLockedChanges(fields, input, current);
     if (def.railsClass && fields.some(isFile)) {
       const names = fields.filter(isFile).map(attachmentName);
       const attached = await this.storage.filesFor(def.railsClass, id, names).catch(() => ({}) as Record<string, unknown>);
@@ -503,10 +507,28 @@ export class RecordsService {
     for (const f of fields.filter(isFile)) {
       const file = files[f.name]?.[0];
       const removeKey = `remove${f.name[0].toUpperCase()}${f.name.slice(1)}`;
-      if (file) await this.storage.attach(def.railsClass, id, attachmentName(f), file);
+      if (file && f.keepPrevious) await this.storage.replaceKeepingPrevious(def.railsClass, id, attachmentName(f), file);
+      else if (file) await this.storage.attach(def.railsClass, id, attachmentName(f), file);
       else if (truthy(input[removeKey])) await this.storage.purge(def.railsClass, id, attachmentName(f));
     }
   }
+}
+
+/** 422 when `input` would change something that is not in the form. The same value sent back is fine; `updatedAt` is always the server's. */
+function refuseLockedChanges(fields: FieldDef[], input: Row, current: Row): void {
+  const errors: FieldErrors = {};
+  const text = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v ?? ''));
+  const locked: FieldDef[] = [
+    { name: 'id', label: 'ID', type: 'integer' },
+    { name: 'position', type: 'integer' },
+    ...fields.filter((f) => !isFile(f) && f.name !== 'updatedAt' && (f.form === false || f.form === 'readonly')),
+  ];
+  for (const f of locked) {
+    if (!(f.name in input)) continue;
+    const { value, error } = parseValue(f, input[f.name]);
+    if (error || text(value) !== text(current[f.name])) errors[f.name] = [`${f.label ?? humanize(f.name)} cannot be changed`];
+  }
+  throwIfErrors(errors);
 }
 
 function plain(value: unknown): unknown {
