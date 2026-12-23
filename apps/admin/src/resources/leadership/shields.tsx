@@ -104,10 +104,10 @@ function CatalogueForm({ path, children }: { path: string; children: ReactNode }
 const imageHelp = 'PNG or JPG. The image you replace is kept under "Previous images".';
 
 /** The images replaced so far, newest first. To bring one back: open it, save it, and choose it under Edit. */
-function PreviousImages({ images }: { images?: Rec[] }) {
+export function PreviousImages({ images, title = 'Previous images' }: { images?: Rec[]; title?: string }) {
   if (!images?.length) return null;
   return (
-    <Section title={`Previous images (${images.length})`} subtitle="Kept when an image is replaced. To use one again, open it, save it to your computer and choose it under Edit.">
+    <Section title={`${title} (${images.length})`} subtitle="Kept when an image is replaced. To use one again, open it, save it to your computer and choose it under Edit.">
       <Stack spacing={1}>
         {images.map((f) => (
           <Stack key={f.id} direction="row" spacing={1.5} alignItems="center">

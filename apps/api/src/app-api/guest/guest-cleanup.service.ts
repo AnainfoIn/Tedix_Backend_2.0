@@ -27,6 +27,7 @@ const child = (table: string, session: string, column: string): OwnedTable => ({
   owner: 's.account_id',
 });
 export const GUEST_OWNED_TABLES: OwnedTable[] = [
+  own('banana_rewards'),
   child('lesson_session_items', 'lesson_sessions', 'lesson_session_id'),
   child('lesson_attempts', 'lesson_sessions', 'lesson_session_id'),
   own('lesson_sessions'),

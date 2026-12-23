@@ -389,4 +389,38 @@ export const LEADERSHIP: ResourceDef[] = [
       { table: 'tip_competition_reward_allocations', column: 'reward_gift_id', label: 'tip competition reward allocations' },
     ],
   },
+  // Banana Rewards (db change 027): the avatar accessories students win after Lessons. One that a student has cannot be deleted
+  // (switch it off instead: not offered any more, kept by its owners). Rules of the files: rules/avatar-accessories.ts.
+  {
+    key: 'avatar_accessories',
+    table: 'avatar_accessories',
+    label: 'Banana Rewards',
+    singular: 'Accessory',
+    group: 'Leadership',
+    priority: 10,
+    permission: 'avatar_accessories',
+    railsClass: 'AvatarAccessory',
+    actions: ['create', 'edit', 'delete'],
+    search: ['name', 'label'],
+    representation: 'name',
+    position: {},
+    fields: [
+      uniqueName(),
+      { name: 'label', type: 'string', max: 30, normalize: 'squish', hint: 'A short tag, e.g. Cool' },
+      { name: 'active', type: 'boolean', defaultValue: true, filter: true, hint: 'Offered to students' },
+      displayImage({ label: 'Listing image', keepPrevious: true }),
+      {
+        name: 'overlayImage', label: 'Avatar overlay', type: 'image', attachment: 'overlay_image', required: true, keepPrevious: true,
+        accept: ['image/svg+xml', 'image/png'], acceptMessage: 'must be an SVG or PNG file', maxMb: 5, hint: 'The accessory alone, transparent, laid on the base avatar',
+      },
+      // Where the overlay goes on the base avatar, in % of it (db change 027 has the same limits).
+      { name: 'overlayX', type: 'decimal', required: true, defaultValue: 50, min: -50, max: 150, list: false, label: 'Overlay left-right' },
+      { name: 'overlayY', type: 'decimal', required: true, defaultValue: 50, min: -50, max: 150, list: false, label: 'Overlay up-down' },
+      { name: 'overlayWidth', type: 'decimal', required: true, defaultValue: 100, min: 5, max: 300, list: false, label: 'Overlay size' },
+      { name: 'overlayRotation', type: 'decimal', required: true, defaultValue: 0, min: -180, max: 180, list: false, label: 'Overlay rotation' },
+      { name: 'timesClaimed', type: 'integer', form: false, sortable: false, expr: '(SELECT COUNT(*)::int FROM banana_rewards b WHERE b.accessory_id = t.id)' },
+      ...timestamps(),
+    ],
+    restrictDependents: [{ table: 'banana_rewards', column: 'accessory_id', label: 'claims by students' }],
+  },
 ];

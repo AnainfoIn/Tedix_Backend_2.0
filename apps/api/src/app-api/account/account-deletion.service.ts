@@ -30,7 +30,7 @@ const PRIZE_TABLES = ['tip_competition_reward_allocations', 'campaign_reward_all
  * leaderboards, competition results and prize records. Instead, in one transaction, every piece of personal data is
  * removed for good and the account can never sign in again; learning and competition history stays, without a name.
  *
- * Kept (no personal data): XP, lessons, sessions and answers, Shadows, leaderboards (as "deleted_<id>"), TIP entries,
+ * Kept (no personal data): XP, lessons, sessions and answers, Shadows, accessories, leaderboards (as "deleted_<id>"), TIP entries,
  * prize records (without name, address or contact), subscriptions (billing history), the country and grade (statistics).
  * Removed: email (replaced by deleted-<id>@deleted.invalid, so the address can sign up again), password, names, phones,
  * parent and teacher emails, date of birth, city, school, photo and social links, the Google link, saved cards, delivery

@@ -8,7 +8,7 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
-    proxy: { '/admin/api': 'http://localhost:4000' },
+    proxy: { '/admin/api': 'http://localhost:4000', '/api/v1/avatar': 'http://localhost:4000' },
   },
   build: {
     outDir: 'dist',

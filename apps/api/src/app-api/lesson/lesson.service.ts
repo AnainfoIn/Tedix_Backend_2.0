@@ -12,6 +12,7 @@ import { CLOCK_COLUMNS, creditForCall, creditOnResume } from '../common/session-
 import { XP_KEYS, XpService } from '../xp/xp.service';
 import { ContentVersionsService } from './content-versions.service';
 import { ExerciseContent, generateVariant, isGradable, kindOf, loadLessonContent, MicroLessonContent } from './exercise-content';
+import { BananaReward, drawBanana, openBanana } from '../banana-rewards/banana-draw';
 import { AnswerShapeError, correctAnswerOf, grade, StepProgress } from './grading';
 import { OptionKeys } from './option-keys';
 import { ImageLinks, toPublic, withImages } from './public-view';
@@ -201,7 +202,7 @@ export class LessonService {
     const links = await this.links([...contents.values()], microLessons);
     const viewed = await this.summariesViewed(accountId, microLessons.map((m) => m.microLessonId));
     return {
-      session: { ...this.summary(session, items, microLessons), resumed },
+      session: { ...this.summary(session, items, microLessons, session.status === SESSION_STATUS.completed ? await openBanana(this.prisma, accountId, sessionId) : null), resumed },
       microLessons: microLessons.map((ml) => ({
         id: ml.microLessonId,
         name: ml.name,
@@ -218,14 +219,17 @@ export class LessonService {
 
   /**
    * Completes the session (the Rails status completed counts it for daily goals and the curriculum), then checks the
-   * student's daily goal and streak (streak/streak.service.ts) when it really changed now.
+   * student's daily goal and streak (streak/streak.service.ts) and draws the banana (banana-rewards/banana-draw.ts) when it
+   * really changed now. The banana first: it locks the account row, always taken before the streak's lock.
    */
-  private async markCompleted(tx: Tx, sessionId: bigint): Promise<CompletionGoals | null> {
+  private async markCompleted(tx: Tx, sessionId: bigint): Promise<{ goals: CompletionGoals | null; bananaReward: BananaReward | null }> {
     const [done] = await tx.$queryRaw<{ account_id: bigint }[]>`
       UPDATE lesson_sessions SET status = ${SESSION_STATUS.completed}, completed_at = ${NOW}, ended_reason = 'completed', paused_at = NULL, last_activity_at = ${NOW}, updated_at = ${NOW}
       WHERE id = ${sessionId} AND status = ${SESSION_STATUS.started}
       RETURNING account_id`;
-    return done ? afterLearningCompleted(tx, this.xp, done.account_id, 'lesson') : null;
+    if (!done) return { goals: null, bananaReward: null };
+    const bananaReward = await drawBanana(tx, done.account_id, sessionId);
+    return { goals: await afterLearningCompleted(tx, this.xp, done.account_id, 'lesson'), bananaReward };
   }
 
   async exit(accountId: bigint, sessionId: bigint) {
@@ -295,13 +299,13 @@ export class LessonService {
       // Theory and videos are not timed: the mark moves, nothing is credited.
       await tx.$executeRaw`UPDATE lesson_sessions SET last_activity_at = ${NOW} WHERE id = ${sessionId}`;
       // A lesson without exercises completes when its last micro lesson is opened (with exercises: at the last one).
-      let goals: CompletionGoals | null = null;
+      let completion: Awaited<ReturnType<LessonService['markCompleted']>> = { goals: null, bananaReward: null };
       if (!(await this.items(tx, sessionId)).length) {
         const [n] = await tx.$queryRaw<{ n: number }[]>`
           SELECT COUNT(DISTINCT micro_lesson_id)::int AS n FROM bx_block_educational_gamification_lesson_progresses WHERE progress_group = ${group}`;
-        if ((n?.n ?? 0) >= Object.keys(session.micro_lesson_versions ?? {}).length) goals = await this.markCompleted(tx, sessionId);
+        if ((n?.n ?? 0) >= Object.keys(session.micro_lesson_versions ?? {}).length) completion = await this.markCompleted(tx, sessionId);
       }
-      return { microLessonId, firstTime: !seen, goals };
+      return { microLessonId, firstTime: !seen, ...completion };
     });
   }
 
@@ -449,8 +453,9 @@ export class LessonService {
       // The last exercise finished: the lesson completes (as Puzzle Mix and Training Arena); the session gives the result.
       let ended: SessionRow = session;
       let goals: CompletionGoals | null = null;
+      let bananaReward: BananaReward | null = null;
       if (!closed && CLOSED.has(next.state) && merged.every((i) => CLOSED.has(i.state))) {
-        goals = await this.markCompleted(tx, sessionId);
+        ({ goals, bananaReward } = await this.markCompleted(tx, sessionId));
         ended = { ...session, status: SESSION_STATUS.completed, ended_reason: 'completed', completed_at: new Date(), paused_at: null };
       }
       const response: Row = {
@@ -460,7 +465,7 @@ export class LessonService {
         xpCredited: award.creditedXp,
         goals,
         ...extra,
-        session: this.summary(ended, merged, []),
+        session: this.summary(ended, merged, [], bananaReward),
       };
       await tx.$executeRaw`
         UPDATE lesson_session_items SET
@@ -483,7 +488,7 @@ export class LessonService {
 
   // ------------------------------------------------------------------ helpers
 
-  private summary(session: SessionRow, items: ItemRow[], microLessons: MicroLessonContent[]) {
+  private summary(session: SessionRow, items: ItemRow[], microLessons: MicroLessonContent[], bananaReward: BananaReward | null = null) {
     const progress = progressOf(items);
     const xpEarned = items.reduce((s, i) => s + (i.xp_awarded ?? 0), 0) + (session.summary_video_xp ?? 0);
     return {
@@ -506,6 +511,7 @@ export class LessonService {
       // The result screen (Rails grade 1 to 10, null until completed) and the minutes counted for daily goals.
       grade: session.status === SESSION_STATUS.completed ? railsGrade(progress.correctFirstTry, session.lesson_total_questions ?? 0) : null,
       minutes: Math.floor(items.reduce((s, i) => s + i.time_spent_seconds, 0) / 60),
+      bananaReward,
       ...(microLessons.length ? { maxXp: progress.total * 10 + microLessons.filter((m) => m.files.summaryVideo).length * 50 } : {}),
     };
   }

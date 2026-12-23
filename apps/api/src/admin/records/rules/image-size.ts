@@ -18,3 +18,15 @@ export function imageSize(buffer: Buffer): { width: number; height: number } | n
   }
   return null;
 }
+
+/** Whether a PNG can have see-through parts: an alpha channel (colour types 4 and 6) or a tRNS chunk before the picture data. */
+export function pngHasAlpha(buffer: Buffer): boolean {
+  if (buffer.length < 26 || buffer.readUInt32BE(0) !== 0x89504e47) return false;
+  if ([4, 6].includes(buffer[25])) return true;
+  for (let at = 8; at + 8 <= buffer.length; at += buffer.readUInt32BE(at) + 12) {
+    const type = buffer.toString('latin1', at + 4, at + 8);
+    if (type === 'tRNS') return true;
+    if (type === 'IDAT') return false;
+  }
+  return false;
+}

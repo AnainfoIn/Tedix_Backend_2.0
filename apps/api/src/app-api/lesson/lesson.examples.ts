@@ -10,6 +10,7 @@ export const lessonSession = (o: Record<string, unknown> = {}) => ({
   progress: progress(),
   grade: null,
   minutes: 0,
+  bananaReward: null,
   ...o,
 });
 const completed = lessonSession({
@@ -24,6 +25,7 @@ const completed = lessonSession({
   progress: progress({ answered: 5, remaining: 0, correct: 5, correctFirstTry: 4, correctAfterRetry: 1 }, 100),
   grade: 8,
   minutes: 3,
+  bananaReward: { id: 51 },
 });
 
 export const LESSON_EXAMPLES = {

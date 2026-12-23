@@ -37,6 +37,8 @@ import { StripeCustomerService } from './account/stripe-customer.service';
 import { ContactService } from './info/contact.service';
 import { ContactController, PagesController } from './info/info.controller';
 import { PagesService } from './info/pages.service';
+import { BananaRewardsController, BaseAvatarController } from './banana-rewards/banana-rewards.controller';
+import { BananaRewardsService } from './banana-rewards/banana-rewards.service';
 import { CollectionController } from './collection/collection.controller';
 import { SharingController } from './sharing/sharing.controller';
 import { SharingService } from './sharing/sharing.service';
@@ -79,7 +81,7 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, StreakController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, SharingController, MonthlyAchievementsController, CompetitionPrizesController, MonthlyPrizesController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, StreakController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, BananaRewardsController, BaseAvatarController, SharingController, MonthlyAchievementsController, CompetitionPrizesController, MonthlyPrizesController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -120,6 +122,7 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
     SponsorsService,
     ShadowRewardService,
     CollectionService,
+    BananaRewardsService,
     SharingService,
     MonthlyAchievementsService,
     MonthlyJobService,

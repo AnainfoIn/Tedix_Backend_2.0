@@ -201,7 +201,7 @@ The six flows are sessions of exercises and answer their common routes with the 
 | | The same in all of them | Only in one flow |
 | --- | --- | --- |
 | Routes | `GET {flow}-sessions/current`, `GET {flow}-sessions/{sessionId}`, `POST .../pause`, `POST .../exit`, `POST .../exercises/{exerciseId}/answer` `{ requestId, answer }`, `.../hint`, `.../solution`, `.../skip` `{ requestId }` | start: `POST /lessons/{lessonId}/sessions`, `/puzzle-mix/{lessonId}/sessions`, `/training-arena/{unitId}/sessions` (`{ restart? }`), `/weekly-challenges/{challengeId}/sessions` (no body: attempted once), `/periodic-arena/campaigns/{campaignId}/sessions`, `/special-arena/campaigns/{campaignId}/sessions` (no body: played once). Lesson: `micro-lessons/{microLessonId}/opened`, `micro-lessons/{microLessonId}/summary-viewed`, `exercises/{exerciseId}/shown`, pause `{ exerciseId? }`. Puzzle Mix, Training Arena: the list (`/puzzle-mix/lessons`, `/training-arena/units`), `shadow`. Weekly Challenge: the list (`/weekly-challenges`), `/weekly-challenges/progress`, `/weekly-challenges/shadow`. Periodic / Special Arena: `/{arena}/access`, the list (`/{arena}/campaigns`), `/{arena}/campaigns/{campaignId}/leaderboard` |
-| `session` | `sessionId`, `status`, `endedReason`, `paused`, `pausedAt`, `resumed` (start), `startedAt`, `completedAt`, `languageId`, `nextExerciseId`, `nextPosition`, `xpEarned`, `timeSpentSeconds`, `timeSpent`, `progress` | `lessonId` (Lesson, Puzzle Mix) or `unitId`; Lesson `maxXp`, `grade` (result screen, null until completed), `minutes`; Puzzle Mix and Training Arena `targetCorrect`, `shadow` (`earned`, `unlocked`, `canClaim`, `lessonUnlocked` / `unitUnlocked`); Training Arena `timeLimitSeconds`, `remainingSeconds`, `xp` (`entry`, `answers`, `total`); Weekly Challenge `challengeId`, `title`, `lessonId`, `timeLimitSeconds`, `remainingSeconds`, `endsAt`, `windowEndsAt`, `countsForProgress`; Periodic / Special Arena `campaignId`, `campaignName`, `xp` (`entry`, `answers`, `total`), `timeLimitSeconds`, `remainingSeconds`, `endsAt`, `campaignEndsAt` |
+| `session` | `sessionId`, `status`, `endedReason`, `paused`, `pausedAt`, `resumed` (start), `startedAt`, `completedAt`, `languageId`, `nextExerciseId`, `nextPosition`, `xpEarned`, `timeSpentSeconds`, `timeSpent`, `progress` | `lessonId` (Lesson, Puzzle Mix) or `unitId`; Lesson `maxXp`, `grade` (result screen, null until completed), `minutes`, `bananaReward` (see "Banana Rewards"); Puzzle Mix and Training Arena `targetCorrect`, `shadow` (`earned`, `unlocked`, `canClaim`, `lessonUnlocked` / `unitUnlocked`); Training Arena `timeLimitSeconds`, `remainingSeconds`, `xp` (`entry`, `answers`, `total`); Weekly Challenge `challengeId`, `title`, `lessonId`, `timeLimitSeconds`, `remainingSeconds`, `endsAt`, `windowEndsAt`, `countsForProgress`; Periodic / Special Arena `campaignId`, `campaignName`, `xp` (`entry`, `answers`, `total`), `timeLimitSeconds`, `remainingSeconds`, `endsAt`, `campaignEndsAt` |
 | `session.progress` | `total`, `answered`, `remaining`, `correct`, `correctFirstTry`, `correctAfterRetry`, `solutionViewed`, `skipped` | Lesson `completion` (%); Puzzle Mix and Training Arena `stillPossible` |
 | Exercises | `exercises[]`: `exerciseId`, `position`, `state`, `attempts`, `retryCount`, `hintUsed`, `xpAwarded`, `timeSpentSeconds`, `steps`, `microLessonId`, `template`, `gradable`, `content`, `result` (finished) | Lesson groups them as `microLessons[].exercises[]`; Training Arena, Weekly Challenge and the arenas add `lessonId` |
 | Action result | `result`, `exercise` (the state above, without content), `xpAwarded`, `xpCredited`, `hint`, `solution`, `correctAnswer`, `session` | Lesson `back` (memory card, `result: revealed`); Training Arena `result: time_up`; Weekly Challenge `result: time_up`, `challenge_ended`; Periodic / Special Arena `result: time_up`, `campaign_ended` |
@@ -499,6 +499,48 @@ Profile > Collection: the Shadows album (one page per Shield) and the Shields ("
   earned during the boost stays.
 - **Record**: the student's `account_shields` row: `shield_id`, `xp_multiplier` (saved at the activation, so editing the Shield never
   changes a running boost), `activated_at`, `active_until`, `active`.
+
+## Banana Rewards (avatar accessories)
+
+After a completed **Lesson** (no other flow) the result screen sometimes shows a banana: the student opens it, picks one accessory
+(glasses, a helmet...) and can wear it on the avatar in the Profile. "App - Banana Rewards" in Swagger; code:
+`src/app-api/banana-rewards/`. Needs DB change 027: before it `bananaReward` is always `null` and the three accessory calls answer
+`503 NEEDS_DB_CHANGE`. An admin creates the accessories (Rewards > Banana Rewards): name, label, listing image, overlay and its position.
+
+| Call | What it does |
+| --- | --- |
+| the answer that completes the Lesson: `session.bananaReward` (a Lesson without exercises: `bananaReward` of `opened`) | `{ id }`: show the Banana icon. `null`: no banana. `GET /lesson-sessions/{sid}` and `/current` give it again while it can be claimed |
+| `GET /accessories` | `summary` (`claimed` / `total`), `baseAvatar`, and `accessories` in the admin's order: `id`, `name`, `label`, `imageUrl` (the listing image), `overlay` (`imageUrl`, `x`, `y`, `width`, `rotation`), `claimed`, `claimedAt`, `worn`. For the banana's screen and for the Profile |
+| `POST /banana-rewards/{rewardId}/claim` `{ accessoryId }` | Claims one accessory with `claimed: false`. The same call again answers `newlyClaimed: false`. `409 BANANA_ALREADY_USED`, `BANANA_EXPIRED`, `ACCESSORY_ALREADY_CLAIMED`; `404` when the accessory is not offered any more |
+| `PUT /me/avatar/accessory` `{ accessoryId }` | Wears a claimed accessory instead of the one worn; `null` takes it off. `409 ACCESSORY_NOT_CLAIMED` |
+| `GET /me` | `avatar.base` (the base avatar, as `baseAvatar`) and `avatar.accessory`: the one worn, or `null` |
+| `GET /avatar/base.svg` | The base avatar itself. Public, no token; use the address in `baseAvatar.url` (a path: put the API's address before it) |
+
+- **When**: the server draws once when a Lesson attempt completes; every completed attempt counts, also of the same Lesson. Left,
+  restarted and unfinished attempts do not. The chance grows with each completed Lesson since the last banana: 1 in 5, 1 in 4, 1 in 3,
+  1 in 2, then certain. So a banana comes after 1 to 5 Lessons, each equally likely (3 on average). The first count starts when the first
+  accessory was created.
+- **An ignored banana is not kept**: it can be claimed until the student completes their next Lesson; then it is gone and a new draw is made.
+- **Never** for guests (`403 ACCOUNT_REQUIRED` on the calls), for an account without a profile, or when every accessory is claimed.
+- **One banana, one accessory**, kept for good. Claiming does not put it on the avatar. No XP is given.
+- **Offered** are the active accessories with both images. One switched off stays with the students who have it, and they can still wear it.
+- **The avatar wearing an accessory** is put together by the app, never stored: the base avatar (one file, the same for all) and the
+  accessory's transparent overlay on it. All numbers are relative to the avatar, so it works at any size:
+
+  ```html
+  <div style="position: relative; width: 160px; aspect-ratio: 80 / 80">        <!-- baseAvatar.width / height -->
+    <img src="{API}{baseAvatar.url}" style="width: 100%; height: 100%">
+    <img src="{overlay.imageUrl}" style="position: absolute; max-width: none; height: auto;
+         left: {x}%; top: {y}%; width: {width}%; transform: translate(-50%, -50%) rotate({rotation}deg)">
+  </div>
+  ```
+
+  `x` / `y` are the overlay's centre; it may reach outside the avatar (a hammer, horns), so do not clip the box. The overlay is a
+  transparent SVG or PNG and works in an `<img>`.
+- **Colour**: for now always the default blue, which the `<img>` above shows. Later, for the student's colour: put the base SVG's text into the
+  page instead of the `<img>` and set the variables of `baseAvatar.colors` on it (`--avatar-body`, `--avatar-light`, `--avatar-accent`; each has its
+  `default`). The overlays, their positions and this API stay as they are.
+- A draw that fails is logged and gives no banana; the Lesson completes with its XP all the same.
 
 ## Sharing (XP for shares)
 
@@ -1141,7 +1183,7 @@ Rules:
 - **What a guest can use**: Lessons, Puzzle Mix, Training Arena and Weekly Challenge, with the normal calls and the guest's
   tokens, plus `GET /me` (`isGuest: true`, a placeholder email: do not show it), `GET /me/unit`, the curriculum and
   `POST /shares`. Every other route answers `403 ACCOUNT_REQUIRED` (show Create account / Log in); Periodic and Special Arena,
-  the Collection, `PUT /me/unit` and the account screens need an account. Each guest answer has the header
+  the Collection, Banana Rewards, `PUT /me/unit` and the account screens need an account. Each guest answer has the header
   `X-Guest-Remaining-Seconds`; CORS exposes it to the web app (`Access-Control-Expose-Headers`).
 - **The 3 minutes** run on the server clock (refresh, other tabs and the device clock never change them). They start with
   `timer/start`, or with the first learning action if that call never came. Afterwards: reads and `pause` still work, everything
@@ -1186,6 +1228,7 @@ Counters are in memory (one server).
 - Time: send no seconds; Lesson: call `shown` when an exercise appears (theory and videos are not timed); call `pause` on background / leaving the screen, and the start call only when the student opens the flow again (never on foreground). Handle `409 SESSION_PAUSED` (call start, then retry the same `requestId`) and, in Training Arena, `result: time_up` and `session.remainingSeconds` for the countdown.
 - Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the Weekly Shadow progress (two consecutive correct challenges) and its claim. Rails `weekly_challenges/*` routes are replaced.
 - Collection (new, see "Collection"): `GET /collection` replaces Rails `shields` and `shadows` (locked items no longer carry their name, text or image), `POST /shields/{id}/claim` replaces `shields/:id/unlock`, `POST /shields/{id}/activate` replaces `shields/:id/activate`.
+- Banana Rewards (new, see "Banana Rewards"): the Banana icon on the Lesson's result screen when `session.bananaReward` is not null, the accessories (`GET /accessories`), the claim, and in the Profile `PUT /me/avatar/accessory`; draw the avatar from `avatar.base` and `avatar.accessory` of `GET /me` (base avatar and overlay, default blue for now). Do not draw or count bananas in the app.
 - Sharing (new, see "Sharing"): `POST /shares` for an exercise image or a result, from every flow, replaces Rails `share_records` (XP once per item, retries answered once).
 - Periodic Arena and Special Arena, 3 attempts (see "Periodic Arena and Special Arena"): the screen from `GET /{arena}/campaigns` `sections` ("Up next" = `liveNotAttempted` + `upcoming`, "My arenas" = `liveAttempted`, "My results" = `closed` and `GET /{arena}/results`); the next attempt is started with `{ "attemptNumber": attempts.next }`; the league from `league`, or `session.league` right after an attempt; `nextSeconds` to warn near the end; the gift claim. `canStart` is now true again after attempt 1. "New questions" is true for Templates only.
 - Periodic Arena and Special Arena (new, see "Periodic Arena and Special Arena"): the paywall from `/{arena}/access` (or `402 PAYMENT_REQUIRED`), the campaign list with the countdown to upcoming ones and their sponsors, start (`ALREADY_ATTEMPTED`, `CAMPAIGN_NOT_AVAILABLE`, `NO_QUESTIONS`), the 20 questions from the API (no more external `exeURL` question service, `campaign_type` MAINSTAGE / SPECIALARENA), `result: time_up` / `campaign_ended`, a countdown from `remainingSeconds` that does not stop on pause (the 300-second client timer goes), and the leaderboard. The paywall: Premium is Paid, or Learning (1000 XP); Special Arena also needs 5 Shadows (`SHADOWS_REQUIRED`); both arenas need a complete profile (`PROFILE_REQUIRED`); the leaderboard opens after the end (`LEADERBOARD_NOT_READY`). Sponsors from `GET /sponsors`. Rails `campaigns/*` arena routes are replaced.

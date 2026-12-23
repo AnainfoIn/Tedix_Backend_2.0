@@ -57,6 +57,8 @@ const CHECKS: Record<string, string> = {
   // 026: campaign_reward_allocations / tip_competition_reward_allocations.credited_at + accounts_event_point_id: students claim
   // competition XP prizes (Competition Prizes); needs 023
   competitionPrizeClaim: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'tip_competition_reward_allocations' AND column_name = 'credited_at') AS ok`,
+  // 027: avatar_accessories and banana_rewards: Banana Rewards (accessories won after Lessons)
+  bananaRewards: `SELECT to_regclass('banana_rewards') IS NOT NULL AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'avatar_accessories' AND column_name = 'overlay_x') AS ok`,
 };
 
 export type DbChange = keyof typeof CHECKS;

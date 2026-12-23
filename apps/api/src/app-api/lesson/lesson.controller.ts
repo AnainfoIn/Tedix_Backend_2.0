@@ -129,7 +129,7 @@ export class LessonController {
     summary: 'A micro lesson was opened (Lesson only)',
     description: 'Records the first opening in this session (curriculum progress). Repeats are ignored. Not timed. A Lesson without exercises completes when its last micro lesson is opened.',
   })
-  @ApiData(200, 'Recorded', openedSchema, { microLessonId: 77, firstTime: true, goals: null })
+  @ApiData(200, 'Recorded', openedSchema, { microLessonId: 77, firstTime: true, goals: null, bananaReward: null })
   @ApiErrors([ML_NOT_FOUND, CLOSED, PAUSED, NOT_READY])
   async opened(@Param() params: Record<string, string>, @CurrentPrincipal() me: AppPrincipal) {
     const { sessionId, microLessonId } = parseOrThrow(microLessonParam, params);
@@ -184,7 +184,7 @@ export class LessonController {
     description:
       EXERCISE_DOCS.answer.description +
       'Lesson: a memory card (`content.type.kind` memory) is answered with `{ "reveal": true }`: `result: revealed`, the back of the card in `back`, 0 XP. ' +
-      'When the last exercise is finished the Lesson completes: `session.status` completed, with `grade` and `minutes` for the result screen.',
+      'When the last exercise is finished the Lesson completes: `session.status` completed, with `grade` and `minutes` for the result screen, and `bananaReward` when a banana is shown there (Banana Rewards).',
   })
   @ApiJsonBody(answerSchema)
   @ApiDataExamples(200, 'Checked', actionResultSchema, {
