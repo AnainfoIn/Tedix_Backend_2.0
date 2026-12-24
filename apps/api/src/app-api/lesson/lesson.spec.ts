@@ -129,14 +129,29 @@ describe('what the app sees', () => {
     ex(10, [{ options: [['2', false, 1], ['4', false, 2], ['HIDDEN-6', true, 3]] }]),
     ex(11, [{ shapeType: 'triangle', options: [['1', false, 1], ['HIDDEN-7', true, 2]] }]),
     ex(12, [{ options: [['1', false, 1], ['HIDDEN-3', true, 2]] }]),
-    ex(13, [{ options: [['A', false, -37], ['B', false, 42]] }]),
   ];
 
   it.each(all.map((c) => [c.questionType, c]))('type %i: no correct flags, positions, hidden values, hint or solution', (_t, c) => {
     const json = JSON.stringify(pub(c as ExerciseContent, 7));
-    for (const leak of ['isCorrect', 'is_correct', 'sequenceNumber', 'sequence_number', 'HINT-TEXT', 'SOLUTION-TEXT', 'HIDDEN-', 'BACK-OF-CARD', '-37', '42']) {
+    for (const leak of ['isCorrect', 'is_correct', 'sequenceNumber', 'sequence_number', 'HINT-TEXT', 'SOLUTION-TEXT', 'HIDDEN-', 'BACK-OF-CARD', 'position']) {
       expect(json).not.toContain(leak);
     }
+  });
+
+  it('type 13: a Number Line says where its points are, and nothing else of the answer', () => {
+    const line = (...at: Array<number | null>) => pub(ex(13, [{ options: at.map((p, i) => ['abcd'[i], i === 0, p]) }], 'Read it'), 7) as any;
+    const p = line(2, 6);
+    expect(p).toEqual({
+      exerciseId: 1, type: { code: 13, name: 'number_line', kind: 'numberLine' }, question: 'Q', instruction: 'Read it', line: { min: 0, max: 10 },
+      points: [{ key: expect.any(String), label: 'a', position: 2 }, { key: expect.any(String), label: 'b', position: 6 }],
+    });
+    // 0 to at least 10, and one past the furthest point on either side.
+    expect(line(0, 9).line).toEqual({ min: 0, max: 10 });
+    expect(line(10).line).toEqual({ min: 0, max: 11 });
+    expect(line(-3, 14).line).toEqual({ min: -4, max: 15 });
+    // A point without a position in Admin: null, and it does not move the line.
+    expect(line(null, 4)).toMatchObject({ line: { min: 0, max: 10 }, points: [{ position: null }, { position: 4 }] });
+    expect(line(null).line).toEqual({ min: 0, max: 10 });
   });
 
   it('shows the hidden cell as null and the same order for the same seed', () => {

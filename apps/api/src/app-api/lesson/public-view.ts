@@ -28,11 +28,19 @@ function shuffled<T>(items: T[], seed: number): T[] {
   return a;
 }
 
+/** The whole numbers a Number Line runs between: 0 to at least 10, one past the furthest point on either side. */
+function lineRange(positions: Array<number | null>): { min: number; max: number } {
+  const at = positions.filter((p): p is number => p != null);
+  return { min: Math.min(0, ...at.map((p) => (p < 0 ? p - 1 : 0))), max: Math.max(10, ...at.map((p) => p + 1)) };
+}
+
 /**
  * What the app may see of an exercise: the question and what to choose from, never which option is
- * correct, a blank's tile, a pair, a hidden value or a point's position. Hint and solution are not
+ * correct, a blank's tile, a pair or a hidden value. Hint and solution are not
  * here either: they come from the Hint and Solution actions. Option keys are the opaque ones of
  * `keys` (option-keys.ts), never the internal g<group>o<option>.
+ * The one exception, on purpose: a Number Line sends where its points are. It is the value the student reads, but the app
+ * cannot draw the markers without it (answers are still checked here).
  */
 export function toPublic(c: ExerciseContent, seed: number, links: ImageLinks, keys: OptionKeys) {
   const kind = kindOf(c.questionType)!;
@@ -96,7 +104,12 @@ export function toPublic(c: ExerciseContent, seed: number, links: ImageLinks, ke
       return { ...base, instruction: text(c.questionBody), terms: orderedOptions(options).map(cell) };
     }
     case 'numberLine':
-      return { ...base, instruction: text(c.questionBody), points: options.map((o) => ({ key: keys.pub(o.key), label: text(o.text) })) };
+      return {
+        ...base,
+        instruction: text(c.questionBody),
+        line: lineRange(options.map((o) => o.sequenceNumber)),
+        points: options.map((o) => ({ key: keys.pub(o.key), label: text(o.text), position: o.sequenceNumber })),
+      };
   }
 }
 

@@ -44,6 +44,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 026 | Competition prize claims: `credited_at` and the XP history row on Periodic / Special Arena and TIP allocations (needs 023) | not applied yet (local DB `tedix_dev_baseline_20261210`: applied and verified 2026-12-22) | not applied yet |
 | 027 | Banana Rewards: `avatar_accessories` and `banana_rewards` (accessories won after Lessons) | not applied yet | not applied yet |
 | 028 | Shadow display: `shadows.display_pattern` / `display_line` and `session_shadow_displays` (the Shadow a session shows) | not applied yet | not applied yet |
+| 029 | XP history index: a student's XP by date (one index, nothing else) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1586,3 +1587,37 @@ afterwards (it remembers that 028 was there).
 again, on a throwaway database with the Rails schema, 001-027 and the names of the real catalogue. `test/shadow-display.e2e-spec.ts`: the
 Weekly Challenge and the Admin before and after the change, the Admin's checks, one stable Shadow per student and session, every
 pattern, and that the unlocking sequence is the same whichever Shadow was shown. Not yet run on a copy of the Dev or prod data.
+
+## 029 XP history index
+
+One index, `index_accounts_event_points_on_account_and_date`, on `(account_id, created_at)` of the XP history
+(`bx_block_educational_gamification_accounts_event_points`). The table had no index on the student, so reading one student's XP read
+everybody's. Made for the statistics (`GET /me/stats`, APP_API.md "Stats"), it helps every per-student read of the history (goals, sharing,
+the guest's AHA). **Additive**: no row or column changes; Rails is not affected.
+
+**The API works without it**, only slower. XP cannot be written while the index is built (a few seconds for millions of rows): apply
+it at a quiet time. It gives up after 10 seconds if the table is busy, and nothing is changed then.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/029-xp-history-index
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-029-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | user | owner | (t or f) | rows | size, then the table's indexes (none on account_id, created_at)
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (can_create_index f: as the owner or the superuser)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only): t | {account_id,created_at}
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+No restart is needed. Undo: `down.sql` (drops the index).
+
+### How it was tested
+
+`check-before`, `up` as a user who does not own the table (refused), `up`, `verify`, a second `up` (refused), `down`, `up` again, on a throwaway
+database. `test/stats.e2e-spec.ts`: the same numbers with and without the index. Speed, synthetic data (2.5 million XP rows, a student
+with 4,400 sessions): `GET /me/stats` about 100 ms with it, 320 ms without. Not yet run on a copy of the Dev or prod data.

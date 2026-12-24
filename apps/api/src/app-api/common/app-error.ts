@@ -88,7 +88,7 @@ export const ERROR_CODES = {
   SUBMISSION_LOCKED: 'This entry can no longer be replaced (submissions ended, 3 uploads used, or it has votes)',
   VOTING_NOT_OPEN: 'Voting is not open for this competition (not started yet, or ended)',
   PARENT_CONSENT_DECIDED: 'The parent has already answered this request',
-  PERIOD_OUT_OF_RANGE: 'Rewards can be viewed only from the month the account was created to the current month',
+  PERIOD_OUT_OF_RANGE: 'This period is outside the range that can be viewed',
   ALREADY_COLLECTED: 'This XP prize was already collected',
   ALREADY_CLAIMED: 'This prize was already claimed (XP: already added to the total)',
   INTERNAL_ERROR: 'Something went wrong on our side',

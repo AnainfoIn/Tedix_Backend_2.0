@@ -293,6 +293,19 @@ nothing about the answer (not the correct option, a pair or a position). Any oth
 | numberLine | Number Line | `{ points: [{ key: "kN4mQ7wE1rT", value: "-3" }] }` (every point) |
 | memory | Memory Card | `{ reveal: true }` (Lesson: turns the card over, not graded) |
 
+**Drawing a Number Line** (`content` of kind `numberLine`, in every flow):
+
+```json
+"line": { "min": 0, "max": 10 },
+"points": [{ "key": "kN4mQ7wE1rT", "label": "a", "position": 2 }, { "key": "kD9eT2yHq5C", "label": "b", "position": 6 }]
+```
+
+- `line`: whole numbers, one tick each. From 0 to at least 10, one past the furthest point; it starts below 0 only when a point is negative.
+- A marker goes at `(position - min) / (max - min)` of the line's width. Its text is the app's: `?`, or `a = ?` from `label` (formatted
+  text, as every option). `position` `null` (not set in Admin): no marker.
+- `position` is the value the student has to read. It is sent because the marker cannot be drawn without it: never show it as text, in
+  an accessibility label or in a log before the exercise is finished. Answers are checked by the server as before, and every point needs one.
+
 Lessons include the exercises of their micro lessons that are not AHA and not challenge-only, in micro
 lesson then exercise order. The server also writes the Rails rows (`lesson_sessions`, `lesson_attempts`,
 `accounts_event_points`, `lesson_progresses`), so daily goals, grades and monthly winners keep working.
@@ -499,6 +512,44 @@ Profile > Collection: the Shadows album (one page per Shield) and the Shields ("
   earned during the boost stays.
 - **Record**: the student's `account_shields` row: `shield_id`, `xp_multiplier` (saved at the activation, so editing the Shield never
   changes a running boost), `activated_at`, `active_until`, `active`.
+
+## Stats (average grade and activity)
+
+Profile > Collection > Stats ("App - Stats" in Swagger; code: `src/app-api/stats/`). Read only, counted from the student's sessions and
+XP history when asked for: always current, nothing stored, and opening the screen never changes anything. DB change 029 only makes it faster.
+
+| Call | What it does |
+| --- | --- |
+| `GET /me/stats/overview` | The Collection tab: `averageGrade` of the whole history, `comparison` with a month ago, and the totals `lessonsFinished` and `challengesBeaten` |
+| `GET /me/stats?period=&date=` | "Detailed stats": one `week` (default, Monday to Sunday), `month` or `year` (calendar). `date`: any day of it (YYYY-MM-DD), today by default |
+
+The second one answers `period` (`type`, `from`, `to`, `inProgress`), `navigation` (`previous` / `next`: the `date` to ask for with the
+arrows, `null` at the end), `averageGrade`, `xpEarned`, `lessonsFinished`, `minutesSpent`, `challengesBeaten`, `comparison` with the
+period before (`averageGrade`, `change`, `trend`: `up`, `down`, `same`) and `best` (`unit`, `from`, `to`, `averageGrade`): the best day of a week, week
+of a month or month of a year.
+
+- **Guests**: `403 ACCOUNT_REQUIRED`. What a guest did is there after registering.
+- **Numbers and dates only**: the app writes the texts ("Saturday, 21 Nov was your best grade"). Grades already have one decimal.
+- **No data**: counts are 0; `averageGrade`, `comparison` (needs both grades) and `best` are `null`. Show "–", never a 0 grade.
+- **Range**: from the period of the student's first recorded activity (never before the account was created) to the current one. Anything else:
+  `422 PERIOD_OUT_OF_RANGE` with `errors.allowedFrom` / `errors.allowedTo` (YYYY-MM-DD). Days are India time, as everywhere.
+
+| Statistic | Rule |
+| --- | --- |
+| Average grade | The completed Lessons' grades (the result screen's, 1 to 10). A repeated Lesson counts once, with its best grade in the period (as "Performer of the Month") |
+| Lessons finished | Different completed Lessons; a repeat counts once per period |
+| Minutes spent | The active time on exercises in all six flows (see "Time and pause"), unfinished questions and sessions left early included, on the day the question was finished (or last worked on). Seconds are added first, then rounded down |
+| XP earned | Everything added to the XP history: all flows, goals, shares, prizes, the Shield's boost. The inactivity penalty is not subtracted |
+| Challenges beaten | Completed Puzzle Mix runs with 5 right answers, Training Arena runs with at least 10, Weekly Challenges with all right. Every run counts. Periodic and Special Arena are competitions: their XP and minutes count, but not here |
+
+A Lesson done in two weeks counts in each of them and once in their month, so weeks do not always add up to the month. The minutes
+are the ones already saved: the statistics never add the 60 seconds of a lost pause themselves.
+
+**Sessions of the old app** have only their answer rows: each exercise counts once in the grade, by its first row; the time of an answer is
+at most 5 minutes (as the clock of this API) and at most the time since the answer before it, because the old app saved some answers twice.
+XP the old app gave without a history row is not in `xpEarned`, so old periods can show less than the total XP.
+
+**A new activity** is added in one place, `stats/stats.sources.ts`, with its tables and what beating it means.
 
 ## Banana Rewards (avatar accessories)
 
@@ -1268,6 +1319,7 @@ Counters are in memory (one server).
 - Time: send no seconds; Lesson: call `shown` when an exercise appears (theory and videos are not timed); call `pause` on background / leaving the screen, and the start call only when the student opens the flow again (never on foreground). Handle `409 SESSION_PAUSED` (call start, then retry the same `requestId`) and, in Training Arena, `result: time_up` and `session.remainingSeconds` for the countdown.
 - Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the Weekly Shadow progress (two consecutive correct challenges) and its claim. Rails `weekly_challenges/*` routes are replaced.
 - Collection (new, see "Collection"): `GET /collection` replaces Rails `shields` and `shadows` (locked items no longer carry their name, text or image), `POST /shields/{id}/claim` replaces `shields/:id/unlock`, `POST /shields/{id}/activate` replaces `shields/:id/activate`.
+- Stats (new, see "Stats"): the Collection tab's average grade from `GET /me/stats/overview`, "Detailed stats" from `GET /me/stats` with `period` and `date` (the arrows use `navigation`). Give `trend` `down` and `same` and the `null` values their own look; the prototype shows only "up".
 - Shadow display (new, see "Shadow display"): in the Weekly Challenge show the Shadow of `shadowDisplay` as its `pattern` says (five patterns). Separate from the Shadow reward.
 - Banana Rewards (new, see "Banana Rewards"): the Banana icon on the Lesson's result screen when `session.bananaReward` is not null, the accessories (`GET /accessories`), the claim, and in the Profile `PUT /me/avatar/accessory`; draw the avatar from `avatar.base` and `avatar.accessory` of `GET /me` (base avatar and overlay, default blue for now). Do not draw or count bananas in the app.
 - Sharing (new, see "Sharing"): `POST /shares` for an exercise image or a result, from every flow, replaces Rails `share_records` (XP once per item, retries answered once).
