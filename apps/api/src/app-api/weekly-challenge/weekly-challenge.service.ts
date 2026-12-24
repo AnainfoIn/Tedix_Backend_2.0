@@ -28,6 +28,7 @@ import { ExerciseContent, loadExercisesByIds } from '../lesson/exercise-content'
 import { correctAnswerOf } from '../lesson/grading';
 import { OptionKeys } from '../lesson/option-keys';
 import { ImageLinks, toPublic, withImages } from '../lesson/public-view';
+import { ShadowDisplayService } from '../shadow-display/shadow-display.service';
 import { ShadowRewardService } from '../rewards/shadow-reward.service';
 import { XpService } from '../xp/xp.service';
 import { ChallengeClock, ClockEnd, clockCredit, clockRemaining, CreditMode } from '../common/challenge-clock';
@@ -64,6 +65,7 @@ const TABLES: RunTables = {
   attemptColumn: 'weekly_challenge_attempt_id',
 };
 const CLOSED = CLOSED_STATES;
+const FLOW = 'weekly_challenge';
 const NOW = Prisma.sql`(now() AT TIME ZONE 'UTC')`;
 /**
  * A session that counts for the monthly progress: completed, with its exercises answered. An old Rails session (one
@@ -165,6 +167,7 @@ export class WeeklyChallengeService {
     private readonly xp: XpService,
     private readonly storage: StorageService,
     private readonly shadows: ShadowRewardService,
+    private readonly display: ShadowDisplayService,
     @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
@@ -231,7 +234,16 @@ export class WeeklyChallengeService {
         canResume: !!s && s.status === WEEKLY_STATUS.started && s.flow_version === WEEKLY_FLOW_VERSION,
       });
     }
-    return { challenges };
+    // The Shadow each one meets (display only): known before the start, since some show themselves on the intro screen.
+    const upcoming = await this.display.upcoming(accountId, FLOW, challenges.filter((c) => c.canStart).map((c) => String(c.id)));
+    return {
+      challenges: await Promise.all(
+        challenges.map(async (c) => ({
+          ...c,
+          shadowDisplay: c.canStart ? (upcoming.get(String(c.id)) ?? null) : c.canResume ? await this.shadowOf(BigInt(c.attempt!.sessionId), await this.items(this.prisma, BigInt(c.attempt!.sessionId))) : null,
+        })),
+      ),
+    };
   }
 
   // ------------------------------------------------------------------ sessions
@@ -307,6 +319,7 @@ export class WeeklyChallengeService {
             VALUES (${session.id}, ${index + 1}, ${challenge.lesson_id}, ${q.content.microLessonId}, ${q.content.exerciseId},
                     ${versionId}, ${q.seed}, ${q.generated ? JSON.stringify(q.generated) : null}::jsonb)`;
         }
+        await this.display.freeze(tx, accountId, FLOW, String(challengeId), session.id, plan.map((q) => q.content.exerciseId));
         return { sessionId: session.id, resumed: false, available: true };
       },
       { timeout: 30_000 },
@@ -314,7 +327,7 @@ export class WeeklyChallengeService {
     if ('attempted' in outcome && outcome.attempted) throw this.alreadyAttempted(outcome.attempted.id, outcome.attempted.reason);
     const available = 'available' in outcome && !!outcome.available;
     const availability = { challengeId: Number(challengeId), availability: available ? 'AVAILABLE' : 'NO_EXERCISES', available };
-    if (!('sessionId' in outcome) || outcome.sessionId == null) return { availability, session: null, exercises: [] };
+    if (!('sessionId' in outcome) || outcome.sessionId == null) return { availability, session: null, shadowDisplay: null, exercises: [] };
     return { availability, ...(await this.view(accountId, outcome.sessionId, outcome.resumed)) };
   }
 
@@ -342,6 +355,7 @@ export class WeeklyChallengeService {
     const images = await this.imageLinks([...contents.values()]);
     return {
       session: { ...this.summary(session, items), resumed },
+      shadowDisplay: session.status === WEEKLY_STATUS.started ? await this.shadowOf(sessionId, items) : null,
       exercises: items.map((i) => this.itemView(i, contents.get(String(i.id))!, images)),
     };
   }
@@ -658,6 +672,11 @@ export class WeeklyChallengeService {
       windowEndsAt: session.week_end_date.toISOString(),
       countsForProgress: session.status === WEEKLY_STATUS.completed && allCorrect(items.map((i) => String(i.state))),
     };
+  }
+
+  /** The Shadow the session meets (shadow-display/): never the Shadow it may earn (claimShadow). */
+  private shadowOf(sessionId: bigint, items: ItemRow[]) {
+    return this.display.ofSession(FLOW, sessionId, items.map((i) => ({ exercise_id: i.exercise_id, attempts: i.attempts, retry_count: i.retry_count, closed: CLOSED.has(i.state) })));
   }
 
   private state(i: ItemRow, keys: OptionKeys) {

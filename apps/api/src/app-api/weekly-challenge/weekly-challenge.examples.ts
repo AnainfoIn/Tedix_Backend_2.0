@@ -1,5 +1,7 @@
 import { exerciseExample, exerciseListExample, progressExample, sessionFieldsExample, shadowClaimExample } from '../common/exercise-session.examples';
 
+import { SHADOW_DISPLAY_EXAMPLE } from '../shadow-display/shadow-display.schemas';
+
 /** Swagger examples of Weekly Challenge (checked against the schemas in exercise-session.examples.spec.ts). */
 
 export const weeklySession = (o: Record<string, unknown> = {}) => ({
@@ -42,17 +44,17 @@ export const WEEKLY_EXAMPLES = {
     challenges: [
       {
         id: 12, title: 'Fractions · week of 14 Dec', lessonId: 41, lessonName: 'Adding fractions', weekStartDate: '2026-12-14T00:00:00.000Z', weekEndDate: '2026-12-20T18:29:00.000Z',
-        windowRemainingSeconds: 431000, exerciseCount: 6, timeLimitSeconds: 300, availability: 'AVAILABLE', attempt: null, canStart: true, canResume: false,
+        windowRemainingSeconds: 431000, exerciseCount: 6, timeLimitSeconds: 300, availability: 'AVAILABLE', attempt: null, canStart: true, canResume: false, shadowDisplay: SHADOW_DISPLAY_EXAMPLE,
       },
       {
         id: 13, title: 'Decimals sprint', lessonId: 44, lessonName: 'Decimals', weekStartDate: '2026-12-12T00:00:00.000Z', weekEndDate: '2026-12-18T18:29:00.000Z',
         windowRemainingSeconds: 258000, exerciseCount: 4, timeLimitSeconds: 300, availability: 'AVAILABLE',
-        attempt: { sessionId: 3990, status: 'completed', endedReason: 'completed', completed: true }, canStart: false, canResume: false,
+        attempt: { sessionId: 3990, status: 'completed', endedReason: 'completed', completed: true }, canStart: false, canResume: false, shadowDisplay: null,
       },
     ],
   },
-  start: { availability: { challengeId: 12, availability: 'AVAILABLE', available: true }, session: weeklySession({ resumed: false }), exercises },
-  view: { session: weeklySession(), exercises },
+  start: { availability: { challengeId: 12, availability: 'AVAILABLE', available: true }, session: weeklySession({ resumed: false }), shadowDisplay: { ...SHADOW_DISPLAY_EXAMPLE, exerciseId: 812 }, exercises },
+  view: { session: weeklySession(), shadowDisplay: { ...SHADOW_DISPLAY_EXAMPLE, exerciseId: 812 }, exercises },
   answer: {
     result: 'correct',
     exercise: exerciseExample({ state: 'correct', attempts: 1, xpAwarded: 10, timeSpentSeconds: 14, position: 2 }),

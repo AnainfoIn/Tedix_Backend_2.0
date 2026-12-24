@@ -683,6 +683,46 @@ Rules:
   report read them unchanged. The old Rails app expects one attempt row per session: its own Shadow progress would count a
   2.0 session once per row.
 
+## Shadow display (a Shadow shown during a flow)
+
+A Shadow can show itself while a student plays: before the start, over a question, before an answer is sent, or after a mistake. **For now
+only in the Weekly Challenge.** Code: `src/app-api/shadow-display/`, made for every flow. Needs DB change 028: before it
+`shadowDisplay` is always `null`.
+
+**It is not the Shadow reward.** Which Shadow is shown and what the student does with it never unlocks one, and never changes answers, XP,
+time or progress. The reward stays `POST /weekly-challenges/shadow`: the next Shadow of the sequence, whichever was shown.
+
+`shadowDisplay` (or `null`: show nothing) is in `GET /weekly-challenges` (each challenge: the intro screen needs it before the start) and,
+next to `session`, in start, `GET /weekly-challenge-sessions/{sid}` and `/current`. **One Shadow per session**, random per student
+and challenge, and the same on every call.
+
+| Field | Use |
+| --- | --- |
+| `name`, `silhouetteUrl`, `line` | Who speaks and what it says. Show only the silhouette: the student may not have unlocked this Shadow. It is a transparent PNG and can be half see-through: give it a light background on a dark screen |
+| `pattern` | How it shows itself (below) |
+| `moment`, `delayMs`, `durationMs`, `pausesTimer` | When it appears, after how long, for how long (`null`: until the student acts), and whether the timer stops |
+| `exerciseId` | Show it on this question only; `null`: not tied to one |
+| `pending` | `false`: its moment has passed (the app was opened again): do not show it |
+| `actions` | The buttons: `key`, `label`, `style`, and `reply`, a short message after the tap |
+
+| `pattern` | When | What to do |
+| --- | --- | --- |
+| `SET_INTENTION` | Intro screen (`BEFORE_START`) | Show the line and the two answers, none picked. Start stays disabled until one is picked (`focus` or `pass`; both start normally) |
+| `START_OR_LATER` | Intro screen (`BEFORE_START`) | The start button is `start` ("Start now"); below it the link `later`: leave the screen and show its `reply`. No session was created, so nothing is lost |
+| `DISTRACTION` | `delayMs` after the question `exerciseId` appears (`ON_QUESTION`) | A bubble over the question. `close`, or it leaves after `durationMs`. Tapping the bubble itself is the action `open` (empty label): show its `reply`. Do not show it when the question is already answered |
+| `CONFIRM_ANSWER` | The first answer to `exerciseId`, on Check, before it is sent (`BEFORE_SUBMIT`) | Keep the answer, call `pause`, show the bubble. `confirm`: call start, send the answer. `change`: call start, hide the bubble, leave the answer marked; the student sends it or another one. Ask only once |
+| `AFTER_MISTAKE` | `delayMs` after the first `result: wrong` of the session (`AFTER_MISTAKE`) | A bubble with `defy`. Simply going on closes it too. Never offer to give up here |
+
+- `CONFIRM_ANSWER` stops the timer with the calls that exist: `pause`, then `POST /weekly-challenges/{id}/sessions` (start resumes). An
+  answer sent while paused is `409 SESSION_PAUSED`. It appears for right and wrong answers alike: the app does not know which it is.
+- Show it once: remember on the device that it was shown; after a restart `pending` says whether its moment has passed.
+- The texts are in English for now (no translations yet).
+- **Which Shadows**: those with a pattern, a line and a silhouette (Admin > Shadows > Edit > During a flow), of an active Shield, unlocked
+  by the student or not. Stored when the session starts: an admin's change counts for sessions started later.
+- **Another flow** (Puzzle Mix, Training Arena): add its name to `DisplayFlow`, then call `upcoming` where the intro is loaded, `freeze`
+  where the session is created and `ofSession` where it is read. No database or Admin change. **Another pattern**: add it to
+  `shadow-patterns.ts`; Admin and Swagger list it by themselves, the app must learn to show it.
+
 ## Periodic Arena and Special Arena
 
 Competitions an admin runs as **campaigns** (Admin > Campaigns, `arena_type` periodic or special), with **the same flow for
@@ -1228,6 +1268,7 @@ Counters are in memory (one server).
 - Time: send no seconds; Lesson: call `shown` when an exercise appears (theory and videos are not timed); call `pause` on background / leaving the screen, and the start call only when the student opens the flow again (never on foreground). Handle `409 SESSION_PAUSED` (call start, then retry the same `requestId`) and, in Training Arena, `result: time_up` and `session.remainingSeconds` for the countdown.
 - Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the Weekly Shadow progress (two consecutive correct challenges) and its claim. Rails `weekly_challenges/*` routes are replaced.
 - Collection (new, see "Collection"): `GET /collection` replaces Rails `shields` and `shadows` (locked items no longer carry their name, text or image), `POST /shields/{id}/claim` replaces `shields/:id/unlock`, `POST /shields/{id}/activate` replaces `shields/:id/activate`.
+- Shadow display (new, see "Shadow display"): in the Weekly Challenge show the Shadow of `shadowDisplay` as its `pattern` says (five patterns). Separate from the Shadow reward.
 - Banana Rewards (new, see "Banana Rewards"): the Banana icon on the Lesson's result screen when `session.bananaReward` is not null, the accessories (`GET /accessories`), the claim, and in the Profile `PUT /me/avatar/accessory`; draw the avatar from `avatar.base` and `avatar.accessory` of `GET /me` (base avatar and overlay, default blue for now). Do not draw or count bananas in the app.
 - Sharing (new, see "Sharing"): `POST /shares` for an exercise image or a result, from every flow, replaces Rails `share_records` (XP once per item, retries answered once).
 - Periodic Arena and Special Arena, 3 attempts (see "Periodic Arena and Special Arena"): the screen from `GET /{arena}/campaigns` `sections` ("Up next" = `liveNotAttempted` + `upcoming`, "My arenas" = `liveAttempted`, "My results" = `closed` and `GET /{arena}/results`); the next attempt is started with `{ "attemptNumber": attempts.next }`; the league from `league`, or `session.league` right after an attempt; `nextSeconds` to warn near the end; the gift claim. `canStart` is now true again after attempt 1. "New questions" is true for Templates only.

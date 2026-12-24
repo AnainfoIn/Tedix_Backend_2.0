@@ -1,3 +1,4 @@
+import { SHADOW_LINE_MAX, SHADOW_PATTERNS } from '../../../app-api/shadow-display/shadow-patterns';
 import { IMAGE_RULES, indexEnum, labelEnum, REF, ref, STATUS_CHOICES, stringEnum } from './refs';
 import { FieldDef, ResourceDef, timestamps } from './types';
 
@@ -364,6 +365,10 @@ export const LEADERSHIP: ResourceDef[] = [
       { name: 'tagline', type: 'string', required: true, min: 2, max: 100, filter: true },
       { name: 'content', type: 'html', required: true, max: 2000 },
       displayImage({ keepPrevious: true }),
+      // How it shows itself during a flow (db change 028, app-api/shadow-display). Optional, all or nothing (rules/shadows.ts); not its unlocking.
+      { name: 'displayPattern', type: 'enum', choices: SHADOW_PATTERNS.map((p) => ({ id: p.id, name: p.name })), filter: true, hint: 'How it appears during a Weekly Challenge. Empty: it does not' },
+      { name: 'displayLine', label: 'Line', type: 'string', min: 2, max: SHADOW_LINE_MAX, normalize: 'squish', hint: 'What it says, in English' },
+      { name: 'silhouette', type: 'image', keepPrevious: true, accept: ['image/png'], acceptMessage: 'must be a PNG file', maxMb: 5, hint: 'Shown during the flow instead of the display image' },
       ...timestamps(),
     ],
     restrictDependents: [{ table: 'account_shadows', column: 'shadow_id', label: 'account shadows' }],

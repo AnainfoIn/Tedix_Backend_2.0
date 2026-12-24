@@ -43,6 +43,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 025 | Monthly rewards job: runs with each month's settings, title order and thresholds, each title once per student per month (needs 024) | not applied yet (local DB `tedix_dev_baseline_20261210`: applied and verified 2026-12-22) | not applied yet |
 | 026 | Competition prize claims: `credited_at` and the XP history row on Periodic / Special Arena and TIP allocations (needs 023) | not applied yet (local DB `tedix_dev_baseline_20261210`: applied and verified 2026-12-22) | not applied yet |
 | 027 | Banana Rewards: `avatar_accessories` and `banana_rewards` (accessories won after Lessons) | not applied yet | not applied yet |
+| 028 | Shadow display: `shadows.display_pattern` / `display_line` and `session_shadow_displays` (the Shadow a session shows) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1535,3 +1536,53 @@ remembers that 027 was there).
 again, and `down` refused once an accessory is claimed, on a throwaway database with the Rails schema and 001-026. `test/banana-rewards.e2e-spec.ts`:
 in a database set to the India time zone: the app before and after the change, the admin's checks, the draw, claims (also simultaneous), the avatar, and every rule of the
 database. Not yet run on a copy of the Dev or prod data.
+
+## 028 Shadow display
+
+Needed so that a Shadow can show itself during a flow, for now the Weekly Challenge (APP_API.md "Shadow display"). Display only:
+`account_shadows` (what students unlocked) and the order they unlock in are neither read nor written. **Additive**: two empty columns on a
+Rails table and one new table; Rails ignores them.
+
+| Column / table | Meaning |
+| --- | --- |
+| `shadows.display_pattern`, `shadows.display_line` | how it shows itself and what it says; both optional, set in Admin (Shadows > Edit) |
+| `session_shadow_displays` | the Shadow a session showed: `flow` and `session_id` (one row per session), `shadow_id`, and the `pattern`, `line` and `exercise_id` it started with |
+
+It also gives the five Shadows of the design their pattern and line, found by name: NoGo-AL, DoNada, Pingster, Mr. Doubt and BullieBullie.
+**Their silhouettes must be uploaded in Admin**: until then nothing is shown.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/028-shadow-display
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-028-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | the tables' owner | t | t; then the five Shadows
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the owner of shadows and accounts; as another user than the API's: then also the GRANTs below)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): 2 | 3 | t; then the five Shadows with their pattern
+psql "$DATABASE_URL" -f $C/verify.sql
+# 5. Restart the API (the Admin reads the columns once), then upload the five silhouettes: Admin > Shadows > Edit
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself:
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON session_shadow_displays TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE session_shadow_displays_id_seq TO tedix;
+```
+
+Without 028 the Weekly Challenge works as before and shows no Shadow; choosing a pattern in Admin is refused with the reason.
+
+Undo: `down.sql` (patterns, lines and the record of what was shown are lost; what students unlocked is not touched). Restart the API
+afterwards (it remembers that 028 was there).
+
+### How it was tested
+
+`check-before`, `up` as a user without the rights (refused), `up`, `verify` without and with the grants, a second `up` (refused), `down`, `up`
+again, on a throwaway database with the Rails schema, 001-027 and the names of the real catalogue. `test/shadow-display.e2e-spec.ts`: the
+Weekly Challenge and the Admin before and after the change, the Admin's checks, one stable Shadow per student and session, every
+pattern, and that the unlocking sequence is the same whichever Shadow was shown. Not yet run on a copy of the Dev or prod data.
