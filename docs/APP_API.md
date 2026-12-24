@@ -293,6 +293,19 @@ nothing about the answer (not the correct option, a pair or a position). Any oth
 | numberLine | Number Line | `{ points: [{ key: "kN4mQ7wE1rT", value: "-3" }] }` (every point) |
 | memory | Memory Card | `{ reveal: true }` (Lesson: turns the card over, not graded) |
 
+**Drawing a Number Line** (`content` of kind `numberLine`, in every flow):
+
+```json
+"line": { "min": 0, "max": 10 },
+"points": [{ "key": "kN4mQ7wE1rT", "label": "a", "position": 2 }, { "key": "kD9eT2yHq5C", "label": "b", "position": 6 }]
+```
+
+- `line`: whole numbers, one tick each. From 0 to at least 10, one past the furthest point; it starts below 0 only when a point is negative.
+- A marker goes at `(position - min) / (max - min)` of the line's width. Its text is the app's: `?`, or `a = ?` from `label` (formatted
+  text, as every option). `position` `null` (not set in Admin): no marker.
+- `position` is the value the student has to read. It is sent because the marker cannot be drawn without it: never show it as text, in
+  an accessibility label or in a log before the exercise is finished. Answers are checked by the server as before, and every point needs one.
+
 Lessons include the exercises of their micro lessons that are not AHA and not challenge-only, in micro
 lesson then exercise order. The server also writes the Rails rows (`lesson_sessions`, `lesson_attempts`,
 `accounts_event_points`, `lesson_progresses`), so daily goals, grades and monthly winners keep working.

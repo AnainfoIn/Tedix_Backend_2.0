@@ -106,7 +106,8 @@ export const exerciseViewSchema = exerciseStateSchema.extend({
   content: z.record(z.string(), z.unknown()).meta({
     description:
       'What to show, by `type.kind`: choice `options`, `selectMode`; blanks `statement`, `tiles`; match `left`, `right`; pairs `cards`; mistake `parts`, `followUp`; ' +
-      'memory `front`; value `terms` / `shapes` / `rows` (hidden cells have value null); numberLine `points`. Never correct answers, hints or solutions.',
+      'memory `front`; value `terms` / `shapes` / `rows` (hidden cells have value null); numberLine `line` (`min`, `max`: whole numbers, a tick each) and `points` (`label`, `position`: where to draw its marker on the line, null when not set). ' +
+      'Never correct answers, hints or solutions; a Number Line `position` is the value the student reads, so draw it and never write it.',
     example: { exerciseId: 812, type: { code: 2, name: 'true_false', kind: 'choice' }, question: 'Is 7 a prime number?', instruction: null, selectMode: 'single', options: [{ key: 'kR4tVb8QmZ2', text: 'True' }, { key: 'kT7yU1iO3pA', text: 'False' }] },
   }),
   result: z
