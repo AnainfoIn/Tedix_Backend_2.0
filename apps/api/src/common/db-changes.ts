@@ -59,6 +59,8 @@ const CHECKS: Record<string, string> = {
   competitionPrizeClaim: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'tip_competition_reward_allocations' AND column_name = 'credited_at') AS ok`,
   // 027: avatar_accessories and banana_rewards: Banana Rewards (accessories won after Lessons)
   bananaRewards: `SELECT to_regclass('banana_rewards') IS NOT NULL AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'avatar_accessories' AND column_name = 'overlay_x') AS ok`,
+  // 028: shadows.display_pattern / display_line and session_shadow_displays: the Shadow a session shows (display only)
+  shadowDisplay: `SELECT to_regclass('session_shadow_displays') IS NOT NULL AS ok`,
 };
 
 export type DbChange = keyof typeof CHECKS;

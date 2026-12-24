@@ -11,6 +11,7 @@ import { Link } from 'react-router-dom';
 import {
   DetailHeader, EmptyState, Facts, FormButtons, FormColumn, HtmlView, IMAGE_RULE, ImagePicker, ImageView, ListToolbar, Muted, QuickViews, Rec, RichTextInput, Section, State, StateBadge, Thumb, fmtDateTime, plainText, useAll, useCounts,
 } from './shared';
+import { PATTERN_CHOICES, ShadowDisplayInputs, ShadowDisplaySection, patternName } from './shadowDisplay';
 
 const nameRules = [required(), minLength(2, 'At least 2 characters'), maxLength(100)];
 
@@ -315,6 +316,7 @@ export function ShadowList() {
   const filters = [
     <SearchInput key="q" source="q" alwaysOn placeholder="Search name or tagline" />,
     <SelectInput key="cat" source="shadowCategoryId" label="Shield › category" choices={choices} alwaysOn />,
+    <SelectInput key="pattern" source="displayPattern" label="Display pattern" choices={PATTERN_CHOICES} />,
   ];
   const shieldOf = new Map((categories ?? []).map((c) => [String(c.id), c.shieldIdLabel]));
   return (
@@ -335,6 +337,9 @@ export function ShadowList() {
         )} />
         <FunctionField label="Shield › category" sortBy="shadowCategoryId" render={(r: Rec) => (
           <Typography variant="body2">{shieldOf.get(String(r.shadowCategoryId)) ? `${shieldOf.get(String(r.shadowCategoryId))} › ` : ''}{r.shadowCategoryIdLabel ?? `#${r.shadowCategoryId}`}</Typography>
+        )} />
+        <FunctionField label="During a flow" sortable={false} render={(r: Rec) => (
+          <Typography variant="body2" color={r.displayPattern && !r.silhouette ? 'warning.main' : 'text.secondary'} sx={{ maxWidth: 200 }}>{patternName(r.displayPattern) ?? '—'}{r.displayPattern && !r.silhouette ? ' · silhouette missing' : ''}</Typography>
         )} />
         <FunctionField label="Content" sortable={false} render={(r: Rec) => <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 280 }}>{plainText(r.content).slice(0, 90)}{plainText(r.content).length > 90 ? '…' : ''}</Typography>} />
         <EditButton />
@@ -362,6 +367,7 @@ function ShadowDetails() {
           <Facts columns={1} items={[['Display image', <ImageView key="i" value={r.image} />], ['Content', <HtmlView key="c" html={r.content} />]]} />
         </Section>
         <Box>
+          <ShadowDisplaySection record={r} />
           <Section title="Where it belongs">
             <Facts columns={1} items={[
               ['Shield', cat ? <MuiLink key="s" component={Link} to={`/shields/${cat.shieldId}/show`}>{cat.shieldIdLabel}</MuiLink> : '…'],
@@ -369,6 +375,7 @@ function ShadowDetails() {
             ]} />
           </Section>
           <PreviousImages images={r.previousImages} />
+          <PreviousImages title="Previous silhouettes" images={r.previousSilhouettes} />
           <Section title="Record">
             <Facts items={[['Created', fmtDateTime(r.createdAt)], ['Last updated', fmtDateTime(r.updatedAt)], ['ID', `#${r.id}`]]} />
           </Section>
@@ -388,7 +395,7 @@ export function ShadowShow() {
 
 export function ShadowEdit() {
   return (
-    <CatalogueEdit path="shadows" fields={['name', 'tagline', 'content', 'image']}>
+    <CatalogueEdit path="shadows" fields={['name', 'tagline', 'content', 'image', 'displayPattern', 'displayLine', 'silhouette']}>
       <Section title="Shadow">
         <TextInput source="name" label="Name" validate={nameRules} helperText="2–100 characters, unique across all shadows" fullWidth />
         <TextInput source="tagline" label="Tagline" validate={nameRules} helperText="2–100 characters" fullWidth />
@@ -397,6 +404,7 @@ export function ShadowEdit() {
         <RichTextInput source="content" label="Content" max={2000} />
         <ImagePicker source="image" label="Display image" rule={IMAGE_RULE} validate={required('Choose an image')} helperText={imageHelp} canRemove={false} />
       </Section>
+      <ShadowDisplayInputs />
     </CatalogueEdit>
   );
 }

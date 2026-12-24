@@ -39,6 +39,7 @@ import { ContactController, PagesController } from './info/info.controller';
 import { PagesService } from './info/pages.service';
 import { BananaRewardsController, BaseAvatarController } from './banana-rewards/banana-rewards.controller';
 import { BananaRewardsService } from './banana-rewards/banana-rewards.service';
+import { ShadowDisplayService } from './shadow-display/shadow-display.service';
 import { CollectionController } from './collection/collection.controller';
 import { SharingController } from './sharing/sharing.controller';
 import { SharingService } from './sharing/sharing.service';
@@ -123,6 +124,7 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
     ShadowRewardService,
     CollectionService,
     BananaRewardsService,
+    ShadowDisplayService,
     SharingService,
     MonthlyAchievementsService,
     MonthlyJobService,

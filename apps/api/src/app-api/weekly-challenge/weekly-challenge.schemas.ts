@@ -1,6 +1,7 @@
 import { applyDecorators } from '@nestjs/common';
 import { ApiParam } from '@nestjs/swagger';
 import { z } from 'zod';
+import { shadowDisplaySchema } from '../shadow-display/shadow-display.schemas';
 import {
   actionResultFields,
   actionSchema,
@@ -52,6 +53,7 @@ export const summarySchema = z.object({
 });
 export const viewSchema = z.object({
   session: summarySchema,
+  shadowDisplay: shadowDisplaySchema,
   exercises: z.array(exerciseViewSchema.extend({ lessonId: z.number().int().meta({ description: 'The challenge\'s lesson', example: 41 }) })),
 });
 const availability = z.enum(['AVAILABLE', 'NO_EXERCISES']).meta({
@@ -61,6 +63,7 @@ const availability = z.enum(['AVAILABLE', 'NO_EXERCISES']).meta({
 export const startResultSchema = z.object({
   availability: z.object({ challengeId: z.number().int(), availability, available: z.boolean() }),
   session: summarySchema.nullable().meta({ description: 'null when availability is NO_EXERCISES: nothing was created' }),
+  shadowDisplay: shadowDisplaySchema,
   exercises: viewSchema.shape.exercises.meta({ description: 'Empty when not available' }),
 });
 export const actionResultSchema = z.object({
@@ -98,6 +101,7 @@ export const listSchema = z.object({
         .meta({ description: 'The student\'s one session of this challenge; null: not attempted yet' }),
       canStart: z.boolean().meta({ description: 'Not attempted and available: POST /weekly-challenges/{id}/sessions creates the session' }),
       canResume: z.boolean().meta({ description: 'The session is in progress: the same call resumes it' }),
+      shadowDisplay: shadowDisplaySchema,
     }),
   ),
 });
