@@ -5,13 +5,21 @@ import { AppApiController, AppAuth, APP_TAGS } from '../common/app-api.decorator
 import { AppPrincipal, CurrentPrincipal } from '../common/app-auth.guard';
 import { AppError } from '../common/app-error';
 import { ApiData, ApiErrors, ApiJsonBody, ZodPipe } from '../common/validation';
-import { cardAnswerSchema, cardConfirmSchema, cardPageSchema, CHECKOUT_EXAMPLES as EX, checkoutStatusSchema, invoiceLinksSchema, invoicesSchema, plansSchema, startCheckoutSchema, startedCheckoutSchema, subscriptionSchema } from './checkout.schemas';
+import { cardAnswerSchema, cardConfirmSchema, cardPageSchema, CHECKOUT_EXAMPLES as EX, checkoutStatusSchema, invoiceLinksSchema, invoicesSchema, plansSchema, priceAnswerSchema, startCheckoutSchema, startedCheckoutSchema, subscriptionSchema } from './checkout.schemas';
 import { CheckoutService } from './checkout.service';
+import { PriceChangeService } from './price-change.service';
 import { SubscriptionManageService } from './subscription-manage.service';
 
 const NONE: [number, 'NO_SUBSCRIPTION', string] = [404, 'NO_SUBSCRIPTION', 'No open subscription'];
 const WAIT: [number, 'CHECKOUT_PROCESSING', string] = [409, 'CHECKOUT_PROCESSING', 'The first payment is still on its way'];
 const DOWN: [number, 'STRIPE_UNAVAILABLE', string] = [502, 'STRIPE_UNAVAILABLE', 'Stripe did not answer: read the subscription again before saying anything, then try again'];
+
+const PRICE_ERRORS: [number, 'NOT_FOUND' | 'PRICE_CHANGE_CLOSED' | 'PRICE_CHANGE_DIFFERENT' | 'NO_SUBSCRIPTION', string][] = [
+  [404, 'NOT_FOUND', "No such question, or another student's"],
+  [404, 'NO_SUBSCRIPTION', 'No open subscription'],
+  [409, 'PRICE_CHANGE_CLOSED', 'The renewal has begun, or the question was taken back: read the subscription again'],
+  [409, 'PRICE_CHANGE_DIFFERENT', 'Another amount than the one asked: read the subscription again and show it'],
+];
 
 /** Buying Premium: always for the signed-in student. Guests need an account (403 ACCOUNT_REQUIRED). */
 @AppApiController('', APP_TAGS.subscription)
@@ -20,6 +28,7 @@ export class CheckoutController {
   constructor(
     private readonly checkout: CheckoutService,
     private readonly manage: SubscriptionManageService,
+    private readonly priceChanges: PriceChangeService,
   ) {}
 
   @Get('billing/plans')
@@ -93,9 +102,34 @@ export class CheckoutController {
   @HttpCode(200)
   @ApiOperation({ summary: 'Turn renewal on again', description: 'Until the paid period ends, at the price the student already has. Nothing is charged now. After the end, the student buys again.' })
   @ApiData(200, 'The subscription', subscriptionSchema, EX.subscription)
-  @ApiErrors([NONE, WAIT, [409, 'RESUME_NOT_POSSIBLE', 'It is over, its end was set by Tedix, or a payment is disputed'], DOWN], { validation: false, rateLimit: true })
+  @ApiErrors([NONE, WAIT, [409, 'RESUME_NOT_POSSIBLE', 'It is over, its end was set by Tedix, or a payment is disputed'], [409, 'PRICE_ANSWER_NEEDED', 'It only renews at the new price: show `priceChange` and its "Accept"'], DOWN], { validation: false, rateLimit: true })
   async resume(@CurrentPrincipal() me: AppPrincipal) {
     return { data: await this.manage.resume(me.accountId) };
+  }
+
+  @Post('me/subscription/price-change/accept')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Accept a higher price',
+    description:
+      'Only from a button next to `priceChange.statement`, never by itself or from a link. Nothing is charged now: the new price starts with the renewal at `priceChange.from`. It also switches the renewal on. ' +
+      'It can be taken back with decline until then. `priceChange.pending: true`: saved, Stripe is asked again by itself.',
+  })
+  @ApiJsonBody(priceAnswerSchema)
+  @ApiData(200, 'The subscription', subscriptionSchema, EX.subscription)
+  @ApiErrors([...PRICE_ERRORS, [409, 'RESUME_NOT_POSSIBLE', 'A payment is disputed']], { rateLimit: true })
+  async acceptPrice(@CurrentPrincipal() me: AppPrincipal, @Body(new ZodPipe(priceAnswerSchema)) body: z.output<typeof priceAnswerSchema>) {
+    return { data: await this.priceChanges.answer(me.accountId, true, body) };
+  }
+
+  @Post('me/subscription/price-change/decline')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Do not accept a higher price', description: 'With `withoutAnswer: renewal_off` the renewal goes off and Premium stays until the paid period ends; with `price_stays` the old price goes on. Also takes an accepted price back, until the renewal.' })
+  @ApiJsonBody(priceAnswerSchema)
+  @ApiData(200, 'The subscription', subscriptionSchema, EX.cancelled)
+  @ApiErrors(PRICE_ERRORS, { rateLimit: true })
+  async declinePrice(@CurrentPrincipal() me: AppPrincipal, @Body(new ZodPipe(priceAnswerSchema)) body: z.output<typeof priceAnswerSchema>) {
+    return { data: await this.priceChanges.answer(me.accountId, false, body) };
   }
 
   @Get('me/subscription/card')

@@ -50,6 +50,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 032 | Buying Premium: Stripe customers, payment pages, subscriptions, invoices, the list of test accounts (needs 030 and 031) | not applied yet | not applied yet |
 | 033 | Payment problems: why a subscription gives Premium now, the grace period after a refused renewal and its length (needs 032) | not applied yet | not applied yet |
 | 034 | Bank disputes, and renewals to switch off when an account is blocked (needs 033) | not applied yet | not applied yet |
+| 035 | Price increases for subscribers: what each one was told, and the answer (needs 034) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1843,3 +1844,44 @@ No restart is needed. Undo: `down.sql`, only while no dispute is recorded and no
 `check-before`, `up` without 033 (refused), `up` as a user without the rights (refused), `up`, `verify` without and with the grants, a second `up` (refused),
 `down`, `up` again, on a throwaway database with the Rails schema. `test/stripe-purchases.e2e-spec.ts`: questions, disputes, won, lost, late wins, parts, older
 payments, missed messages, blocking with Stripe down. Not yet run against the real Stripe account, or on a copy of the Dev or prod data.
+
+## 035 Price changes
+
+Two new tables (phase 6; APP_API.md "A higher price for subscribers"). **Needs 034.** **Additive**: no existing table or value changes, nobody's Premium
+changes, nothing is sent to Stripe or by email. Notices go out only after an admin starts a price change.
+
+- `billing_price_changes`: which price to which, how many days before the renewal, what happens without an answer, who started and stopped it.
+- `billing_price_answers`: per subscriber and renewal the text sent, the answer, the sentence agreed to, and what Stripe still has to do. **The proof of the consent: never delete it.**
+
+**The API works without it**, buying too: only Admin > Price changes stays closed.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/035-price-changes
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-035-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | t | user; then four numbers
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the user who ran 031 and 032)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): 2 | 9 | t; then the same four numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself:
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON billing_price_changes, billing_price_answers TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE billing_price_changes_id_seq, billing_price_answers_id_seq TO tedix;
+```
+
+No restart is needed. Undo: `down.sql`, only while no price change was ever started. Restart the API after an undo.
+
+### How it was tested
+
+`up` without 034 (refused), as a user without the rights (refused), `check-before`, `up`, `verify` without and with the grants, a second `up` (refused), `down`, `up`
+again, on a throwaway database with the Rails schema. `test/stripe-purchases.e2e-spec.ts`: notices, reminders, yes, no, silence, a yes taken back, Stripe down,
+an archived price, a price without a yes, stopping. Not yet run against the real Stripe account, or on a copy of the Dev or prod data.

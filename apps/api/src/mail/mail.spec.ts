@@ -18,7 +18,8 @@ describe('email templates', () => {
       expect(email.html).toContain('href="https://app.tedix.eu/EmailLogin?token=ev_abc"');
       expect(email.html).toContain(`>${EMAILS[name].buttonLabel}</a>`);
       expect(email.text).toContain('https://app.tedix.eu/EmailLogin?token=ev_abc');
-      expect(email.text).toContain('24 hours');
+      // The question about a price does not expire with its link: the text says until when.
+      if (!name.startsWith('premium-price')) expect(email.text).toContain('24 hours');
     } else {
       // A notice has no button and no link with a token.
       expect(email.html).not.toContain('token=ev_abc');

@@ -1,11 +1,13 @@
 import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { randomUUID } from 'crypto';
 import { baseError, throwIfErrors } from '../../common/validation-error';
 import { PrismaService } from '../../prisma/prisma.service';
 import { amountText, compareWithPlan, CURRENCIES, factsOf, idOf, StripePrice, StripeProduct, Unsupported, UNSUPPORTED, unsupportedReasons } from '../../app-api/billing/catalogue.rules';
 import { CatalogueSyncService, SyncBusyError } from '../../app-api/billing/catalogue-sync.service';
 import { webhookSecret } from '../../app-api/billing/stripe-signature';
 import { StripeReader, StripeReadError } from '../../app-api/billing/stripe-reader';
+import { StripeWriter } from '../../app-api/billing/stripe-writer';
 import { recordAudit } from '../../app-api/entitlements/billing-audit';
 import { AccountService } from '../account/account.service';
 
@@ -21,13 +23,14 @@ interface PriceRow {
 interface PlanRow { id: bigint; name: string; price_cents: number | null; interval: number | null; active: boolean | null; stripe_price_id: string | null; stripe_product_id: string | null; subscriptions: bigint; open_subscriptions: bigint }
 interface RunRow { id: bigint; trigger: string; status: string; started_at: Date; finished_at: Date | null; stats: Record<string, unknown> | null; error: string | null; stale: boolean }
 
-/** Admin > Subscriptions > Products & prices (db change 031). Nothing here writes to Stripe. */
+/** Admin > Subscriptions > Products & prices (db change 031). The only thing written to Stripe is a new price (createPrice). */
 @Injectable()
 export class BillingCatalogueService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly stripe: StripeReader,
     private readonly sync: CatalogueSyncService,
+    private readonly writer: StripeWriter,
     private readonly account: AccountService,
   ) {}
 
@@ -75,6 +78,45 @@ export class BillingCatalogueService {
     await this.assertReady();
     const stats = await this.stripeCall(() => this.sync.sync({ type: 'admin', adminId }));
     return { stats, catalogue: await this.overview() };
+  }
+
+  /**
+   * A new price in Stripe: like an existing one (product, currency, period, tax), with another amount. The amount of a price can never be
+   * changed (docs.stripe.com/products-prices/manage-prices#edit-price). It is not on sale until it is published, and no subscriber gets it.
+   */
+  async createPrice(adminId: bigint, id: bigint, body: Record<string, unknown>) {
+    await this.assertReady();
+    const text = typeof body.amount === 'string' ? body.amount.trim().replace(',', '.') : '';
+    throwIfErrors({ amount: /^\d{1,6}(\.\d{2})?$/.test(text) ? [] : ['Enter the amount like 25.00'] });
+    const unitAmount = Math.round(Number(text) * 100);
+    await this.account.confirmIdentity(adminId, body);
+    await this.stripeCall(() =>
+      this.sync.exclusive(async (tx) => {
+        const row = await this.lockPrice(tx, id);
+        const like = await this.stripe.find<StripePrice>('prices', row.stripe_id, { expand: ['currency_options'] });
+        const product = like && (await this.stripe.find<StripeProduct>('products', idOf(like.product)!));
+        if (!like || !product?.active) return baseError('This price or its product is no longer active in Stripe. Read the catalogue again.');
+        const f = factsOf(like);
+        const reasons = unsupportedReasons(f, row.in_catalogue);
+        if (reasons.length) baseError(reasons.map((r) => UNSUPPORTED[r]).join('. '));
+        if (!f.unitAmount) baseError('A free price is not a model for a paid one');
+        const { minimum } = CURRENCIES[f.currency];
+        throwIfErrors({ amount: unitAmount >= minimum ? [] : [`The smallest amount is ${amountText(minimum, f.currency)} ${f.currency.toUpperCase()}`] });
+        // Also after an answer that was lost on the way: never the same price twice.
+        const same = (await this.stripe.list<StripePrice>('prices', { product: product.id, active: 'true' })).map((p) => ({ p, x: factsOf(p) }))
+          .find(({ p, x }) => idOf(p.product) === product.id && x.unitAmount === unitAmount && x.currency === f.currency && x.interval === f.interval && x.intervalCount === f.intervalCount && x.type === 'recurring');
+        if (same) throw new ConflictException(`This price already exists in Stripe (${same.p.id}). Read the catalogue from Stripe to see it.`);
+        const made = await this.writer.post<StripePrice>(
+          'prices',
+          { product: product.id, currency: f.currency, unit_amount: unitAmount, recurring: { interval: f.interval, interval_count: f.intervalCount }, ...(f.taxBehavior === 'inclusive' || f.taxBehavior === 'exclusive' ? { tax_behavior: f.taxBehavior } : {}) },
+          randomUUID(),
+        );
+        await recordAudit(tx, { actor: { type: 'admin', id: adminId }, action: 'price.created_in_stripe', target: { type: 'stripe_price', id: made.id }, after: { likePriceId: id, unitAmount: made.unit_amount, currency: made.currency, interval: f.interval, intervalCount: f.intervalCount } });
+      }),
+    );
+    // It exists now, whatever happens to this reading: the next one brings it.
+    const read = await this.sync.sync({ type: 'admin', adminId }).then(() => true, () => false);
+    return { read, catalogue: await this.overview() };
   }
 
   /**

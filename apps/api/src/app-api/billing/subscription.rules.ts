@@ -9,7 +9,7 @@ export interface StripeInvoice {
 export interface StripeSubscription {
   id: string; object: 'subscription'; status: StripeSubscriptionStatus; livemode: boolean; customer: string | { id: string }; metadata: Record<string, string>; currency: string; cancel_at: number | null; cancel_at_period_end: boolean;
   canceled_at: number | null; ended_at: number | null; start_date: number; discounts: unknown[] | null; latest_invoice: string | StripeInvoice | null;
-  default_payment_method?: string | StripePaymentMethod | null;
+  default_payment_method?: string | StripePaymentMethod | null; schedule?: string | { id: string } | null;
   items: { data: Array<{ id: string; quantity?: number; current_period_start: number; current_period_end: number; price: StripePrice }>; has_more: boolean };
 }
 export interface StripeCheckoutSession {
@@ -112,12 +112,12 @@ export function accessOf(s: Pick<StripeSubscription, 'status' | 'cancel_at' | 'c
   return { do: 'keep' };
 }
 
-/** The bill of exactly this price, once: no discount, no other item, no other amount. */
-export function matchesPrice(s: StripeSubscription, invoice: StripeInvoice | null, expected: { stripeId: string; unitAmount: number; currency: string }): Review | null {
+/** The bill of exactly this price, once: no discount, no other item, no other amount. `paidAmount`: what the current period cost, when the price is agreed for the next one. */
+export function matchesPrice(s: StripeSubscription, invoice: StripeInvoice | null, expected: { stripeId: string; unitAmount: number; currency: string; paidAmount?: number }): Review | null {
   const [item] = s.items.data;
   if (s.items.data.length !== 1 || s.items.has_more || (item.quantity ?? 1) !== 1 || item.price.id !== expected.stripeId) return 'price';
   if (item.price.unit_amount !== expected.unitAmount || s.currency !== expected.currency || s.discounts?.length) return 'amount';
-  if (invoice?.status === 'paid' && (invoice.subtotal !== expected.unitAmount || invoice.currency !== expected.currency)) return 'amount';
+  if (invoice?.status === 'paid' && (invoice.subtotal !== (expected.paidAmount ?? expected.unitAmount) || invoice.currency !== expected.currency)) return 'amount';
   return null;
 }
 

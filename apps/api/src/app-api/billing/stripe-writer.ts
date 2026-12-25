@@ -1,8 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { explain, parseStripeKey, STRIPE_API_VERSION, StripeReadError } from './stripe-reader';
 
-/** Everything Tedix can create in Stripe. Prices, products, refunds and webhooks are not in it; a subscription has its own two methods below. */
-const WRITABLE = /^(customers|checkout\/sessions|checkout\/sessions\/cs_[A-Za-z0-9_]{1,250}\/expire)$/;
+/** Everything Tedix can create in Stripe. `prices`: only a new one, never a change of an existing one. Products, refunds and webhooks are not in it; a subscription has its own three methods below. */
+const WRITABLE = /^(customers|prices|checkout\/sessions|checkout\/sessions\/cs_[A-Za-z0-9_]{1,250}\/expire)$/;
 const SUBSCRIPTION = /^sub_[A-Za-z0-9_]{1,250}$/;
 const TIMEOUT_MS = 20_000;
 const ATTEMPTS = 3;
@@ -30,13 +30,23 @@ export class StripeWriter {
   }
 
   /**
-   * The only two things ever changed on a subscription: whether it renews, and the card. Never its price, amount, period or discount.
+   * Whether a subscription renews, and its card. Never its amount, period or discount; its price only with setPrice.
    * A new key for every press of the button: with the old one Stripe would answer what it answered before and change nothing.
    */
   async updateSubscription(id: string, change: { cancel_at_period_end: boolean } | { default_payment_method: string }, idempotencyKey: string): Promise<void> {
     const keys = Object.keys(change);
     if (!SUBSCRIPTION.test(id) || keys.length !== 1 || !['cancel_at_period_end', 'default_payment_method'].includes(keys[0])) throw new Error('Not an allowed change of a subscription');
     await this.send('POST', `subscriptions/${id}`, change, idempotencyKey);
+  }
+
+  /**
+   * Another price from the next renewal on. With the same period and `proration_behavior: none` nothing is charged now and the renewal date
+   * stays (docs.stripe.com/api/subscriptions/update, docs.stripe.com/billing/subscriptions/prorations#disable-prorations). `renews`: switches
+   * the renewal on in the same request. Only PriceChangeService calls it, after the student's yes was saved, or to take the price back.
+   */
+  async setPrice(id: string, change: { itemId: string; priceId: string; renews?: true }, idempotencyKey: string): Promise<void> {
+    if (!SUBSCRIPTION.test(id) || !/^si_\w{1,250}$/.test(change.itemId) || !/^(price|plan)_\w{1,250}$/.test(change.priceId)) throw new Error('Not an allowed change of a subscription');
+    await this.send('POST', `subscriptions/${id}`, { items: [{ id: change.itemId, price: change.priceId, quantity: 1 }], proration_behavior: 'none', ...(change.renews ? { cancel_at_period_end: false } : {}) }, idempotencyKey);
   }
 
   /** Ends a subscription now: nothing more is charged, and nothing is given back (docs.stripe.com/api/subscriptions/cancel). Already over: done. */

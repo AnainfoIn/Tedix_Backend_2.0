@@ -4,6 +4,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../common/app-error';
 import { CatalogueSyncService, SyncBusyError } from './catalogue-sync.service';
 import { DisputeService } from './dispute.service';
+import { PriceChangeService } from './price-change.service';
 import { SubscriptionManageService } from './subscription-manage.service';
 import { SubscriptionSyncService } from './subscription-sync.service';
 import { StripeReader } from './stripe-reader';
@@ -43,6 +44,7 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
     private readonly purchases: SubscriptionSyncService,
     private readonly manage: SubscriptionManageService,
     private readonly disputes: DisputeService,
+    private readonly priceChanges: PriceChangeService,
   ) {}
 
   onModuleInit() {
@@ -60,7 +62,7 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
 
   /** For messages that never came, and for what Stripe did not answer. */
   async check(): Promise<void> {
-    for (const work of [() => this.manage.retryRequested(), () => this.purchases.reconcile(), () => this.disputes.reconcile()]) await work().catch((e: unknown) => this.logger.warn(`Regular check: ${(e as Error).message}`));
+    for (const work of [() => this.manage.retryRequested(), () => this.purchases.reconcile(), () => this.disputes.reconcile(), () => this.priceChanges.work()]) await work().catch((e: unknown) => this.logger.warn(`Regular check: ${(e as Error).message}`));
   }
 
   async receive(body: unknown, signature: string | undefined): Promise<void> {

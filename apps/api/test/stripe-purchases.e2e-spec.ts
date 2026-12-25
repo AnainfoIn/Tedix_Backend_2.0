@@ -31,6 +31,7 @@ const ROOT = join(__dirname, '..', '..', '..');
 const CHANGE = '032-stripe-purchases';
 const PROBLEMS = '033-payment-problems';
 const DISPUTES = '034-disputes-and-blocking';
+const PRICES = '035-price-changes';
 const DAY = 86_400;
 /** bcrypt of "secret123" */
 const HASH = '$2a$04$aEX3E3SpgSkH/LW7CJH.puiX6W7gGQNNJ0Z3i/qm49cfgsfih/mUO';
@@ -112,7 +113,7 @@ describeDb('Buying Premium (e2e)', () => {
     await x(`INSERT INTO bx_block_language_options_languages (id, name, language_code, emoji_flag, created_at, updated_at) VALUES (1, 'Romanian', 'ro', 'x', ${now}, ${now})`);
     const students: Array<[string, string, string]> = [
       ['ana', 'false', 'NULL'], ['bob', 'false', 'NULL'], ['tess', 'false', 'NULL'], ['legacy', 'true', 'NULL'], ['late', 'false', 'NULL'], ['lost', 'false', 'NULL'], ['cat', 'false', 'NULL'], ['odd', 'false', 'NULL'], ['dash', 'false', 'NULL'],
-      ['twice', 'false', 'NULL'], ['old', 'true', 'NULL'], ['mine', 'false', "'cus_mine'"], ['stolen', 'false', "'cus_other'"], ['race', 'false', 'NULL'], ['gone', 'false', 'NULL'], ['quiet', 'false', 'NULL'], ['down', 'false', 'NULL'], ['cut', 'false', 'NULL'], ['stay', 'false', 'NULL'], ['refused', 'false', 'NULL'], ['draft', 'false', 'NULL'], ['cards', 'false', 'NULL'], ['leaver', 'false', 'NULL'], ['pair', 'false', 'NULL'], ['zero', 'false', 'NULL'], ['waits', 'false', 'NULL'], ['grace', 'false', 'NULL'], ['fooled', 'false', 'NULL'], ['nograce', 'false', 'NULL'], ['mixed', 'true', 'NULL'], ['never', 'false', 'NULL'], ['asked', 'false', 'NULL'], ['won', 'false', 'NULL'], ['lost2', 'false', 'NULL'], ['part', 'false', 'NULL'], ['older', 'true', 'NULL'], ['missed', 'false', 'NULL'], ['blocked', 'false', 'NULL'], ['pause', 'false', 'NULL'], ['outage', 'false', 'NULL'], ['paying', 'false', 'NULL'], ['byadmin', 'false', 'NULL'],
+      ['twice', 'false', 'NULL'], ['old', 'true', 'NULL'], ['mine', 'false', "'cus_mine'"], ['stolen', 'false', "'cus_other'"], ['race', 'false', 'NULL'], ['gone', 'false', 'NULL'], ['quiet', 'false', 'NULL'], ['down', 'false', 'NULL'], ['cut', 'false', 'NULL'], ['stay', 'false', 'NULL'], ['refused', 'false', 'NULL'], ['draft', 'false', 'NULL'], ['cards', 'false', 'NULL'], ['leaver', 'false', 'NULL'], ['pair', 'false', 'NULL'], ['zero', 'false', 'NULL'], ['waits', 'false', 'NULL'], ['grace', 'false', 'NULL'], ['fooled', 'false', 'NULL'], ['nograce', 'false', 'NULL'], ['mixed', 'true', 'NULL'], ['never', 'false', 'NULL'], ['asked', 'false', 'NULL'], ['won', 'false', 'NULL'], ['lost2', 'false', 'NULL'], ['part', 'false', 'NULL'], ['older', 'true', 'NULL'], ['missed', 'false', 'NULL'], ['blocked', 'false', 'NULL'], ['pause', 'false', 'NULL'], ['outage', 'false', 'NULL'], ['paying', 'false', 'NULL'], ['byadmin', 'false', 'NULL'], ['yes', 'false', 'NULL'], ['no', 'false', 'NULL'], ['silent', 'false', 'NULL'], ['minds', 'false', 'NULL'], ['pdown', 'false', 'NULL'], ['near', 'false', 'NULL'], ['pfight', 'false', 'NULL'], ['keep1', 'false', 'NULL'], ['keep2', 'false', 'NULL'], ['pstop', 'false', 'NULL'], ['pmail', 'false', 'NULL'], ['mutt', 'false', 'NULL'],
     ];
     for (const [who, paid, customer] of students) {
       const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, payment_premium, stripe_id, created_at, updated_at)
@@ -136,6 +137,7 @@ describeDb('Buying Premium (e2e)', () => {
     events = app.get(StripeEventsService);
     purchases = app.get(SubscriptionSyncService);
     mail = app.get(MailService);
+    app.get(RateLimiterService).hit = () => undefined;
     for (const who of Object.keys(ids)) tokens[who] = (await http().post('/api/v1/auth/login').send({ email: `${who}@tedix.test`, password: 'secret123' })).body.data.accessToken;
     for (const who of ['admin', 'viewer']) {
       const r = await http().post('/admin/api/auth/login').send({ email: `${who}@tedix.test`, password: 'secret123' });
@@ -147,7 +149,6 @@ describeDb('Buying Premium (e2e)', () => {
     stripe.price('price_zero', 'prod_zero', 0, { recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' } });
     stripe.customers.push({ id: 'cus_mine', livemode: false, metadata: { account_id: String(ids.mine) } }, { id: 'cus_other', livemode: false, metadata: { account_id: '999' } });
     stripe.allowWrites = true;
-    app.get(RateLimiterService).hit = () => undefined;
   }, 120_000);
 
   afterAll(async () => {
@@ -161,15 +162,15 @@ describeDb('Buying Premium (e2e)', () => {
     stripe.failWrites = false;
     stripe.sessionAmount = null;
     // The only things ever written to Stripe (customers/<id>: a deleted account's email is cleared).
-    for (const w of stripe.writes) expect(w).toMatch(/^(POST (customers(\/cus_\d+)?|checkout\/sessions|checkout\/sessions\/cs_test_\d+\/expire|subscriptions\/sub_\d+)|DELETE subscriptions\/sub_\d+)$/);
-    // Never a price, an amount, a period or a discount.
-    for (const [, sent] of stripe.changes) expect(sent).toMatch(/^(cancel_at_period_end=(true|false)|default_payment_method=pm_\d+|DELETE)$/);
+    for (const w of stripe.writes) expect(w).toMatch(/^(POST (customers(\/cus_\d+)?|checkout\/sessions|prices|checkout\/sessions\/cs_test_\d+\/expire|subscriptions\/sub_\d+)|DELETE subscriptions\/sub_\d+)$/);
+    // Never an amount, a period or a discount; a price only as a whole, without charging anything now.
+    for (const [, sent] of stripe.changes) expect(decodeURIComponent(sent)).toMatch(/^(cancel_at_period_end=(true|false)|default_payment_method=pm_\d+|DELETE|items\[0\]\[id\]=si_sub_\d+&items\[0\]\[price\]=price_\w+&items\[0\]\[quantity\]=1&proration_behavior=none(&cancel_at_period_end=false)?)$/);
   });
 
   it('before db change 032: nothing can be bought and nothing is sent to Stripe', async () => {
     expect(await data('ana', '/billing/plans')).toEqual({ available: false, plans: [] });
     expect((await start('ana', 1)).body.code).toBe('CHECKOUT_NOT_AVAILABLE');
-    expect(await subscription('ana')).toEqual({ state: 'none', plan: null, startedAt: null, renewsAt: null, endsAt: null, payment: null, disputed: false, actions: { cancel: false, resume: false, changeCard: false } });
+    expect(await subscription('ana')).toEqual({ state: 'none', plan: null, startedAt: null, renewsAt: null, endsAt: null, payment: null, disputed: false, priceChange: null, actions: { cancel: false, resume: false, changeCard: false } });
     expect((await post('ana', '/me/subscription/cancel')).body.code).toBe('NO_SUBSCRIPTION');
     expect(await data('ana', '/me/subscription/invoices')).toEqual({ invoices: [] });
     expect((await admin('get', 'subscribers')).body.data).toMatchObject({ ready: false });
@@ -993,6 +994,318 @@ describeDb('Buying Premium (e2e)', () => {
     await users('post', `${ids.paying}/suspend`, { until: null });
     expect(stripe.sessions.find((s) => s.form.client_reference_id === page.id).status).toBe('expired');
     await expect(run('down.sql', DISPUTES)).rejects.toThrow(/nothing was changed/);
+  });
+
+  // ------------------------------------------------------------------ phase 6: a higher price
+
+  const change = (method: 'get' | 'post', url = '', body: object = {}, who = 'admin') => admin(method, `price-changes${url}`, body, who);
+  /** The renewal of a subscription is `days` away: in Stripe, in Tedix, and in the question already asked. */
+  const renewsIn = async (who: string, sub: any, days: number) => {
+    const item = sub.items.data[0];
+    const end = Math.floor(Date.now() / 1000 + days * DAY);
+    Object.assign(item, { current_period_start: end - 365 * DAY, current_period_end: end });
+    await x(`UPDATE billing_price_answers SET effective_at = to_timestamp(${end}), answer_by = to_timestamp(${end - DAY}) WHERE status IN ('asked', 'accepted', 'declined') AND subscription_id = (SELECT id FROM billing_subscriptions WHERE stripe_id = '${sub.id}')`);
+    await message('customer.subscription.updated', sub.id);
+  };
+  const about = async (who: string) => (await subscription(who)).priceChange;
+  const reply = async (who: string, what: 'accept' | 'decline', more: object = {}) => {
+    const q = await about(who);
+    return post(who, `/me/subscription/price-change/${what}`, { id: q.id, newAmount: q.newAmount, currency: q.currency, ...more });
+  };
+  const priceMails = (who: string) => mail.sent.filter((m) => m.to === `${who}@tedix.test` && /new (price|Tedix Premium price)/.test(m.subject)).map((m) => (/^Reminder/.test(m.subject) ? 'reminder' : /answer is needed/.test(m.subject) ? 'notice' : 'answer'));
+  const priceOf = (sub: any) => sub.items.data[0].price.id;
+  const invoiceCount = () => stripe.invoices.length;
+  const subs: Record<string, any> = {};
+  let running = 0;
+
+  it('db change 035: before it nothing is asked; it changes nobody and only runs once', async () => {
+    expect((await change('get')).body.data).toMatchObject({ ready: false, options: [] });
+    expect((await change('post')).status).toBe(503);
+    expect((await post('ana', '/me/subscription/price-change/accept', { id: 1, newAmount: '25.00', currency: 'EUR' })).body.code).toBe('NO_SUBSCRIPTION');
+    for (const who of ['yes', 'no', 'silent', 'minds', 'pdown', 'near', 'pfight', 'pmail']) subs[who] = (await buy(who)).sub;
+    const before = [await q('SELECT * FROM accounts ORDER BY id'), await q('SELECT * FROM billing_subscriptions ORDER BY id')];
+    await run('up.sql', PRICES);
+    await expect(run('up.sql', PRICES)).rejects.toThrow(/already applied/);
+    await run('down.sql', PRICES);
+    await run('up.sql', PRICES);
+    expect([await q('SELECT * FROM accounts ORDER BY id'), await q('SELECT * FROM billing_subscriptions ORDER BY id')]).toEqual(before);
+    expect((await change('get')).body.data).toMatchObject({ ready: true, options: [], changes: [] });
+    expect(await about('yes')).toBeNull();
+  });
+
+  it('a price change needs a higher price on sale, of the same product and period, and the admin; starting it touches nothing in Stripe', async () => {
+    const product = stripe.prices.find((p) => p.id === 'price_premium').product;
+    // The new price is made in Admin: like the old one, with another amount.
+    const make = (id: number, amount: unknown, more: object = {}, who = 'admin') => admin('post', `prices/${id}/new-amount`, { amount, currentPassword: 'secret123', ...more }, who);
+    const made = stripe.prices.length;
+    for (const amount of ['25.5', '-25.00', '0.19', '0.00', 'abc', 25, undefined]) expect([amount, (await make(plan.premium, amount)).status]).toEqual([amount, 422]);
+    expect((await make(plan.premium, '25.00', { currentPassword: 'wrong' })).status).toBe(422);
+    expect((await make(plan.premium, '25.00', {}, 'viewer')).status).toBe(403);
+    expect((await make(plan.zero, '25.00')).status).toBe(422);
+    expect((await make(999_999, '25.00')).status).toBe(404);
+    expect((await make(plan.premium, '19.00')).status).toBe(409);
+    expect(stripe.prices.length).toBe(made);
+    const created = await make(plan.premium, '25,00');
+    expect(created.body.data).toMatchObject({ read: true });
+    expect(stripe.prices.at(-1)).toMatchObject({ product, unit_amount: 2500, currency: 'eur', active: true, recurring: { interval: 'year', interval_count: 1 } });
+    expect(created.body.data.catalogue.products.flatMap((p: any) => p.prices).find((p: any) => p.amount === '25.00')).toMatchObject({ status: 'review', canPublish: true });
+    expect((await make(plan.premium, '25.00')).status).toBe(409);
+    expect(priceOf(subs.yes)).toBe('price_premium');
+    // A fixed name for the steps below.
+    stripe.prices.at(-1).id = 'price_25';
+    await x(`UPDATE billing_prices SET stripe_id = 'price_25' WHERE unit_amount = 2500`);
+    stripe.price('price_month', product, 2600, { recurring: { interval: 'month', interval_count: 1, trial_period_days: null, usage_type: 'licensed' } });
+    await admin('post', 'catalogue/sync');
+    const all = async () => (await admin('get', 'catalogue')).body.data.products.flatMap((p: any) => p.prices);
+    const publish = async (p: any) => admin('post', `prices/${p.id}/publish`, { audience: 'everyone', currentPassword: 'secret123', seen: { unitAmount: p.unitAmount, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount } });
+    const find = async (id: string) => (await all()).find((p: any) => p.stripeId === id);
+    plan.p25 = (await find('price_25')).id;
+    const body = { fromPriceId: plan.premium, toPriceId: plan.p25, noticeDays: 30, noAnswer: 'end', seen: { from: 1900, to: 2500 }, currentPassword: 'secret123' };
+    expect((await change('post', '', body)).status).toBe(422);
+    await admin('post', `prices/${plan.premium}/take-off-sale`);
+    expect((await publish(await find('price_25'))).status).toBe(200);
+    expect((await publish(await find('price_month'))).status).toBe(200);
+    expect((await data('mutt', '/billing/plans')).plans.map((p: any) => p.amount)).toEqual(['26.00', '25.00']);
+
+    const [o, ...others] = (await change('get')).body.data.options;
+    expect(others).toEqual([]);
+    expect(o).toMatchObject({ fromPriceId: plan.premium, toPriceId: plan.p25, currentAmount: '19.00', newAmount: '25.00', seen: { from: 1900, to: 2500 } });
+    expect(o.example.end).toMatch(/You pay it only if you accept it.*is not renewed and nothing is charged/);
+    expect(o.example.keep).toMatch(/you go on paying 19\.00 EUR per year/);
+
+    const month = (await find('price_month')).id;
+    for (const bad of [{ toPriceId: month }, { fromPriceId: plan.zero }, { fromPriceId: plan.p25, toPriceId: plan.premium }, { noticeDays: 29 }, { noticeDays: 91 }, { noAnswer: undefined }, { seen: {} }, { currentPassword: 'wrong' }]) expect([bad, (await change('post', '', { ...body, ...bad })).status]).toEqual([bad, 422]);
+    expect((await change('post', '', { ...body, seen: { from: 1900, to: 2600 } })).status).toBe(409);
+    expect((await change('post', '', body, 'viewer')).status).toBe(403);
+    expect((await change('get', '', {}, 'viewer')).status).toBe(403);
+    await admin('post', `prices/${month}/take-off-sale`);
+
+    const [writes, mails] = [stripe.writes.length, mail.sent.length];
+    const r = await change('post', '', body);
+    expect(r.status).toBe(200);
+    expect(r.body.data).toMatchObject({ options: [], changes: [{ status: 'running', noticeDays: 30, noAnswer: 'end', startedBy: 'admin@tedix.test' }] });
+    running = r.body.data.changes[0].id;
+    expect((await change('post', '', body)).status).toBe(409);
+    // Every renewal is a year away: nobody is told yet.
+    await events.check();
+    expect([stripe.writes.length, mail.sent.length]).toEqual([writes, mails]);
+  });
+
+  it('the notice: 30 to 37 days before the renewal, once, with both prices, the date and what happens without an answer', async () => {
+    for (const who of ['yes', 'no', 'silent', 'minds', 'pdown', 'pfight']) await renewsIn(who, subs[who], 35);
+    // Too near when the change starts: this renewal keeps the old price.
+    await renewsIn('near', subs.near, 20);
+    const writes = stripe.writes.length;
+    await events.check();
+    await events.check();
+    expect(['yes', 'no', 'silent', 'minds', 'pdown', 'pfight', 'near'].map((w) => priceMails(w).length)).toEqual([1, 1, 1, 1, 1, 1, 0]);
+    const m = lastMail('yes');
+    expect(m.text).toMatch(/Today you pay 19\.00 EUR per year for Premium\. From \d+ \w+ \d+ the price is 25\.00 EUR per year\. You pay it only if you accept it, by/);
+    expect(m.text).toContain('https://app.tedix.test/Subscription');
+    // The link opens the page and answers nothing.
+    expect(m.text).not.toMatch(/accept=|answer=|token/);
+    const question = await about('yes');
+    expect(question).toMatchObject({ state: 'asked', currentAmount: '19.00', newAmount: '25.00', currency: 'EUR', from: new Date(periodEnd(subs.yes)).toISOString(), withoutAnswer: 'renewal_off', pending: false, actions: { accept: true, decline: true } });
+    expect(m.text).toContain(question.text);
+    expect(await about('near')).toBeNull();
+    expect(stripe.writes.length).toBe(writes);
+    stripe.renew(subs.near, true);
+    await message('invoice.paid', subs.near.latest_invoice);
+    expect((await subscription('near')).plan.amount).toBe('19.00');
+  });
+
+  it('a yes counts for the amount shown and for the own question only', async () => {
+    const mine = await about('yes');
+    for (const [more, code] of [[{ newAmount: '19.00' }, 'PRICE_CHANGE_DIFFERENT'], [{ newAmount: '26.00' }, 'PRICE_CHANGE_DIFFERENT'], [{ currency: 'RON' }, 'PRICE_CHANGE_DIFFERENT'], [{ id: (await about('no')).id }, 'NOT_FOUND'], [{ id: 999_999 }, 'NOT_FOUND'], [{ priceId: 'price_1' }, 'VALIDATION_FAILED'], [{ newAmount: undefined }, 'VALIDATION_FAILED']] as const) expect([more, (await reply('yes', 'accept', more)).body.code]).toEqual([more, code]);
+    expect(await about('yes')).toEqual(mine);
+    expect(priceOf(subs.yes)).toBe('price_premium');
+  });
+
+  it('accepted: nothing is charged now, the date stays, the next renewal costs the new price, and the proof is kept', async () => {
+    const [invoices, end] = [invoiceCount(), periodEnd(subs.yes)];
+    const statement = (await about('yes')).statement;
+    expect(statement).toMatch(/^I agree to pay 25\.00 EUR per year for Premium from \d+ \w+ \d+, instead of 19\.00 EUR per year\.$/);
+    const r = await reply('yes', 'accept');
+    expect(r.body.data).toMatchObject({ state: 'active', plan: { amount: '19.00' }, priceChange: { state: 'accepted', pending: false, actions: { accept: false, decline: true } } });
+    expect([priceOf(subs.yes), invoiceCount(), periodEnd(subs.yes)]).toEqual(['price_25', invoices, end]);
+    expect(priceMails('yes')).toEqual(['notice', 'answer']);
+    const changes = stripe.changes.length;
+    await reply('yes', 'accept');
+    await message('customer.subscription.updated', subs.yes.id);
+    expect([stripe.changes.length, priceMails('yes').length, await attention()]).toEqual([changes, 2, expect.not.arrayContaining(['yes'])]);
+    expect(await until('yes')).toBe(end + RENEWAL_CHECK_MS);
+    const [proof] = await q(`SELECT actor_type, account_id, after FROM billing_audit_log WHERE action = 'price_change.accepted'`);
+    expect(proof).toMatchObject({ actor_type: 'student', account_id: BigInt(ids.yes), after: { oldAmount: 1900, newAmount: 2500, currency: 'eur', statement } });
+    // Off and on again: at the price agreed to.
+    await post('yes', '/me/subscription/cancel');
+    await post('yes', '/me/subscription/resume');
+    expect(lastMail('yes').text).toMatch(/The next charge is 25\.00 EUR/);
+
+    stripe.renew(subs.yes, true);
+    await message('invoice.paid', subs.yes.latest_invoice);
+    expect(stripe.invoices.at(-1)).toMatchObject({ total: 2500, status: 'paid' });
+    expect(await subscription('yes')).toMatchObject({ state: 'active', plan: { amount: '25.00' } });
+    expect(await until('yes')).toBe(periodEnd(subs.yes) + RENEWAL_CHECK_MS);
+    expect(await attention()).not.toContain('yes');
+  });
+
+  it('declined: the renewal goes off, paid time stays, and only a yes switches it on again', async () => {
+    const r = await reply('no', 'decline');
+    expect(r.body.data).toMatchObject({ state: 'cancelling', priceChange: { state: 'declined', actions: { accept: true } }, actions: { resume: false } });
+    expect([priceOf(subs.no), subs.no.cancel_at_period_end]).toEqual(['price_premium', true]);
+    expect(lastMail('no').text).toMatch(/You did not accept the new price, so renewal was turned off\. What you paid for stays yours until/);
+    expect((await post('no', '/me/subscription/resume')).body.code).toBe('PRICE_ANSWER_NEEDED');
+    expect(subs.no.cancel_at_period_end).toBe(true);
+    // One request, so that it never renews at the old price or without the yes.
+    const changes = stripe.changes.length;
+    expect((await reply('no', 'accept')).body.data).toMatchObject({ state: 'active', priceChange: { state: 'accepted' } });
+    expect([priceOf(subs.no), subs.no.cancel_at_period_end, stripe.changes.length]).toEqual(['price_25', false, changes + 1]);
+  });
+
+  it('a yes taken back: never charged more, also when the old price is archived in Stripe', async () => {
+    await reply('minds', 'accept');
+    expect((await reply('minds', 'decline')).body.data).toMatchObject({ state: 'cancelling', priceChange: { state: 'declined' } });
+    expect([priceOf(subs.minds), subs.minds.cancel_at_period_end]).toEqual(['price_premium', true]);
+    await reply('minds', 'accept');
+    stripe.prices.find((p) => p.id === 'price_premium').active = false;
+    await reply('minds', 'decline');
+    expect([priceOf(subs.minds), subs.minds.cancel_at_period_end]).toEqual(['price_25', true]);
+    expect(await about('minds')).toMatchObject({ state: 'declined', pending: false });
+    expect(await attention()).not.toContain('minds');
+    expect((await post('minds', '/me/subscription/resume')).body.code).toBe('PRICE_ANSWER_NEEDED');
+    // Somebody switches the renewal on in the Stripe Dashboard: an admin is told, there is no yes.
+    Object.assign(subs.minds, { cancel_at_period_end: false, cancel_at: null });
+    await message('customer.subscription.updated', subs.minds.id);
+    expect(await attention()).toContain('minds');
+    expect((await premium('minds')).tier).toBe('paid');
+    stripe.prices.find((p) => p.id === 'price_premium').active = true;
+  });
+
+  it('no answer: reminders 14 and 3 days before, then the renewal goes off and nothing is charged', async () => {
+    await renewsIn('silent', subs.silent, 13);
+    await events.check();
+    await events.check();
+    expect(priceMails('silent')).toEqual(['notice', 'reminder']);
+    await renewsIn('silent', subs.silent, 2.5);
+    await events.check();
+    await events.check();
+    expect(priceMails('silent')).toEqual(['notice', 'reminder', 'reminder']);
+    expect(subs.silent.cancel_at_period_end).toBe(false);
+    await renewsIn('silent', subs.silent, 0.9);
+    await events.check();
+    expect(subs.silent).toMatchObject({ status: 'active', cancel_at_period_end: true });
+    expect([priceOf(subs.silent), (await premium('silent')).tier]).toEqual(['price_premium', 'paid']);
+    expect(await about('silent')).toMatchObject({ state: 'no_answer', actions: { accept: true, decline: false } });
+    expect(lastMail('silent').text).toMatch(/You did not answer about the new price, so renewal was turned off/);
+    expect(priceMails('silent').length).toBe(3);
+  });
+
+  it('Stripe down: the yes is saved and done later; when the renewal comes first it costs the old price, and is asked again next time', async () => {
+    stripe.failWrites = true;
+    expect((await reply('pdown', 'accept')).body.data.priceChange).toMatchObject({ state: 'accepted', pending: true });
+    expect([priceOf(subs.pdown), priceMails('pdown')]).toEqual(['price_premium', ['notice']]);
+    await events.check();
+    expect((await change('get')).body.data.changes[0].problems).toBe(1);
+    expect((await change('get', `/${running}/answers`)).body.data.items[0]).toMatchObject({ userName: 'pdown', pending: true, problem: 'simulated', statement: expect.stringMatching(/^I agree/) });
+    // The student turns renewal off meanwhile: the late yes must not switch it on again.
+    Object.assign(subs.pdown, { cancel_at_period_end: true, cancel_at: subs.pdown.items.data[0].current_period_end });
+    await post('pdown', '/me/subscription/cancel');
+    stripe.failWrites = false;
+    await events.check();
+    expect([priceOf(subs.pdown), subs.pdown.cancel_at_period_end]).toEqual(['price_25', true]);
+
+    stripe.failWrites = true;
+    await reply('pfight', 'accept');
+    stripe.renew(subs.pfight, true);
+    stripe.failWrites = false;
+    await events.check();
+    expect(priceOf(subs.pfight)).toBe('price_premium');
+    expect(stripe.invoices.at(-1)).toMatchObject({ total: 1900 });
+    expect(await subscription('pfight')).toMatchObject({ state: 'active', plan: { amount: '19.00' }, priceChange: null });
+    await renewsIn('pfight', subs.pfight, 36);
+    await events.check();
+    expect(await about('pfight')).toMatchObject({ state: 'asked' });
+    const d = stripe.dispute(subs.pfight.latest_invoice);
+    await message('charge.dispute.created', d.id);
+    expect((await reply('pfight', 'accept')).body.code).toBe('RESUME_NOT_POSSIBLE');
+    expect(priceOf(subs.pfight)).toBe('price_premium');
+  });
+
+  it('the new price without a yes, set in the Stripe Dashboard: shown to an admin, and its payment gives nothing by itself', async () => {
+    const s = subs.near;
+    s.items.data[0].price = { ...s.items.data[0].price, id: 'price_25', unit_amount: 2500 };
+    await message('customer.subscription.updated', s.id);
+    const end = await until('near');
+    stripe.renew(s, true);
+    await message('invoice.paid', s.latest_invoice);
+    expect(await attention()).toContain('near');
+    expect(await until('near')).toBe(end);
+  });
+
+  it('a notice that cannot be sent is no notice: tried again, and the old price stays when it is too late', async () => {
+    await renewsIn('pmail', subs.pmail, 34);
+    const send = jest.spyOn(mail, 'sendTemplate').mockResolvedValue(false);
+    await events.check();
+    expect(await about('pmail')).toBeNull();
+    send.mockRestore();
+    await events.check();
+    expect(priceMails('pmail')).toEqual([]);
+    await x(`UPDATE billing_price_answers SET notice_tried_at = now() - interval '2 hours' WHERE status = 'preparing'`);
+    await events.check();
+    expect([priceMails('pmail'), (await about('pmail')).state]).toEqual([['notice'], 'asked']);
+  });
+
+  it('stopped: who has not answered keeps the old price, who agreed keeps the agreement', async () => {
+    expect((await change('post', `/${running}/stop`, {}, 'viewer')).status).toBe(403);
+    const r = await change('post', `/${running}/stop`);
+    expect(r.body.data.changes[0]).toMatchObject({ status: 'stopped', counts: { stopped: 2, accepted: 3, declined: 1, no_answer: 1 } });
+    expect((await change('post', `/${running}/stop`)).status).toBe(409);
+    expect(await about('pmail')).toBeNull();
+    const changes = stripe.changes.length;
+    await renewsIn('pmail', subs.pmail, 0.5);
+    await events.check();
+    expect([stripe.changes.length, subs.pmail.cancel_at_period_end, priceOf(subs.no)]).toEqual([changes, false, 'price_25']);
+    await expect(run('down.sql', PRICES)).rejects.toThrow(/nothing was changed/);
+  });
+
+  it('the other choice, the old price stays: a no and silence change nothing, and nobody is asked twice', async () => {
+    await admin('post', `prices/${plan.p25}/take-off-sale`);
+    const old = (await admin('get', 'catalogue')).body.data.products.flatMap((p: any) => p.prices).find((p: any) => p.id === plan.premium);
+    await admin('post', `prices/${old.id}/publish`, { audience: 'everyone', currentPassword: 'secret123', seen: { unitAmount: 1900, currency: 'eur', interval: 'year', intervalCount: 1 } });
+    for (const who of ['keep1', 'keep2', 'pstop']) subs[who] = (await buy(who)).sub;
+    await admin('post', `prices/${old.id}/take-off-sale`);
+    await admin('post', `prices/${plan.p25}/publish`, { audience: 'everyone', currentPassword: 'secret123', seen: { unitAmount: 2500, currency: 'eur', interval: 'year', intervalCount: 1 } });
+    expect((await change('post', '', { fromPriceId: plan.premium, toPriceId: plan.p25, noticeDays: 30, noAnswer: 'keep', seen: { from: 1900, to: 2500 }, currentPassword: 'secret123' })).status).toBe(200);
+    for (const who of ['keep1', 'keep2', 'pstop']) await renewsIn(who, subs[who], 33);
+    await events.check();
+
+    expect((await reply('keep1', 'decline')).body.data).toMatchObject({ state: 'active', priceChange: { state: 'declined', withoutAnswer: 'price_stays' } });
+    await reply('pstop', 'accept');
+    expect(priceOf(subs.pstop)).toBe('price_25');
+    expect((await reply('pstop', 'decline')).body.data).toMatchObject({ state: 'active', priceChange: { state: 'declined' } });
+    expect([priceOf(subs.pstop), subs.pstop.cancel_at_period_end]).toEqual(['price_premium', false]);
+    expect(lastMail('pstop').text).toMatch(/Your price stays 19\.00 EUR/);
+    // The old price is gone in Stripe: renewal off, never the new price.
+    await reply('pstop', 'accept');
+    stripe.prices.find((p) => p.id === 'price_premium').active = false;
+    await reply('pstop', 'decline');
+    expect([priceOf(subs.pstop), subs.pstop.cancel_at_period_end]).toEqual(['price_25', true]);
+    expect(lastMail('pstop').text).toMatch(/The old price is no longer available, so renewal was turned off/);
+    expect((await post('pstop', '/me/subscription/resume')).body.code).toBe('PRICE_ANSWER_NEEDED');
+
+    await renewsIn('keep2', subs.keep2, 0.9);
+    await events.check();
+    expect([(await about('keep2')).state, subs.keep2.cancel_at_period_end, priceOf(subs.keep2)]).toEqual(['no_answer', false, 'price_premium']);
+    for (const who of ['keep1', 'keep2']) {
+      stripe.renew(subs[who], true);
+      await message('invoice.paid', subs[who].latest_invoice);
+      await renewsIn(who, subs[who], 33);
+    }
+    await events.check();
+    expect(['keep1', 'keep2'].map((w) => priceMails(w).filter((m) => m === 'notice').length)).toEqual([1, 1]);
+    expect((await subscription('keep1')).plan.amount).toBe('19.00');
+    // Nothing of a card, a link or a key is kept with the answers.
+    expect(JSON.stringify(await q('SELECT row_to_json(r)::text AS r FROM billing_price_answers r'))).not.toMatch(/SECRET|https?:|@|cus_|pm_/);
   });
 
   it('switched off: no plan and no page, while messages and Premium go on', async () => {

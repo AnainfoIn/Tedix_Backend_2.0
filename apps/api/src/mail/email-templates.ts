@@ -88,6 +88,24 @@ export const EMAILS = {
     preheader: 'The bank returned the payment.',
     buttonLabel: '',
   },
+  'premium-price-change': {
+    kind: 'link',
+    subject: 'A new price for your Tedix Premium: your answer is needed',
+    preheader: 'You pay the new price only if you accept it.',
+    buttonLabel: 'See and answer',
+  },
+  'premium-price-reminder': {
+    kind: 'link',
+    subject: 'Reminder: a new price for your Tedix Premium',
+    preheader: 'You have not answered yet.',
+    buttonLabel: 'See and answer',
+  },
+  'premium-price-answer': {
+    kind: 'notice',
+    subject: 'Your answer about the new Tedix Premium price',
+    preheader: 'We saved your answer.',
+    buttonLabel: '',
+  },
   'premium-renewal-off': {
     kind: 'notice',
     subject: 'Renewal of your Tedix Premium is off',

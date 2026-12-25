@@ -16,6 +16,25 @@ export const plansSchema = z.object({
   available: z.boolean().meta({ description: 'false: buying is switched off; show no plan', example: true }),
   plans: z.array(planSchema),
 });
+export const priceChangeSchema = z.object({
+  id: z.number().int().meta({ description: 'Send it back with the answer', example: 31 }),
+  state: z.enum(['asked', 'accepted', 'declined', 'no_answer']).meta({ description: '`asked`: show the question; `accepted`: the new price from `from`; `declined`; `no_answer`: the time to answer is over', example: 'asked' }),
+  currentAmount: z.string().meta({ example: '19.00' }),
+  newAmount: z.string().meta({ description: 'Send it back with the answer: a yes counts for this amount only', example: '25.00' }),
+  currency: z.string().meta({ example: 'EUR' }),
+  from: z.string().meta({ format: 'date-time', description: 'The renewal the new price starts with. Until then nothing changes' }),
+  answerBy: z.string().meta({ format: 'date-time' }),
+  withoutAnswer: z.enum(['renewal_off', 'price_stays']).meta({ description: 'After a no, or no answer. `renewal_off`: nothing is charged, Premium stays until `from`; `price_stays`: the old price goes on', example: 'renewal_off' }),
+  text: z.string().meta({ description: 'What the email said: show it as it is', example: 'Today you pay 19.00 EUR per year for Premium. ...' }),
+  statement: z.string().meta({ description: 'What the student agrees to: show it next to "Accept", word for word. It is saved with the answer', example: 'I agree to pay 25.00 EUR per year for Premium from 25 December 2027, instead of 19.00 EUR per year.' }),
+  pending: z.boolean().meta({ description: 'true: the answer is saved and Stripe still has to do it', example: false }),
+  actions: z.object({ accept: z.boolean().meta({ example: true }), decline: z.boolean().meta({ example: true }) }),
+});
+export const priceAnswerSchema = z.strictObject({
+  id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).meta({ description: '`priceChange.id`', example: 31 }),
+  newAmount: z.string().max(20).meta({ description: '`priceChange.newAmount`, as it was shown', example: '25.00' }),
+  currency: z.string().length(3).meta({ example: 'EUR' }),
+});
 export const subscriptionSchema = z.object({
   state: z.enum(SUBSCRIPTION_STATES).meta({
     description: '`none`; `processing`: the first payment is on its way; `active`: it renews; `renewing`: the paid period is over and Stripe has not charged the renewal yet, Premium stays; `cancelling`: renewal is off, Premium until `endsAt`; `payment_problem`: the renewal was refused, see `payment`; `checking`: an admin is looking at it; `ended`',
@@ -33,6 +52,7 @@ export const subscriptionSchema = z.object({
     .nullable()
     .meta({ description: 'Only with `payment_problem`' }),
   disputed: z.boolean().meta({ description: 'The bank is deciding about a payment: renewal is off and cannot be switched on, and nothing can be bought, until then', example: false }),
+  priceChange: priceChangeSchema.nullable().meta({ description: 'A higher price from the next renewal: it needs the student\'s answer. null: none' }),
   actions: z.object({
     cancel: z.boolean().meta({ description: 'Show "Turn renewal off"', example: true }),
     resume: z.boolean().meta({ description: 'Show "Turn renewal on"', example: false }),
@@ -90,8 +110,8 @@ const CARD = { type: 'card', brand: 'visa', last4: '4242', expiryMonth: 8, expir
 const PAGE = { id: '5f0c3a52-6c0e-4b51-9a5d-0c4a6f0e8a11', planId: 2, expiresAt: '2026-12-25T15:30:00.000Z' };
 export const CHECKOUT_EXAMPLES = {
   plans: { available: true, plans: [PLAN] },
-  subscription: { state: 'active', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: '2027-12-25T14:31:00.000Z', endsAt: null, payment: null, disputed: false, actions: { cancel: true, resume: false, changeCard: true } },
-  cancelled: { state: 'cancelling', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: null, endsAt: '2027-12-25T14:31:00.000Z', payment: null, disputed: false, actions: { cancel: false, resume: true, changeCard: true } },
+  subscription: { state: 'active', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: '2027-12-25T14:31:00.000Z', endsAt: null, payment: null, disputed: false, priceChange: null, actions: { cancel: true, resume: false, changeCard: true } },
+  cancelled: { state: 'cancelling', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: null, endsAt: '2027-12-25T14:31:00.000Z', payment: null, disputed: false, priceChange: null, actions: { cancel: false, resume: true, changeCard: true } },
   card: { card: CARD },
   cardPage: { url: 'https://checkout.stripe.com/c/setup/cs_test_...', expiresAt: '2026-12-25T15:30:00.000Z' },
   cardConfirmed: { updated: true, card: CARD },

@@ -135,18 +135,29 @@ describe('StripeWriter', () => {
     else process.env.STRIPE_SECRET_KEY = KEY;
   });
 
-  it('can write nothing but a customer and a payment page', async () => {
+  it('can write nothing but a customer, a payment page and a new price, and never changes an existing price', async () => {
     process.env.STRIPE_SECRET_KEY = 'sk_test_unit';
     let calls = 0;
     global.fetch = (async () => { calls++; throw new Error('no'); }) as never;
     const writer = new StripeWriter();
-    for (const path of ['products', 'prices', 'prices/price_1', 'subscriptions', 'subscriptions/sub_1', 'refunds', 'webhook_endpoints', 'customers/cus_1', 'checkout/sessions/cs_1/expire/x', 'checkout/sessions/../../refunds']) {
+    for (const path of ['products', 'prices/price_1', 'subscriptions', 'subscriptions/sub_1', 'refunds', 'webhook_endpoints', 'customers/cus_1', 'checkout/sessions/cs_1/expire/x', 'checkout/sessions/../../refunds']) {
       await expect(writer.post(path, {}, 'k')).rejects.toThrow('Not a writable');
     }
     for (const change of [{ items: [] }, { cancel_at_period_end: true, proration_behavior: 'none' }, { cancel_at: 1 }, {}]) await expect(writer.updateSubscription('sub_1', change as never, 'k')).rejects.toThrow('Not an allowed change');
     await expect(writer.updateSubscription('../prices/price_1', { cancel_at_period_end: true }, 'k')).rejects.toThrow('Not an allowed change');
+    for (const change of [{ itemId: 'si_1', priceId: 'prod_1' }, { itemId: '', priceId: 'price_1' }, { itemId: 'si_1&x=1', priceId: 'price_1' }]) await expect(writer.setPrice('sub_1', change, 'k')).rejects.toThrow('Not an allowed change');
     await expect(writer.cancelSubscription('sub_1/x')).rejects.toThrow('Not a subscription');
     expect(calls).toBe(0);
+  });
+
+  it('another price: always the item that exists, once, and without charging anything now', async () => {
+    process.env.STRIPE_SECRET_KEY = 'sk_test_unit';
+    const sent: string[] = [];
+    global.fetch = (async (_url: string, init: any) => { sent.push(decodeURIComponent(init.body)); return { ok: true, status: 200, json: async () => ({ id: 'sub_1' }) }; }) as never;
+    await new StripeWriter().setPrice('sub_1', { itemId: 'si_1', priceId: 'price_2' }, 'k1');
+    await new StripeWriter().setPrice('sub_1', { itemId: 'si_1', priceId: 'price_2', renews: true }, 'k2');
+    const base = 'items[0][id]=si_1&items[0][price]=price_2&items[0][quantity]=1&proration_behavior=none';
+    expect(sent).toEqual([base, `${base}&cancel_at_period_end=false`]);
   });
 
   it('sends the same request with the same key again when the answer is lost, and stops after a refusal', async () => {

@@ -69,6 +69,8 @@ const CHECKS: Record<string, string> = {
   paymentProblems: `SELECT to_regclass('billing_settings') IS NOT NULL AS ok`,
   // 034: billing_disputes, and the renewals to switch off of billing_subscriptions; needs 033. Buying needs it too
   disputes: `SELECT to_regclass('billing_disputes') IS NOT NULL AS ok`,
+  // 035: billing_price_changes and billing_price_answers: a higher price for subscribers, with their consent; needs 034
+  priceChanges: `SELECT to_regclass('billing_price_answers') IS NOT NULL AS ok`,
   // 028: shadows.display_pattern / display_line and session_shadow_displays: the Shadow a session shows (display only)
   shadowDisplay: `SELECT to_regclass('session_shadow_displays') IS NOT NULL AS ok`,
 };

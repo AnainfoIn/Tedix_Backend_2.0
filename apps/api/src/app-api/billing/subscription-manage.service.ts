@@ -10,6 +10,7 @@ import { RATE_RULES, RateLimiterService } from '../common/rate-limiter.service';
 import { AuditActor } from '../entitlements/billing-audit';
 import { amountText, idOf } from './catalogue.rules';
 import { CheckoutService, stripeCall } from './checkout.service';
+import { needsAnswer } from './price-change.rules';
 import { StripeReader, StripeReadError } from './stripe-reader';
 import { StripeWriter } from './stripe-writer';
 import { cancelHow, cardOf, checkoutLocale, disputeStage, isOpen, OPEN_STATUSES, resumable, StripeCheckoutSession, StripeInvoice, StripePaymentMethod, StripeSubscription } from './subscription.rules';
@@ -81,6 +82,10 @@ export class SubscriptionManageService {
       if (how === 'at_period_end') result = 'renewal_off';
       else if (how === 'now' && saved.result === 'saved' && !isOpen(saved.status)) result ??= 'ended';
     }
+    // A yes to a higher price that Stripe has not done yet no longer switches the renewal on.
+    if (await this.sync.priceChangesReady()) {
+      await tx.$executeRaw`UPDATE billing_price_answers SET stripe_todo = 'price', updated_at = now() WHERE stripe_todo = 'price_and_renew' AND subscription_id IN (SELECT id FROM billing_subscriptions WHERE account_id = ${accountId})`;
+    }
     return result;
   }
 
@@ -89,11 +94,11 @@ export class SubscriptionManageService {
   /** The subscription of this account that will be charged again; null: none. */
   async renewalOf(accountId: bigint) {
     if (!(await this.sync.disputesReady())) return null;
-    const [r] = await this.prisma.$queryRaw<{ name: string | null; amount: bigint | null; currency: string | null; interval: string | null; interval_count: number | null; period_end: Date | null }[]>`
-      SELECT b.name, p.unit_amount AS amount, p.currency, p.recurring_interval AS interval, p.interval_count, s.current_period_end AS period_end
+    const [r] = await this.prisma.$queryRaw<{ id: bigint; name: string | null; amount: bigint | null; currency: string | null; interval: string | null; interval_count: number | null; period_end: Date | null }[]>`
+      SELECT s.id, b.name, p.unit_amount AS amount, p.currency, p.recurring_interval AS interval, p.interval_count, s.current_period_end AS period_end
       FROM billing_subscriptions s LEFT JOIN billing_prices p ON p.id = s.price_id LEFT JOIN billing_products b ON b.id = p.product_id
       WHERE s.account_id = ${accountId} AND s.livemode = ${this.sync.livemode()} AND s.status = ANY(${OPEN_STATUSES}::text[]) AND s.status <> 'incomplete' AND s.cancel_at IS NULL ORDER BY s.id DESC LIMIT 1`;
-    return r ? { plan: r.name, amount: r.currency ? amountText(Number(r.amount), r.currency) : null, currency: r.currency?.toUpperCase() ?? null, interval: r.interval, intervalCount: r.interval_count, periodEnd: r.period_end } : null;
+    return r ? { plan: r.name, amount: r.currency ? amountText(Number(await this.nextAmount(r.id, r.amount)), r.currency) : null, currency: r.currency?.toUpperCase() ?? null, interval: r.interval, intervalCount: r.interval_count, periodEnd: r.period_end } : null;
   }
 
   /** Written down first, in the caller's transaction: when Stripe does not answer it is tried again until it is done (retryRequested). */
@@ -134,7 +139,10 @@ export class SubscriptionManageService {
 
   // ------------------------------------------------------------------ renewal on
 
-  /** Renewal on again, at the price the student already has. Nothing is charged now. Only before the paid period ends. */
+  /**
+   * Renewal on again, at the price the student already has. Nothing is charged now. Only before the paid period ends. After a no, or no
+   * answer, to a higher price that replaces the old one, only a yes to it switches the renewal on (PriceChangeService).
+   */
   async resume(accountId: bigint) {
     await this.ready();
     this.rate.hit([[RATE_RULES.subscriptionPerAccount, String(accountId)]]);
@@ -154,6 +162,8 @@ export class SubscriptionManageService {
           await this.sync.save(tx, s.id, { type: 'system' });
           return new AppError(409, 'RESUME_NOT_POSSIBLE');
         }
+        const question = await this.sync.openAnswer(tx, row.id);
+        if (needsAnswer(question) || (question && question.status !== 'accepted' && s.items.data[0]?.price.id === question.to_stripe)) return new AppError(409, 'PRICE_ANSWER_NEEDED');
         await this.writer.updateSubscription(s.id, { cancel_at_period_end: false }, randomUUID());
         await this.sync.save(tx, s.id, { type: 'student', id: accountId });
         return 'renewal_on';
@@ -351,19 +361,26 @@ export class SubscriptionManageService {
     return c?.stripe_id ?? null;
   }
 
-  private async isDisputed(tx: Tx, subscriptionId: bigint): Promise<boolean> {
+  async isDisputed(tx: Tx, subscriptionId: bigint): Promise<boolean> {
     if (!(await this.sync.disputesReady())) return false;
     const rows = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM billing_disputes WHERE subscription_id = ${subscriptionId}`;
     return rows.some((r) => ['open', 'lost', 'prevented'].includes(disputeStage(r.status)));
   }
 
+  /** What the next renewal costs: the higher price once the student agreed to it. */
+  private async nextAmount(subscriptionId: bigint, amount: bigint | null): Promise<bigint | null> {
+    const q = await this.sync.openAnswer(this.prisma, subscriptionId);
+    return q?.status === 'accepted' ? q.new_amount : amount;
+  }
+
   /** What was done, in writing, and `why` when it was not the student. An email that fails is logged: the change itself is done. */
   async tell(accountId: bigint, what: Exclude<Changed, null>, why?: string): Promise<void> {
     try {
-      const [r] = await this.prisma.$queryRaw<{ email: string; name: string | null; amount: bigint | null; currency: string | null; period_end: Date | null; cancel_at: Date | null }[]>`
-        SELECT a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS name, p.unit_amount AS amount, p.currency, s.current_period_end AS period_end, s.cancel_at
+      const [r] = await this.prisma.$queryRaw<{ id: bigint; email: string; name: string | null; amount: bigint | null; currency: string | null; period_end: Date | null; cancel_at: Date | null }[]>`
+        SELECT a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS name, s.id, p.unit_amount AS amount, p.currency, s.current_period_end AS period_end, s.cancel_at
         FROM billing_subscriptions s JOIN accounts a ON a.id = s.account_id LEFT JOIN billing_prices p ON p.id = s.price_id
         WHERE s.account_id = ${accountId} AND s.livemode = ${this.sync.livemode()} ORDER BY s.status = ANY(${OPEN_STATUSES}::text[]) DESC, s.id DESC LIMIT 1`;
+      r.amount = await this.nextAmount(r.id, r.amount);
       const on = (d: Date | null) => d?.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }) ?? '';
       const detail = {
         renewal_off: `What you paid for stays yours until ${on(r.cancel_at ?? r.period_end)}. Nothing more will be charged.`,

@@ -7,7 +7,7 @@ import { AuthenticatedAdmin } from '../auth/admin-auth.guard';
 import { CurrentAdmin } from '../auth/current-admin.decorator';
 import { BillingCatalogueService } from './billing-catalogue.service';
 
-/** Admin > Subscriptions > Products & prices. The Admin role only. Stripe is only read. */
+/** Admin > Subscriptions > Products & prices. The Admin role only. Stripe is only read, except for a new price. */
 @AdminController('billing')
 export class BillingCatalogueController {
   constructor(private readonly catalogue: BillingCatalogueService) {}
@@ -25,6 +25,17 @@ export class BillingCatalogueController {
   @ApiOperation({ summary: 'Read the catalogue from Stripe now (read-only in Stripe). 409: a reading is running; 422: Stripe refused, with the reason' })
   async sync(@CurrentAdmin() admin: AuthenticatedAdmin) {
     return { data: await this.catalogue.readFromStripe(admin.id) };
+  }
+
+  @Post('prices/:id/new-amount')
+  @HttpCode(200)
+  @RequirePermission('manage', 'billing')
+  @ApiOperation({
+    summary: 'Create a price IN STRIPE like this one with another amount: { amount: "25.00", code | currentPassword }',
+    description: 'Same product, currency, period and tax setting. Not on sale until it is published; subscribers and other prices do not change. 409: this price already exists. 422: Stripe refused, with the reason. `read` false: created, but the catalogue could not be read again yet.',
+  })
+  async createPrice(@CurrentAdmin() admin: AuthenticatedAdmin, @Param('id') id: string, @Body() body: Record<string, unknown>) {
+    return { data: await this.catalogue.createPrice(admin.id, parseId(id), body ?? {}) };
   }
 
   @Post('prices/:id/publish')

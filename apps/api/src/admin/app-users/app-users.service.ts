@@ -320,11 +320,12 @@ export class AppUsersService {
     throwIfErrors({ ...input.errors, ...(renews && choice !== 'off' && choice !== 'keep' ? { renewal: ['This user has a subscription that renews: choose what happens to it'] } : {}) });
     const off = !!renews && choice === 'off';
     await this.prisma.$transaction(async (tx) => {
+      // The subscription before the account: the order in which news from Stripe takes them, so that the two never wait for each other.
+      if (off) await this.subscriptions.requestOff(tx, id, adminId, 'account_blocked');
       const current = await this.row(tx, id, true);
       if (!current) throw new NotFoundException('App user not found');
       if (current.status === ACCOUNT_STATUS.deleted) baseError('A deleted account cannot be suspended.');
       if (renews) await recordAudit(tx, { actor: { type: 'admin', id: adminId }, action: off ? 'account_blocked.renewal_off' : 'account_blocked.renewal_kept', accountId: id, target: { type: 'account', id }, after: { until: input.until } });
-      if (off) await this.subscriptions.requestOff(tx, id, adminId, 'account_blocked');
       if (input.until) {
         await tx.$executeRaw`UPDATE accounts SET status = ${ACCOUNT_STATUS.regular}, suspend_until = ${input.until}::date, updated_at = now() WHERE id = ${id}`;
       } else {
@@ -341,6 +342,7 @@ export class AppUsersService {
   /** Lifts every kind of suspension (the status, the end day and the old admin's blacklist). A renewal that was switched off stays off. */
   async reactivate(id: bigint) {
     await this.prisma.$transaction(async (tx) => {
+      await this.subscriptions.withdrawRequest(tx, id);
       const current = await this.row(tx, id, true);
       if (!current) throw new NotFoundException('App user not found');
       const { state } = stateOf(
@@ -350,7 +352,6 @@ export class AppUsersService {
       if (state === 'deleted') baseError('A deleted account cannot be reactivated.');
       if (state !== 'suspended') baseError('This account is not suspended.');
       await tx.$executeRaw`UPDATE accounts SET status = ${ACCOUNT_STATUS.regular}, suspend_until = NULL, is_blacklisted = false, updated_at = now() WHERE id = ${id}`;
-      await this.subscriptions.withdrawRequest(tx, id);
       // Rails keeps a black_list_users row while is_blacklisted is on (Account#set_black_listed_user).
       if (current.is_blacklisted) await tx.$executeRaw`DELETE FROM black_list_users WHERE account_id = ${id}`;
     });

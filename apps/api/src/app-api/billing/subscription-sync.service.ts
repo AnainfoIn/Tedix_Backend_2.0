@@ -8,6 +8,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuditActor, recordAudit } from '../entitlements/billing-audit';
 import { PremiumGrantsService } from '../entitlements/premium-grants.service';
 import { amountText, idOf } from './catalogue.rules';
+import { AnswerRow, expectedPrice } from './price-change.rules';
 import { StripeReader } from './stripe-reader';
 import { Access, AccessPhase, accessOf, DEFAULT_GRACE_DAYS, isOpen, matchesPrice, OPEN_STATUSES, Review, StripeCheckoutSession, StripeInvoice, StripeSubscription, takesPaymentBack } from './subscription.rules';
 
@@ -25,6 +26,12 @@ export interface CheckoutRow {
 }
 interface SubscriptionRow { id: bigint; account_id: bigint; price_id: bigint | null; status: string; cancel_at: Date | null; review_reason: Review | null; activated_at: Date | null; activation_email_at: Date | null; access_phase?: AccessPhase | null; paid_until?: Date | null; grace_started_at?: Date | null; grace_until?: Date | null }
 type Synced = { result: 'ignored' } | { result: 'saved'; id: bigint; status: string; access: boolean; blocked: boolean; takenBack: boolean };
+
+/** db change 035 */
+export const ANSWER_SELECT = Prisma.sql`
+  SELECT r.id, r.change_id, r.subscription_id, s.account_id, s.stripe_id, r.status, r.effective_at, r.answer_by, r.old_amount, r.new_amount, r.currency, r.notice_text, r.statement, r.stripe_todo, c.no_answer,
+         c.from_price_id, c.to_price_id, f.stripe_id AS from_stripe, t.stripe_id AS to_stripe
+  FROM billing_price_answers r JOIN billing_price_changes c ON c.id = r.change_id JOIN billing_subscriptions s ON s.id = r.subscription_id JOIN billing_prices f ON f.id = c.from_price_id JOIN billing_prices t ON t.id = c.to_price_id`;
 
 const date = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000) : null);
 
@@ -57,6 +64,22 @@ export class SubscriptionSyncService {
   /** 034: disputes, and renewals to switch off. */
   async disputesReady(): Promise<boolean> {
     return (await this.settingsReady()) && (await hasDbChange(this.prisma, 'disputes'));
+  }
+
+  /** 035: a higher price for subscribers. */
+  async priceChangesReady(): Promise<boolean> {
+    return (await this.disputesReady()) && (await hasDbChange(this.prisma, 'priceChanges'));
+  }
+
+  /** What a subscriber was asked about a higher price, the latest first. */
+  async priceAnswers(db: Tx | PrismaService, subscriptionId: bigint): Promise<AnswerRow[]> {
+    if (!(await this.priceChangesReady())) return [];
+    return db.$queryRaw<AnswerRow[]>`${ANSWER_SELECT} WHERE r.subscription_id = ${subscriptionId} ORDER BY r.id DESC`;
+  }
+
+  /** The question about the coming renewal, answered or not; null: none. */
+  async openAnswer(db: Tx | PrismaService, subscriptionId: bigint): Promise<AnswerRow | null> {
+    return (await this.priceAnswers(db, subscriptionId)).find((r) => ['asked', 'accepted', 'declined', 'no_answer'].includes(r.status) && r.effective_at.getTime() > Date.now()) ?? null;
   }
 
   /** Buying needs 032, 033 and 034: nothing is sold whose refused payments, disputes or blocked accounts could not be handled. */
@@ -179,11 +202,13 @@ export class SubscriptionSyncService {
     const [account] = await tx.$queryRaw<{ status: number | null }[]>`SELECT status FROM accounts WHERE id = ${accountId}`;
     const [other] = await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM billing_subscriptions WHERE account_id = ${accountId} AND stripe_id <> ${s.id} AND livemode = ${s.livemode} AND status = ANY(${OPEN_STATUSES}::text[]) LIMIT 1`;
 
-    const blocking: Review | null = !bought
+    // The price bought, or one the student agreed to since.
+    const expected = bought ? expectedPrice(s, { id: bought.price_id, stripeId: bought.stripe_id, unitAmount: Number(bought.unit_amount), currency: bought.currency }, before ? await this.priceAnswers(tx, before.id) : []) : null;
+    const blocking: Review | null = !expected
       ? 'not_from_tedix'
       : account.status === STATUS_DELETED
         ? 'account_deleted'
-        : matchesPrice(s, invoice, { stripeId: bought.stripe_id, unitAmount: Number(bought.unit_amount), currency: bought.currency });
+        : matchesPrice(s, invoice, expected);
     // Two at once: both were paid, so both count. An admin decides which one stays.
     const review: Review | null = blocking ?? (before?.review_reason === 'duplicate' || (other && isOpen(s.status) && !before) ? 'duplicate' : null);
     const periodEnd = date(item.current_period_end)!;
@@ -195,9 +220,9 @@ export class SubscriptionSyncService {
 
     const [row] = await tx.$queryRaw<SubscriptionRow[]>`
       INSERT INTO billing_subscriptions AS b (account_id, price_id, livemode, stripe_id, stripe_customer_id, status, current_period_start, current_period_end, cancel_at, canceled_at, ended_at, started_at, activated_at, review_reason)
-      VALUES (${accountId}, ${bought?.price_id ?? null}, ${s.livemode}, ${s.id}, ${idOf(s.customer)}, ${s.status}, ${date(item.current_period_start)}, ${periodEnd}, ${cancelAt}, ${date(s.canceled_at)}, ${date(s.ended_at)}, ${date(s.start_date)},
+      VALUES (${accountId}, ${expected?.paidPriceId ?? null}, ${s.livemode}, ${s.id}, ${idOf(s.customer)}, ${s.status}, ${date(item.current_period_start)}, ${periodEnd}, ${cancelAt}, ${date(s.canceled_at)}, ${date(s.ended_at)}, ${date(s.start_date)},
         CASE WHEN ${opens} THEN now() END, ${review})
-      ON CONFLICT (stripe_id) DO UPDATE SET status = EXCLUDED.status, current_period_start = EXCLUDED.current_period_start, current_period_end = EXCLUDED.current_period_end, cancel_at = EXCLUDED.cancel_at,
+      ON CONFLICT (stripe_id) DO UPDATE SET price_id = COALESCE(EXCLUDED.price_id, b.price_id), status = EXCLUDED.status, current_period_start = EXCLUDED.current_period_start, current_period_end = EXCLUDED.current_period_end, cancel_at = EXCLUDED.cancel_at,
         canceled_at = EXCLUDED.canceled_at, ended_at = EXCLUDED.ended_at, activated_at = COALESCE(b.activated_at, EXCLUDED.activated_at), review_reason = EXCLUDED.review_reason, synced_at = now(), updated_at = now()
       RETURNING b.*`;
     if (invoice) await this.saveInvoice(tx, row.id, invoice);

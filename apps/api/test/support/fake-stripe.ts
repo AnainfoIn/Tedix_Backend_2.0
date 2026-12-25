@@ -138,6 +138,12 @@ export class FakeStripe {
       this.customers.push(c);
       return { body: c, status: 200 };
     }
+    if (path === 'prices') {
+      const n = Number(f.get('unit_amount'));
+      if (!Number.isInteger(n) || n <= 0 || !this.products.some((p) => p.id === f.get('product') && p.active)) return refuse('Invalid price');
+      const p = this.price(`price_new${++this.n}`, f.get('product')!, n, { currency: f.get('currency'), tax_behavior: f.get('tax_behavior') ?? 'unspecified', recurring: { interval: f.get('recurring[interval]'), interval_count: Number(f.get('recurring[interval_count]')), trial_period_days: null, usage_type: 'licensed' } });
+      return { body: p, status: 200 };
+    }
     if (path.endsWith('/expire')) {
       const s = this.sessions.find((x) => x.id === path.split('/')[2]);
       if (s.status !== 'open') return refuse('Only Checkout Sessions with a status in ["open"] can be expired.');
@@ -148,12 +154,22 @@ export class FakeStripe {
       const s = this.subscriptions.find((x) => x.id === path.split('/')[1]);
       if (!s) return refuse('No such subscription');
       if (s.status === 'canceled') return refuse('A canceled subscription can only update its cancellation_details and metadata.');
+      const item = s.items.data[0];
+      const to = f.has('items[0][price]') ? this.prices.find((p) => p.id === f.get('items[0][price]')) : null;
+      if (f.has('items[0][price]')) {
+        if (!to?.active) return refuse(`The price specified is inactive. This field only accepts active prices.`);
+        // Without the item Stripe adds a second one; without "none" it bills the difference; another period is charged at once.
+        if (f.get('items[0][id]') !== item.id || f.get('proration_behavior') !== 'none' || to.recurring.interval !== item.price.recurring.interval) throw new Error(`This would charge the student now: ${f}`);
+      }
       this.changes.push([s.id, String(f)]);
       const end = s.items.data[0].current_period_end;
       for (const [k, v] of f) {
         if (k === 'cancel_at_period_end') Object.assign(s, { cancel_at_period_end: v === 'true', cancel_at: v === 'true' ? end : null, canceled_at: v === 'true' ? Math.floor(Date.now() / 1000) : null });
         else if (k === 'default_payment_method' && this.cards.some((c) => c.id === v && c.customer === s.customer)) s.default_payment_method = v;
-        else return refuse(`Not expected: ${k}`);
+        else if (k === 'items[0][price]') {
+          const { inline: _i, currency_options: _o, ...shown } = to;
+          item.price = shown;
+        } else if (!['items[0][id]', 'items[0][quantity]', 'proration_behavior'].includes(k)) return refuse(`Not expected: ${k}`);
       }
       return { body: { ...s, all: undefined }, status: 200 };
     }
