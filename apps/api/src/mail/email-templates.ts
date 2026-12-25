@@ -64,6 +64,12 @@ export const EMAILS = {
     preheader: 'The password of your Tedix account was just changed.',
     buttonLabel: '',
   },
+  'premium-active': {
+    kind: 'notice',
+    subject: 'Your Tedix Premium is active',
+    preheader: 'Thank you! Your Tedix Premium is open.',
+    buttonLabel: '',
+  },
   'account-deleted': {
     kind: 'notice',
     subject: 'Your Tedix account was deleted',

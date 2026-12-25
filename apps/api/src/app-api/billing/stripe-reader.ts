@@ -4,7 +4,7 @@ import { Injectable } from '@nestjs/common';
 export const STRIPE_API_VERSION = '2026-12-16.endive';
 const BASE = 'https://api.stripe.com/v1/';
 /** The only things read. The class has no way to write: every request is a GET. */
-const READABLE = /^(products|prices|subscriptions|subscription_items)(\/[A-Za-z0-9_-]{1,255})?$/;
+const READABLE = /^((products|prices|subscriptions|subscription_items)(\/[A-Za-z0-9_-]{1,255})?|(customers|invoices|checkout\/sessions)\/[A-Za-z0-9_-]{1,255})$/;
 const PAGE = 100;
 const MAX_PAGES = 1000;
 const TIMEOUT_MS = 20_000;
@@ -69,7 +69,7 @@ export class StripeReader {
   }
 
   /** null: Stripe does not have it (404, or answered as deleted). */
-  async find<T extends object>(resource: 'products' | 'prices', id: string, params: Params = {}): Promise<T | null> {
+  async find<T extends object>(resource: 'products' | 'prices' | 'customers' | 'subscriptions', id: string, params: Params = {}): Promise<T | null> {
     try {
       const found = await this.get<T & { deleted?: boolean }>(`${resource}/${id}`, params);
       return found.deleted ? null : found;
@@ -113,7 +113,7 @@ export class StripeReader {
   }
 }
 
-function explain(status: number, message?: string): string {
+export function explain(status: number, message?: string): string {
   if (status === 401) return 'Stripe refused the key of this server (STRIPE_SECRET_KEY)';
   if (status === 403) return "The server's Stripe key has no permission to read this";
   if (status === 429) return 'Stripe is receiving too many requests; try again in a minute';

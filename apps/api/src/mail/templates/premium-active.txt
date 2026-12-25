@@ -1,0 +1,8 @@
+Hello, {{name}}!
+Your Tedix Premium is active
+
+Thank you! Premium is open: every Periodic Arena competition, and the Special Arena with 5 Shadows.
+
+{{detail}}
+
+You can see your subscription in your Tedix account at {{websiteLabel}}. If you didn't buy this, contact us there.

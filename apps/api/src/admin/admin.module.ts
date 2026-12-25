@@ -49,12 +49,14 @@ import { AccountController } from './account/account.controller';
 import { AccountService } from './account/account.service';
 import { BillingCatalogueController } from './billing/billing-catalogue.controller';
 import { BillingCatalogueService } from './billing/billing-catalogue.service';
+import { BillingSubscribersController } from './billing/billing-subscribers.controller';
+import { BillingSubscribersService } from './billing/billing-subscribers.service';
 
 /** Admin panel API (replaces ActiveAdmin). Each migrated module adds its admin controllers here. */
 @Module({
   // App Users reuse the app's account services (exported by AppApiModule).
   imports: [AppApiModule],
-  controllers: [AdminAuthController, AccountController, DashboardController, AnalyticsController, RolesController, AdminUsersController, NotificationsController, LatexController, TranslationsController, PageTranslationsController, ExerciseEditorController, GenerateQuestionController, CurriculumController, WeeklyChallengeExercisesController, CampaignPlanController, TipRewardsController, CampaignRewardsController, MonthlyRewardWinnersController, MonthlyJobAdminController, BillingCatalogueController, LanguageUsageController, AppUsersController, ...CONTENT_CONTROLLERS, ...RECORD_CONTROLLERS],
-  providers: [AdminTokenService, AdminAuthGuard, AdminAuthService, LoginRateLimiter, RolesService, AdminUsersService, ContentsService, RecordsService, NotificationsService, LatexService, TranslationsService, ExerciseEditorService, GenerateQuestionService, ExerciseWriter, CurriculumService, WeeklyChallengeExercisesService, CampaignPlanService, ContentStatsService, TipRewardsService, RewardClaimsService, LanguageUsageService, PageTranslationsService, AccountService, AppUsersService, MonthlyJobAdminService, BillingCatalogueService],
+  controllers: [AdminAuthController, AccountController, DashboardController, AnalyticsController, RolesController, AdminUsersController, NotificationsController, LatexController, TranslationsController, PageTranslationsController, ExerciseEditorController, GenerateQuestionController, CurriculumController, WeeklyChallengeExercisesController, CampaignPlanController, TipRewardsController, CampaignRewardsController, MonthlyRewardWinnersController, MonthlyJobAdminController, BillingCatalogueController, BillingSubscribersController, LanguageUsageController, AppUsersController, ...CONTENT_CONTROLLERS, ...RECORD_CONTROLLERS],
+  providers: [AdminTokenService, AdminAuthGuard, AdminAuthService, LoginRateLimiter, RolesService, AdminUsersService, ContentsService, RecordsService, NotificationsService, LatexService, TranslationsService, ExerciseEditorService, GenerateQuestionService, ExerciseWriter, CurriculumService, WeeklyChallengeExercisesService, CampaignPlanService, ContentStatsService, TipRewardsService, RewardClaimsService, LanguageUsageService, PageTranslationsService, AccountService, AppUsersService, MonthlyJobAdminService, BillingCatalogueService, BillingSubscribersService],
 })
 export class AdminModule {}

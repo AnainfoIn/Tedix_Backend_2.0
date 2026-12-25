@@ -26,6 +26,8 @@ export interface AppEnv {
     resetPasswordPath: string;
     /** The page that confirms a login email change (APP_EMAIL_CHANGE_PATH). */
     emailChangePath: string;
+    /** The page of the web app Stripe returns to after a payment (APP_CHECKOUT_PATH); ?checkout=<id>&result=success|cancelled is added. */
+    checkoutPath: string;
     /** The page a parent opens from the consent email (APP_PARENT_CONSENT_PATH). */
     parentConsentPath: string;
     /**
@@ -33,6 +35,10 @@ export interface AppEnv {
      * ID tokens. Not a secret. Without it the Google endpoints answer 503.
      */
     googleClientId: string | null;
+  };
+  billing: {
+    /** Buying is possible only with BILLING_CHECKOUT_ENABLED=true (and the Stripe key, the signing secret and the db changes). Off by default. */
+    checkoutEnabled: boolean;
   };
   mail: {
     /** smtp: send; log: write emails to the server log (development); memory: kept for tests. */
@@ -86,9 +92,11 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
       verifyEmailPath: appPath(source.APP_VERIFY_EMAIL_PATH, '/EmailLogin'),
       resetPasswordPath: appPath(source.APP_RESET_PASSWORD_PATH, '/CreateNewPassword'),
       emailChangePath: appPath(source.APP_EMAIL_CHANGE_PATH, '/ConfirmEmailChange'),
+      checkoutPath: appPath(source.APP_CHECKOUT_PATH, '/Subscription'),
       parentConsentPath: appPath(source.APP_PARENT_CONSENT_PATH, '/ParentConsent'),
       googleClientId: googleClientId(source),
     },
+    billing: { checkoutEnabled: onOff(source.BILLING_CHECKOUT_ENABLED, 'BILLING_CHECKOUT_ENABLED') },
     mail: {
       transport: mailTransport(source),
       from: source.MAIL_FROM ?? 'Tedix <hello@tedix.eu>',
@@ -108,6 +116,13 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
       },
     },
   };
+}
+
+function onOff(value: string | undefined, name: string): boolean {
+  const v = (value ?? '').trim().toLowerCase();
+  if (!v || v === 'false') return false;
+  if (v !== 'true') throw new Error(`${name} must be true or false`);
+  return true;
 }
 
 function appSecret(source: NodeJS.ProcessEnv): string | null {

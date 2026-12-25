@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { stripeConfigured, stripePost } from '../../admin/records/rules/stripe';
+import { hasDbChange } from '../../common/db-changes';
+import { parseStripeKey } from '../billing/stripe-reader';
 import { PrismaService } from '../../prisma/prisma.service';
 
 /** The profile fields Rails sends to Stripe (Profile::STRIPE_SYNC_ATTRIBUTES, and the account email). */
@@ -33,6 +35,9 @@ export class StripeCustomerService {
       LEFT JOIN LATERAL (SELECT * FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) p ON true
       LEFT JOIN account_block_countries c ON c.id = p.country_id
       WHERE a.id = ${accountId}`;
+    // The customer of the 2.0 purchases gets the email only: the rest is not needed to bill.
+    const billing = r ? await this.billingCustomer(accountId) : null;
+    if (billing && billing !== r.stripe_id) await this.post(billing, { email: String(r.email ?? '') }, accountId);
     if (!r?.stripe_id) return 'skipped';
     const text = (v: unknown) => (v == null ? '' : String(v));
     const name = [r.first_name, r.last_name].filter(Boolean).join(' ') || text(r.user_name);
@@ -59,8 +64,20 @@ export class StripeCustomerService {
   }
 
   /** A deleted account: the Stripe customer keeps its billing history but no personal data. */
-  async anonymise(stripeId: string | null, accountId: bigint): Promise<void> {
-    if (!stripeId || !stripeConfigured()) return;
+  async anonymise(oldId: string | null, accountId: bigint): Promise<void> {
+    if (!stripeConfigured()) return;
+    // The customer of the previous app, and the one of the 2.0 purchases (db change 032) when it is another.
+    for (const id of new Set([oldId, await this.billingCustomer(accountId)])) if (id) await this.clear(id, accountId);
+  }
+
+  private async billingCustomer(accountId: bigint): Promise<string | null> {
+    if (!(await hasDbChange(this.prisma, 'stripePurchases'))) return null;
+    const livemode = parseStripeKey(process.env.STRIPE_SECRET_KEY)?.mode === 'live';
+    const [c] = await this.prisma.$queryRaw<{ stripe_id: string }[]>`SELECT stripe_id FROM billing_customers WHERE account_id = ${accountId} AND livemode = ${livemode}`;
+    return c?.stripe_id ?? null;
+  }
+
+  private async clear(stripeId: string, accountId: bigint): Promise<void> {
     const cleared = ['first_name', 'last_name', 'username', 'school', 'grade', 'city', 'parent_phone', 'parent_email', 'teacher_email'];
     await this.post(stripeId, {
       email: '',

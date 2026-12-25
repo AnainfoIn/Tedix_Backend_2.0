@@ -63,6 +63,8 @@ const CHECKS: Record<string, string> = {
   premiumGrants: `SELECT to_regclass('premium_grants') IS NOT NULL AS ok`,
   // 031: billing_products, billing_prices, billing_sync_runs, billing_events: the Stripe catalogue and Stripe's messages; needs 030
   stripeCatalogue: `SELECT to_regclass('billing_prices') IS NOT NULL AND to_regclass('billing_audit_log') IS NOT NULL AS ok`,
+  // 032: billing_customers, billing_checkouts, billing_subscriptions, billing_invoices, billing_test_accounts: buying; needs 030 and 031
+  stripePurchases: `SELECT to_regclass('billing_checkouts') IS NOT NULL AND to_regclass('billing_prices') IS NOT NULL AND to_regclass('premium_grants') IS NOT NULL AS ok`,
   // 028: shadows.display_pattern / display_line and session_shadow_displays: the Shadow a session shows (display only)
   shadowDisplay: `SELECT to_regclass('session_shadow_displays') IS NOT NULL AS ok`,
 };

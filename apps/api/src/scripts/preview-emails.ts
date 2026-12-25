@@ -15,17 +15,18 @@ const brand = {
   websiteUrl: (process.env.APP_WEB_URL || DEFAULT_APP_WEB_URL).replace(/\/+$/, ''),
   social: { tiktok: 'https://www.tiktok.com/', x: 'https://x.com/', instagram: 'https://www.instagram.com/' },
 };
-const samples: Record<EmailName, { path: string; validFor: string }> = {
+const samples: Record<EmailName, { path: string; validFor: string; detail?: string }> = {
   'verify-email': { path: '/EmailLogin?token=ev_preview', validFor: '24 hours' },
   'reset-password': { path: '/CreateNewPassword?token=pr_preview', validFor: '30 minutes' },
   'confirm-email-change': { path: '/ConfirmEmailChange?token=ec_preview', validFor: '24 hours' },
   'parent-consent': { path: '/ParentConsent?token=pc_preview', validFor: '14 days' },
   'email-changed': { path: '', validFor: '' },
   'password-changed': { path: '', validFor: '' },
+  'premium-active': { path: '', validFor: '', detail: '19.00 EUR per year. It renews on 25 December 2027, until you turn renewal off.' },
   'account-deleted': { path: '', validFor: '' },
 };
 for (const name of Object.keys(EMAILS) as EmailName[]) {
-  const email = renderEmail(name, { name: 'Maria', url: brand.websiteUrl + samples[name].path, validFor: samples[name].validFor, detail: 'n***w@example.com' }, brand);
+  const email = renderEmail(name, { name: 'Maria', url: brand.websiteUrl + samples[name].path, validFor: samples[name].validFor, detail: samples[name].detail ?? 'n***w@example.com' }, brand);
   let html = email.html;
   for (const a of email.attachments ?? []) html = html.split(`cid:${a.cid}`).join(`data:${a.contentType};base64,${a.content.toString('base64')}`);
   writeFileSync(join(dir, `${name}.html`), html);

@@ -47,6 +47,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 029 | XP history index: a student's XP by date (one index, nothing else) | not applied yet | not applied yet |
 | 030 | Premium grants: why and until when a student has Paid Premium, and the billing audit log | not applied yet | not applied yet |
 | 031 | Stripe catalogue: a copy of the Stripe products and prices, which prices are on sale, the readings, the inbox of Stripe messages (needs 030) | not applied yet | not applied yet |
+| 032 | Buying Premium: Stripe customers, payment pages, subscriptions, invoices, the list of test accounts (needs 030 and 031) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1717,3 +1718,48 @@ No restart is needed. Undo: `down.sql`, only while no price was ever published (
 `up` (refused), `down`, `up` again, on a throwaway database with the Rails schema. `test/stripe-catalogue.e2e-spec.ts`: a simulated Stripe that
 answers as its documentation says and fails the test on any request that is not a GET; after every test, all accounts, grants, old plans and
 old subscriptions are identical. Not yet run against the real Stripe account, or on a copy of the Dev or prod data.
+
+## 032 Buying Premium
+
+Five new tables for buying a plan on Stripe's payment page (phase 3; APP_API.md "Buying Premium"). **Needs 030 and 031.**
+**Additive**: no existing table or row changes, nobody's Premium changes; the old plan and subscription tables are only read.
+
+- `billing_customers`: the Stripe customer of an account, one for Test and one for Live.
+- `billing_checkouts`: every payment page opened. At most one is open per account. The page's address is not kept.
+- `billing_subscriptions`, `billing_invoices`: the subscriptions and invoices as last read from Stripe. No card, name, email or invoice address.
+- `billing_test_accounts`: who sees the prices for test accounts, who added and removed them. Rows are never deleted.
+
+**Applying it sells nothing**: buying also needs `BILLING_CHECKOUT_ENABLED=true` and a price put on sale. **The API works without it**: no plans are
+shown, buying answers 503, and Stripe's messages about payments are saved as `ignored`.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/032-stripe-purchases
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-032-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | t | user; then the accounts, paid Premium and old subscriptions
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as another user than the API's: then also the GRANTs below)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): 5 | t; then the same three numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself (no DELETE on purpose):
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON billing_customers, billing_checkouts, billing_subscriptions, billing_invoices, billing_test_accounts TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE billing_customers_id_seq, billing_subscriptions_id_seq, billing_invoices_id_seq, billing_test_accounts_id_seq TO tedix;
+```
+
+No restart is needed. Undo: `down.sql`, only while nothing was bought (it refuses otherwise). Restart the API after an undo.
+
+### How it was tested
+
+`check-before`, `up` without 030 and 031 (refused), `up`, `verify` without and with the grants as a user that owns nothing, a second `up` (refused),
+`down`, `up` again, on a throwaway database with the Rails schema. `test/stripe-purchases.e2e-spec.ts`: a simulated Stripe that answers as its
+documentation says and fails the test on any write other than a customer or a payment page. **Not yet run against the real Stripe account**, or on a
+copy of the Dev or prod data.

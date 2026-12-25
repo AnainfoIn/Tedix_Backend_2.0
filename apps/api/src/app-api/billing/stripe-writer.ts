@@ -1,0 +1,55 @@
+import { Injectable } from '@nestjs/common';
+import { explain, parseStripeKey, STRIPE_API_VERSION, StripeReadError } from './stripe-reader';
+
+/** Everything Tedix can write to Stripe. Prices, products, refunds, subscriptions and webhooks are not in it. */
+const WRITABLE = /^(customers|checkout\/sessions|checkout\/sessions\/cs_[A-Za-z0-9_]{1,250}\/expire)$/;
+const TIMEOUT_MS = 20_000;
+const ATTEMPTS = 3;
+
+/** Nested parameters the way Stripe reads forms: a[b]=c, a[0][b]=c. */
+export function encodeForm(params: Record<string, unknown>, prefix = ''): string[] {
+  return Object.entries(params).flatMap(([key, value]) => {
+    if (value === undefined || value === null) return [];
+    const name = prefix ? `${prefix}[${key}]` : key;
+    return typeof value === 'object' ? encodeForm(value as Record<string, unknown>, name) : [`${encodeURIComponent(name)}=${encodeURIComponent(String(value))}`];
+  });
+}
+
+/**
+ * The few writes of a purchase. Each has an idempotency key: when the answer is lost, the same request is sent again and Stripe does it
+ * once (docs.stripe.com/api/idempotent_requests).
+ */
+@Injectable()
+export class StripeWriter {
+  retryDelayMs = 500;
+
+  async post<T>(path: string, params: Record<string, unknown>, idempotencyKey: string): Promise<T> {
+    if (!WRITABLE.test(path)) throw new Error(`Not a writable Stripe resource: ${path}`);
+    const key = process.env.STRIPE_SECRET_KEY?.trim();
+    if (!parseStripeKey(key)) throw new StripeReadError('Stripe is not configured on this server (STRIPE_SECRET_KEY)', 0, 'not_configured');
+    for (let attempt = 1; ; attempt++) {
+      const answer = await this.request(path, encodeForm(params).join('&'), key!, idempotencyKey);
+      if (answer.ok) return answer.body as T;
+      const again = answer.status === 0 || answer.status === 409 || answer.status === 429 || answer.status >= 500;
+      if (!again || attempt >= ATTEMPTS) throw new StripeReadError(answer.message, answer.status, answer.code);
+      await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs * 2 ** (attempt - 1)));
+    }
+  }
+
+  private async request(path: string, body: string, key: string, idempotencyKey: string): Promise<{ ok: true; body: unknown } | { ok: false; status: number; message: string; code?: string }> {
+    try {
+      const res = await fetch(`https://api.stripe.com/v1/${path}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key}`, 'Stripe-Version': STRIPE_API_VERSION, 'Content-Type': 'application/x-www-form-urlencoded', 'Idempotency-Key': idempotencyKey },
+        body,
+        redirect: 'error',
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      const answer = (await res.json().catch(() => null)) as { error?: { message?: string; code?: string } } | null;
+      if (res.ok && answer) return { ok: true, body: answer };
+      return { ok: false, status: res.ok ? 0 : res.status, message: explain(res.status, answer?.error?.message), code: answer?.error?.code };
+    } catch {
+      return { ok: false, status: 0, message: 'Stripe could not be reached' };
+    }
+  }
+}

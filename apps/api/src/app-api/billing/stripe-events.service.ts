@@ -3,13 +3,21 @@ import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../common/app-error';
 import { CatalogueSyncService, SyncBusyError } from './catalogue-sync.service';
+import { SubscriptionSyncService } from './subscription-sync.service';
 import { StripeReader } from './stripe-reader';
 import { validStripeSignature } from './stripe-signature';
 
 const SWEEP_MS = 60_000;
 const MAX_ATTEMPTS = 10;
-/** The messages acted on today: the catalogue is read again. The others are saved as ignored. */
+const RECONCILE_MS = 5 * 60_000;
+/** A product or price changed: the catalogue is read again. */
 const CATALOGUE_EVENTS = new Set(['product.created', 'product.updated', 'product.deleted', 'price.created', 'price.updated', 'price.deleted']);
+/** A purchase, a subscription or its invoice changed: that one is read again (docs.stripe.com/billing/subscriptions/webhooks). The other types are saved as ignored. */
+const PURCHASE_EVENTS = new Set([
+  'checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed', 'checkout.session.expired',
+  'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted', 'customer.subscription.paused', 'customer.subscription.resumed',
+  'invoice.paid', 'invoice.payment_failed',
+]);
 
 interface StripeEvent { id: string; object: string; type: string; livemode: boolean; created: number; api_version: string | null; account?: string | null; data?: { object?: { id?: string } } }
 
@@ -21,21 +29,26 @@ interface StripeEvent { id: string; object: string; type: string; livemode: bool
 export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger('StripeEvents');
   private timer?: NodeJS.Timeout;
+  private checker?: NodeJS.Timeout;
   private working?: Promise<void>;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly stripe: StripeReader,
     private readonly catalogue: CatalogueSyncService,
+    private readonly purchases: SubscriptionSyncService,
   ) {}
 
   onModuleInit() {
     this.timer = setInterval(() => void this.work(), SWEEP_MS);
     this.timer.unref?.();
+    this.checker = setInterval(() => void this.purchases.reconcile().catch((e: unknown) => this.logger.warn(`Regular check: ${(e as Error).message}`)), RECONCILE_MS);
+    this.checker.unref?.();
   }
 
   async onModuleDestroy() {
     if (this.timer) clearInterval(this.timer);
+    if (this.checker) clearInterval(this.checker);
     await this.working;
   }
 
@@ -53,7 +66,8 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
     const event = parse(body);
     if (!event) throw new AppError(400, 'STRIPE_EVENT_INVALID');
     if (event.livemode !== (key.mode === 'live')) throw new AppError(400, 'STRIPE_WRONG_MODE');
-    const status = CATALOGUE_EVENTS.has(event.type) && !event.account ? 'received' : 'ignored';
+    const used = CATALOGUE_EVENTS.has(event.type) || (PURCHASE_EVENTS.has(event.type) && (await this.purchases.ready()));
+    const status = used && !event.account && event.data?.object?.id ? 'received' : 'ignored';
     await this.prisma.$executeRaw`
       INSERT INTO billing_events (stripe_event_id, livemode, type, object_id, api_version, stripe_created_at, status, processed_at)
       VALUES (${event.id}, ${event.livemode}, ${event.type.slice(0, 100)}, ${event.data?.object?.id?.slice(0, 255) ?? null}, ${event.api_version?.slice(0, 40) ?? null}, ${new Date(event.created * 1000)},
@@ -62,35 +76,55 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
     if (status === 'received') void this.work();
   }
 
-  /** Handles what is waiting. One reading of the catalogue answers every message received before it started. */
+  /** Handles what is waiting, each message at most once per call. */
   work(): Promise<void> {
-    this.working ??= this.process()
-      .catch((e: unknown) => this.logger.error(`Stripe messages: ${(e as Error).message}`))
-      .finally(() => {
-        this.working = undefined;
-      });
+    // One that arrives while others are handled is taken by the same round, or by the one started here after it.
+    this.working = (this.working ?? Promise.resolve()).then(() => this.process()).catch((e: unknown) => this.logger.error(`Stripe messages: ${(e as Error).message}`));
     return this.working;
   }
 
   private async process(): Promise<void> {
     if (!this.stripe.key() || !(await hasDbChange(this.prisma, 'stripeCatalogue'))) return;
-    for (;;) {
-      const waiting = await this.prisma.$queryRaw<{ id: bigint }[]>`SELECT id FROM billing_events WHERE status = 'received' ORDER BY id LIMIT 500`;
-      if (!waiting.length) return;
-      const ids = waiting.map((w) => w.id);
+    await this.readCatalogue();
+    if (await this.purchases.ready()) await this.readPurchases();
+  }
+
+  /** One reading of the catalogue answers every message received before it started. */
+  private async readCatalogue(): Promise<void> {
+    const waiting = await this.prisma.$queryRaw<{ id: bigint }[]>`SELECT id FROM billing_events WHERE status = 'received' AND type = ANY(${[...CATALOGUE_EVENTS]}::text[]) ORDER BY id`;
+    if (!waiting.length) return;
+    const ids = waiting.map((w) => w.id);
+    try {
+      await this.catalogue.sync({ type: 'webhook' });
+      await this.done(ids, 'processed');
+    } catch (e) {
+      // Somebody else is reading: not a failed try. The next round, a minute later, takes them.
+      if (!(e instanceof SyncBusyError)) await this.retry(ids, e as Error);
+    }
+  }
+
+  private async readPurchases(): Promise<void> {
+    const waiting = await this.prisma.$queryRaw<{ id: bigint; type: string; object_id: string }[]>`
+      SELECT id, type, object_id FROM billing_events WHERE status = 'received' AND type = ANY(${[...PURCHASE_EVENTS]}::text[]) ORDER BY id LIMIT 200`;
+    for (const e of waiting) {
       try {
-        await this.catalogue.sync({ type: 'webhook' });
-        await this.prisma.$executeRaw`UPDATE billing_events SET status = 'processed', processed_at = now(), attempts = attempts + 1, last_error = NULL WHERE id = ANY(${ids}::bigint[]) AND status = 'received'`;
-      } catch (e) {
-        // Somebody else is reading: not a failed try. The next round, a minute later, takes them.
-        if (e instanceof SyncBusyError) return;
-        const message = (e as Error).message.slice(0, 500);
-        await this.prisma.$executeRaw`
-          UPDATE billing_events SET attempts = attempts + 1, last_error = ${message}, status = CASE WHEN attempts + 1 >= ${MAX_ATTEMPTS}::int THEN 'failed' ELSE 'received' END
-          WHERE id = ANY(${ids}::bigint[]) AND status = 'received'`;
-        return;
+        const result = e.type.startsWith('checkout.') ? this.purchases.confirmSession(e.object_id) : e.type.startsWith('invoice.') ? this.purchases.syncInvoice(e.object_id) : this.purchases.syncSubscription(e.object_id);
+        await this.done([e.id], await result);
+      } catch (error) {
+        await this.retry([e.id], error as Error);
       }
     }
+  }
+
+  private async done(ids: bigint[], status: 'processed' | 'ignored'): Promise<void> {
+    await this.prisma.$executeRaw`UPDATE billing_events SET status = ${status}, processed_at = now(), attempts = attempts + 1, last_error = NULL WHERE id = ANY(${ids}::bigint[]) AND status = 'received'`;
+  }
+
+  private async retry(ids: bigint[], error: Error): Promise<void> {
+    this.logger.warn(`Stripe message not handled yet: ${error.message}`);
+    await this.prisma.$executeRaw`
+      UPDATE billing_events SET attempts = attempts + 1, last_error = ${error.message.slice(0, 500)}, status = CASE WHEN attempts + 1 >= ${MAX_ATTEMPTS}::int THEN 'failed' ELSE 'received' END
+      WHERE id = ANY(${ids}::bigint[]) AND status = 'received'`;
   }
 }
 

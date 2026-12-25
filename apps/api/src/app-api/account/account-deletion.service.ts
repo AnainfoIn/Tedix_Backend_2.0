@@ -14,6 +14,7 @@ import { AuthTokensService } from '../tokens/auth-tokens.service';
 import { deletedEmail, deletedUserName } from './account.rules';
 import { deleteAccountSchema } from './account.schemas';
 import { checkCurrentPassword } from './email-change.service';
+import { OPEN_STATUSES } from '../billing/subscription.rules';
 import { StripeCustomerService } from './stripe-customer.service';
 
 type Tx = Prisma.TransactionClient;
@@ -36,7 +37,7 @@ const PRIZE_TABLES = ['tip_competition_reward_allocations', 'campaign_reward_all
  * parent and teacher emails, date of birth, city, school, photo and social links, the Google link, saved cards, delivery
  * addresses, contact-form details, every session and link. The Rails status becomes "deleted".
  *
- * Refused while a paid subscription is active or pending (cancel it first), and while a physical prize is claimed but not
+ * Refused while a subscription is open or a payment page can still be paid (in either system), and while a physical prize is claimed but not
  * delivered yet (its address is needed to ship it).
  */
 @Injectable()
@@ -125,6 +126,16 @@ export class AccountDeletionService {
           : 'You have an active subscription. Cancel it first, then delete the account.');
       }
     }
+    if (tables.has('billing_subscriptions') && tables.has('billing_checkouts')) {
+      const [open] = await tx.$queryRaw<{ found: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM billing_subscriptions WHERE account_id = ${accountId} AND status = ANY(${OPEN_STATUSES}::text[]))
+            OR EXISTS (SELECT 1 FROM billing_checkouts WHERE account_id = ${accountId} AND finished_at IS NULL AND (status = 'processing' OR expires_at > now())) AS found`;
+      if (open.found) {
+        throw new AppError(409, 'SUBSCRIPTION_ACTIVE', by === 'admin'
+          ? 'This user has an open subscription or payment page. The account can be deleted once it has ended.'
+          : 'You have an open subscription or payment page. You can delete the account once it has ended.');
+      }
+    }
     for (const table of PRIZE_TABLES) {
       if (!tables.has(table)) continue;
       const physical = table === 'gift_claims' ? Prisma.sql`status <> 'pending'` : Prisma.sql`prize_type = 0`;
@@ -184,7 +195,7 @@ export class AccountDeletionService {
 
   /** The optional Rails tables this touches (all exist where Rails ran its migrations; checked to be safe). */
   private async existingTables(): Promise<Set<string>> {
-    const names = [...PRIZE_TABLES, 'bx_block_stripe_integration_subscriptions', 'delivery_addresses', 'contacts', 'bx_block_stripe_integration_payment_cards', 'social_identities', 'parent_consents'];
+    const names = [...PRIZE_TABLES, 'bx_block_stripe_integration_subscriptions', 'delivery_addresses', 'contacts', 'bx_block_stripe_integration_payment_cards', 'social_identities', 'parent_consents', 'billing_subscriptions', 'billing_checkouts'];
     const rows = await this.prisma.$queryRaw<{ name: string }[]>`
       SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name IN (${Prisma.join(names)})`;
     return new Set(rows.map((r) => r.name));

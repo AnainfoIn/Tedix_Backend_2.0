@@ -25,8 +25,10 @@ start days, the streak and the daily goal, admin date filters, analytics. Times 
 | `MAIL_REDIRECT_ALL_TO` | local only: every email goes to this inbox (ignored when `NODE_ENV=production`) |
 | `TRUST_PROXY` | behind nginx: `1`, so rate limits see the real client IP |
 | `GOOGLE_CLIENT_ID` | Google sign-in: the OAuth **Web** client ID of the web app (`…apps.googleusercontent.com`; not a secret, no client secret needed). Without it the Google endpoints answer 503. In Google Cloud Console, the client's "Authorized JavaScript origins" must list the web app address |
-| `STRIPE_SECRET_KEY` | The Stripe key of one account, Test or Live (`sk_...`, or better a restricted `rk_...`). Never sent to a browser or the app. For the catalogue it needs only **read** on Products, Prices and Subscriptions |
-| `STRIPE_WEBHOOK_SECRET` | The signing secret (`whsec_...`) of the webhook address `/api/v1/webhooks/stripe`. Without it that address answers 503 and the catalogue is updated once a day or by hand |
+| `STRIPE_SECRET_KEY` | The Stripe key of one account, Test or Live (`sk_...`, or better a restricted `rk_...`). Never sent to a browser or the app. For the catalogue it needs only **read** on Products, Prices and Subscriptions; for buying also **read** on Invoices and **write** on Customers and Checkout Sessions |
+| `STRIPE_WEBHOOK_SECRET` | The signing secret (`whsec_...`) of the webhook address `/api/v1/webhooks/stripe`. Without it that address answers 503 and the catalogue is updated once a day or by hand; buying stays closed |
+| `BILLING_CHECKOUT_ENABLED` | `true` opens buying ("Buying Premium"). **Off when it is not set.** Switched off again, nobody can buy, and existing subscriptions go on |
+| `APP_CHECKOUT_PATH` | the page of the web app Stripe sends the student back to; `/Subscription` when not set |
 | DB change 007 | `content_versions`, `lesson_session_items` ([DB_CHANGES.md](DB_CHANGES.md)); without it the Lesson answers 503 `NEEDS_DB_CHANGE` |
 | DB change 006 | `app_auth_tokens` ([DB_CHANGES.md](DB_CHANGES.md)); without it the auth endpoints answer 503 `NEEDS_DB_CHANGE`. The API's database user needs `REFERENCES` on `accounts` to apply it (see the 006 steps) |
 
@@ -542,12 +544,13 @@ Learning and Paid Premium give **the same**. Premium changes two things only; **
   `accounts.payment_premium` (analytics, notifications, lists) up to date every minute.
 - A competition entered with Premium or a free entry stays playable, all 3 attempts, when Premium ends.
 - A Shadow counts as soon as it is in the Collection (`account_shadows`); there is no separate claim for a Shadow.
-- Only `PremiumGrantsService` gives and ends Paid Premium, always with a row in `billing_audit_log`. No endpoint does it yet (phase 1).
+- Only `PremiumGrantsService` gives and ends Paid Premium, always with a row in `billing_audit_log`.
+- A subscription of the previous app that still runs also counts, until it ends there: the two systems never take each other's Premium away.
 
 ## Stripe (products, prices, messages)
 
-DB change 031. Code: `src/app-api/billing/`, `src/admin/billing/`; Admin > Subscriptions > Products & prices (the Admin role only). **Stripe is only
-read**: `StripeReader` can send GET requests only, to products, prices, subscriptions and subscription items, always with the same API version
+DB change 031. Code: `src/app-api/billing/`, `src/admin/billing/`; Admin > Subscriptions > Products & prices (the Admin role only). **The catalogue only
+reads Stripe**: `StripeReader` can send GET requests only, to a fixed list of addresses, always with the same API version
 (`STRIPE_API_VERSION`). No id is written in the code: the products and prices are the ones of the account of `STRIPE_SECRET_KEY`.
 
 **What is read** (docs.stripe.com/api, checked on 2026-12-25):
@@ -576,7 +579,7 @@ and decisions in `billing_audit_log`.
 
 | Call | What it does |
 | --- | --- |
-| `POST /api/v1/webhooks/stripe` | Stripe only. Checks the signature over the exact bytes (5 minutes at most) and the mode, saves the message once, answers `200 { received: true }`, then reads from Stripe. `product.*` and `price.*` are used; others are saved as `ignored`. Needs a **snapshot** destination |
+| `POST /api/v1/webhooks/stripe` | Stripe only. Checks the signature over the exact bytes (5 minutes at most) and the mode, saves the message once, answers `200 { received: true }`, then reads from Stripe. `product.*` and `price.*` are used here, payments in "Buying Premium"; others are saved as `ignored`. Needs a **snapshot** destination |
 | `GET /admin/api/billing/catalogue` | The page: products, prices, reasons, numbers of subscriptions, the old plans |
 | `POST /admin/api/billing/catalogue/sync` | Read now |
 | `POST /admin/api/billing/prices/{id}/publish`, `/take-off-sale` | On sale, off sale (Tedix only) |
@@ -584,6 +587,47 @@ and decisions in `billing_audit_log`.
 
 The old Admin pages of plans and user subscriptions are read-only now, and for the Admin role only: creating or switching off a plan there changed
 the real product and price in Stripe.
+
+## Buying Premium
+
+DB change 032. Code: `src/app-api/billing/`; "App - Subscription" in Swagger. The student pays on **Stripe's own page** (Checkout): Tedix never sees the card.
+Off until `BILLING_CHECKOUT_ENABLED=true`, both Stripe settings are there and an admin has put a price on sale.
+
+| Call | What it does |
+| --- | --- |
+| `GET /billing/plans` | `available`, and the plans this student can buy: `id`, `name`, `amount`, `currency`, `interval`, `free`, `testAccountsOnly` |
+| `POST /me/subscription/checkout` `{planId, confirmAlreadyPremium?}` | A payment page: send the browser to `url`. Again: the same page while it is open (one hour). `409 SUBSCRIPTION_EXISTS`, `CHECKOUT_PROCESSING`, `ALREADY_PREMIUM` (tell the student, then `confirmAlreadyPremium: true`), `404 PLAN_NOT_AVAILABLE`, `502 STRIPE_UNAVAILABLE`, `503 CHECKOUT_NOT_AVAILABLE` |
+| `GET /me/subscription/checkout/{id}` | After the page: `status` `open`, `processing`, `completed`, `failed`, `expired`, `review` |
+| `GET /me/subscription` | `state` `none`, `processing`, `active`, `cancelling`, `payment_problem`, `checking`, `ended`; `plan`, `startedAt`, `renewsAt`, `endsAt` |
+| `GET /admin/api/billing/subscribers` `?page&view=review` | Who bought what, and what needs attention (read-only) |
+| `GET`, `POST /admin/api/billing/test-accounts` `{account}`; `POST .../{accountId}/remove` | The accounts that see the prices for test accounts (ZeroTest) |
+
+**What opens Premium**: only what the server reads from Stripe with its own key: the subscription is active, its invoice is paid, and both are exactly the
+price the student chose. Coming back from the page, or a message by itself, opens nothing. The server reads when a message comes, when the app asks after
+the page, and every 5 minutes for pages without an answer. Reading twice, late or in another order gives the same result, and one email.
+
+| In Stripe | Premium |
+| --- | --- |
+| Active and paid | until the end of the period, and 72 hours for the renewal to be charged |
+| Renewal switched off | until the end of the paid period |
+| Cancelled at once | until the end of the period already paid |
+| Payment on its way, or a renewal refused | as it was: nothing new is given, the paid time stays |
+| Unpaid after every try, paused, never paid | ends now. Premium from elsewhere (a gift, `legacy`, 1,000 XP) stays |
+| Another price or amount, a discount, or made directly in Stripe | none; the student sees `checking`, Admin > Subscribers says why |
+
+**What is written to Stripe**: `StripeWriter` can create a customer (email and account number only) and open or close a payment page, each with an
+idempotency key. It cannot change products, prices, subscriptions, invoices or refunds.
+
+**Two installations with one Stripe account** (Dev and a laptop): every purchase carries the host of `APP_WEB_URL`, and the others ignore it.
+
+**An account** with an open subscription or a payment page that can still be paid cannot be deleted (`409 SUBSCRIPTION_ACTIVE`).
+
+**In Stripe** (needs approval, one webhook address per mode): events `product.created`, `product.updated`, `product.deleted`, `price.created`, `price.updated`,
+`price.deleted`, `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`,
+`customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`,
+`customer.subscription.resumed`, `invoice.paid`, `invoice.payment_failed`.
+
+Not yet: cancelling, invoices and the card in the app (phase 4), emails about late payments (phase 5), price changes (phase 6), refunds (phase 7).
 
 ## Stats (average grade and activity)
 
@@ -1391,6 +1435,7 @@ Counters are in memory (one server).
 - Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the Weekly Shadow progress (two consecutive correct challenges) and its claim. Rails `weekly_challenges/*` routes are replaced.
 - Collection (new, see "Collection"): `GET /collection` replaces Rails `shields` and `shadows` (locked items no longer carry their name, text or image), `POST /shields/{id}/claim` replaces `shields/:id/unlock`, `POST /shields/{id}/activate` replaces `shields/:id/activate`.
 - Premium (new, see "Premium"): the plan card and the benefits from `GET /me/premium`. Show a limit only for the two arenas: no other feature has one.
+- Buying Premium (new, see "Buying Premium"): the plans from `GET /billing/plans` (no price or Stripe id in the app), the button opens `url`. On the page Stripe returns to (`/Subscription?checkout=<id>&result=...`) ask `GET /me/subscription/checkout/{id}` every 3 seconds for about a minute: **never open Premium because of `result`**. Stripe's card form and publishable key leave the app.
 - Stats (new, see "Stats"): the Collection tab's average grade from `GET /me/stats/overview`, "Detailed stats" from `GET /me/stats` with `period` and `date` (the arrows use `navigation`). Give `trend` `down` and `same` and the `null` values their own look; the prototype shows only "up".
 - Shadow display (new, see "Shadow display"): in the Weekly Challenge show the Shadow of `shadowDisplay` as its `pattern` says (five patterns). Separate from the Shadow reward.
 - Banana Rewards (new, see "Banana Rewards"): the Banana icon on the Lesson's result screen when `session.bananaReward` is not null, the accessories (`GET /accessories`), the claim, and in the Profile `PUT /me/avatar/accessory`; draw the avatar from `avatar.base` and `avatar.accessory` of `GET /me` (base avatar and overlay, default blue for now). Do not draw or count bananas in the app.

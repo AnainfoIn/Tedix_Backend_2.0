@@ -48,6 +48,8 @@ const MicroLessonSearch = lazyPage(() => import('./curriculum/MicroLessonSearch'
 const TranslationPage = lazyPage(() => import('./translation/TranslationPage').then((m) => m.TranslationPage));
 const LessonsPage = lazyPage(() => import('./lessons/LessonsPage').then((m) => m.LessonsPage));
 const CataloguePage = lazyPage(() => import('./billing/CataloguePage').then((m) => m.CataloguePage));
+const SubscribersPage = lazyPage(() => import('./billing/SubscribersPage').then((m) => m.SubscribersPage));
+const TestAccountsPage = lazyPage(() => import('./billing/TestAccountsPage').then((m) => m.TestAccountsPage));
 const AccountPage = lazyPage(() => import('./resources/account').then((m) => m.AccountPage));
 const CampaignCreate = lazyPage(() => import('./resources/leadership/campaigns').then((m) => m.CampaignCreate));
 const CampaignEdit = lazyPage(() => import('./resources/leadership/campaigns').then((m) => m.CampaignEdit));
@@ -131,6 +133,8 @@ export function App() {
         <Route path="/micro-lessons" element={<MicroLessonSearch />} />
         <Route path="/analytics/:page" element={<AnalyticsPage />} />
         <Route path="/billing/catalogue" element={<CataloguePage />} />
+        <Route path="/billing/subscribers" element={<SubscribersPage />} />
+        <Route path="/billing/test-accounts" element={<TestAccountsPage />} />
         <Route path="/account" element={<AccountPage />} />
       </CustomRoutes>
       {LEVEL_ORDER.map((key) => (

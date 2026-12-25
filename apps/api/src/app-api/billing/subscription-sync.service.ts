@@ -1,0 +1,239 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { AppEnv } from '../../config/env';
+import { APP_ENV } from '../../config/env.module';
+import { hasDbChange } from '../../common/db-changes';
+import { MailService } from '../../mail/mail.service';
+import { PrismaService } from '../../prisma/prisma.service';
+import { AuditActor, recordAudit } from '../entitlements/billing-audit';
+import { PremiumGrantsService } from '../entitlements/premium-grants.service';
+import { amountText, idOf } from './catalogue.rules';
+import { StripeReader } from './stripe-reader';
+import { accessOf, isOpen, matchesPrice, OPEN_STATUSES, Review, StripeCheckoutSession, StripeInvoice, StripeSubscription } from './subscription.rules';
+
+type Tx = Prisma.TransactionClient;
+/** One purchase or change at a time for an account, over every server (pg_advisory_xact_lock with the account id). */
+const LOCK = 7_310_032;
+/** Stripe is asked inside the lock. */
+const LOCKED_TIMEOUT_MS = 90_000;
+const STATUS_DELETED = 2;
+const STRIPE: AuditActor = { type: 'stripe' };
+
+export type CheckoutStatus = 'open' | 'processing' | 'completed' | 'expired' | 'failed' | 'review';
+export interface CheckoutRow {
+  id: string; account_id: bigint; price_id: bigint; livemode: boolean; stripe_session_id: string; status: CheckoutStatus; subscription_id: bigint | null; expires_at: Date; checked_at: Date | null; finished_at: Date | null;
+}
+interface SubscriptionRow { id: bigint; account_id: bigint; price_id: bigint | null; status: string; cancel_at: Date | null; review_reason: Review | null; activated_at: Date | null; activation_email_at: Date | null }
+type Synced = { result: 'ignored' } | { result: 'saved'; id: bigint; status: string; access: boolean; blocked: boolean };
+
+const date = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000) : null);
+
+/**
+ * Brings a payment page or a subscription up to date with Stripe, and with it Paid Premium. Called for Stripe's messages, when the student
+ * comes back from the payment page, and by a regular check for messages that never came. What is written comes only from what Stripe
+ * answers now: running it twice, late or in another order ends in the same state (docs.stripe.com/checkout/fulfillment).
+ */
+@Injectable()
+export class SubscriptionSyncService {
+  private readonly logger = new Logger('StripePurchases');
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly stripe: StripeReader,
+    private readonly grants: PremiumGrantsService,
+    private readonly mail: MailService,
+    @Inject(APP_ENV) private readonly env: AppEnv,
+  ) {}
+
+  ready(): Promise<boolean> {
+    return hasDbChange(this.prisma, 'stripePurchases');
+  }
+
+  livemode(): boolean {
+    return this.stripe.key()?.mode === 'live';
+  }
+
+  /** Which installation bought it: Dev, local and other copies can share a Stripe account and the same account numbers. */
+  environment(): string {
+    return new URL(this.env.app.webUrl).host;
+  }
+
+  /** Runs alone for this account. Emails go out only after everything is saved. */
+  async exclusive<T>(accountId: bigint, work: (tx: Tx) => Promise<T>): Promise<T> {
+    const result = await this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${LOCK}::int, ${Number(accountId)}::int)`;
+        return work(tx);
+      },
+      { timeout: LOCKED_TIMEOUT_MS, maxWait: 15_000 },
+    );
+    await this.sendActivationEmails(accountId).catch((e: unknown) => this.logger.error(`Premium email for account ${accountId}: ${(e as Error).message}`));
+    return result;
+  }
+
+  // ------------------------------------------------------------------ payment pages
+
+  async checkout(id: string): Promise<CheckoutRow | null> {
+    const [row] = await this.prisma.$queryRaw<CheckoutRow[]>`SELECT * FROM billing_checkouts WHERE id = ${id}::uuid`;
+    return row ?? null;
+  }
+
+  async confirmSession(sessionId: string): Promise<'processed' | 'ignored'> {
+    const [row] = await this.prisma.$queryRaw<{ id: string; account_id: bigint }[]>`SELECT id::text AS id, account_id FROM billing_checkouts WHERE stripe_session_id = ${sessionId}`;
+    // Bought elsewhere (another installation, a payment link): not ours.
+    if (!row) return 'ignored';
+    await this.exclusive(row.account_id, (tx) => this.confirm(tx, row.id));
+    return 'processed';
+  }
+
+  /** Reads the payment page from Stripe and does what follows from it. The caller holds the account (exclusive). */
+  async confirm(tx: Tx, checkoutId: string): Promise<CheckoutRow> {
+    const [row] = await tx.$queryRaw<CheckoutRow[]>`SELECT * FROM billing_checkouts WHERE id = ${checkoutId}::uuid FOR UPDATE`;
+    if (row.finished_at) return row;
+    const session = await this.stripe.get<StripeCheckoutSession>(`checkout/sessions/${row.stripe_session_id}`);
+    const [customer] = await tx.$queryRaw<{ stripe_id: string }[]>`SELECT stripe_id FROM billing_customers WHERE account_id = ${row.account_id} AND livemode = ${row.livemode}`;
+    if (session.livemode !== row.livemode || session.client_reference_id !== row.id || idOf(session.customer) !== customer?.stripe_id || session.mode !== 'subscription') {
+      throw new Error(`Payment page ${row.id} does not match Stripe's`);
+    }
+    if (session.status === 'expired') return this.saveCheckout(tx, row, 'expired', null);
+    const subscriptionId = idOf(session.subscription);
+    if (session.status !== 'complete' || !subscriptionId) return this.saveCheckout(tx, row, row.status, null);
+
+    const s = await this.save(tx, subscriptionId, STRIPE);
+    if (s.result === 'ignored') return this.saveCheckout(tx, row, 'review', null);
+    if (s.blocked) return this.saveCheckout(tx, row, 'review', s.id);
+    // Never only because the page says "complete": the money can still be on its way (payment_status unpaid).
+    if (s.access && session.payment_status !== 'unpaid') return this.saveCheckout(tx, row, 'completed', s.id);
+    return this.saveCheckout(tx, row, isOpen(s.status) ? 'processing' : 'failed', s.id);
+  }
+
+  async saveCheckout(tx: Tx, row: CheckoutRow, status: CheckoutStatus, subscriptionId: bigint | null): Promise<CheckoutRow> {
+    const done = status !== 'open' && status !== 'processing';
+    const [saved] = await tx.$queryRaw<CheckoutRow[]>`
+      UPDATE billing_checkouts SET status = ${status}, subscription_id = COALESCE(${subscriptionId}::bigint, subscription_id), checked_at = now(), finished_at = CASE WHEN ${done} THEN now() END, updated_at = now()
+      WHERE id = ${row.id}::uuid RETURNING *`;
+    if (status !== row.status) await recordAudit(tx, { actor: STRIPE, action: `checkout.${status}`, accountId: row.account_id, target: { type: 'billing_checkout', id: row.id }, before: { status: row.status }, after: { status } });
+    return saved;
+  }
+
+  // ------------------------------------------------------------------ subscriptions
+
+  async syncInvoice(invoiceId: string): Promise<'processed' | 'ignored'> {
+    const invoice = await this.stripe.get<StripeInvoice>(`invoices/${invoiceId}`);
+    const id = invoice.parent?.type === 'subscription_details' ? idOf(invoice.parent.subscription_details?.subscription) : null;
+    return id ? this.syncSubscription(id) : 'ignored';
+  }
+
+  async syncSubscription(subscriptionId: string): Promise<'processed' | 'ignored'> {
+    // Only to know whose it is; the state is read again once the account is held.
+    const s = await this.stripe.get<StripeSubscription>(`subscriptions/${subscriptionId}`);
+    const accountId = await this.owner(this.prisma, s);
+    if (accountId === null) return 'ignored';
+    const saved = await this.exclusive(accountId, (tx) => this.save(tx, subscriptionId, STRIPE));
+    return saved.result === 'ignored' ? 'ignored' : 'processed';
+  }
+
+  /** The account of the subscription's customer; null: not a customer of this installation. */
+  private async owner(db: Tx | PrismaService, s: StripeSubscription): Promise<bigint | null> {
+    if (s.livemode !== this.livemode()) return null;
+    if (s.metadata?.environment && s.metadata.environment !== this.environment()) return null;
+    const [c] = await db.$queryRaw<{ account_id: bigint }[]>`SELECT account_id FROM billing_customers WHERE stripe_id = ${idOf(s.customer)} AND livemode = ${s.livemode}`;
+    return c?.account_id ?? null;
+  }
+
+  /** Reads one subscription from Stripe, saves it and opens, keeps or ends Paid Premium. The caller holds the account (exclusive). */
+  async save(tx: Tx, subscriptionId: string, actor: AuditActor): Promise<Synced> {
+    const s = await this.stripe.get<StripeSubscription>(`subscriptions/${subscriptionId}`, { expand: ['latest_invoice'] });
+    const accountId = await this.owner(tx, s);
+    if (accountId === null) return { result: 'ignored' };
+    const invoice = s.latest_invoice && typeof s.latest_invoice === 'object' ? s.latest_invoice : null;
+    const [item] = s.items.data;
+    if (!item) throw new Error(`Subscription ${s.id} has no item`);
+
+    const [before] = await tx.$queryRaw<SubscriptionRow[]>`SELECT * FROM billing_subscriptions WHERE stripe_id = ${s.id} FOR UPDATE`;
+    const [bought] = s.metadata?.checkout_id && /^[0-9a-f-]{36}$/.test(s.metadata.checkout_id)
+      ? await tx.$queryRaw<{ price_id: bigint; stripe_id: string; unit_amount: bigint; currency: string }[]>`
+          SELECT c.price_id, p.stripe_id, p.unit_amount, p.currency FROM billing_checkouts c JOIN billing_prices p ON p.id = c.price_id WHERE c.id = ${s.metadata.checkout_id}::uuid AND c.account_id = ${accountId}`
+      : [];
+    const [account] = await tx.$queryRaw<{ status: number | null }[]>`SELECT status FROM accounts WHERE id = ${accountId}`;
+    const [other] = await tx.$queryRaw<{ id: bigint }[]>`SELECT id FROM billing_subscriptions WHERE account_id = ${accountId} AND stripe_id <> ${s.id} AND livemode = ${s.livemode} AND status = ANY(${OPEN_STATUSES}::text[]) LIMIT 1`;
+
+    const blocking: Review | null = !bought
+      ? 'not_from_tedix'
+      : account.status === STATUS_DELETED
+        ? 'account_deleted'
+        : matchesPrice(s, invoice, { stripeId: bought.stripe_id, unitAmount: Number(bought.unit_amount), currency: bought.currency });
+    // Two at once: both were paid, so both count. An admin decides which one stays.
+    const review: Review | null = blocking ?? (before?.review_reason === 'duplicate' || (other && isOpen(s.status) && !before) ? 'duplicate' : null);
+    const periodEnd = date(item.current_period_end)!;
+    const access = accessOf(s, periodEnd, invoice?.status === 'paid');
+    const opens = !blocking && access.do === 'open';
+    const cancelAt = date(s.cancel_at) ?? (s.cancel_at_period_end ? periodEnd : null);
+
+    const [row] = await tx.$queryRaw<SubscriptionRow[]>`
+      INSERT INTO billing_subscriptions AS b (account_id, price_id, livemode, stripe_id, stripe_customer_id, status, current_period_start, current_period_end, cancel_at, canceled_at, ended_at, started_at, activated_at, review_reason)
+      VALUES (${accountId}, ${bought?.price_id ?? null}, ${s.livemode}, ${s.id}, ${idOf(s.customer)}, ${s.status}, ${date(item.current_period_start)}, ${periodEnd}, ${cancelAt}, ${date(s.canceled_at)}, ${date(s.ended_at)}, ${date(s.start_date)},
+        CASE WHEN ${opens} THEN now() END, ${review})
+      ON CONFLICT (stripe_id) DO UPDATE SET status = EXCLUDED.status, current_period_start = EXCLUDED.current_period_start, current_period_end = EXCLUDED.current_period_end, cancel_at = EXCLUDED.cancel_at,
+        canceled_at = EXCLUDED.canceled_at, ended_at = EXCLUDED.ended_at, activated_at = COALESCE(b.activated_at, EXCLUDED.activated_at), review_reason = EXCLUDED.review_reason, synced_at = now(), updated_at = now()
+      RETURNING b.*`;
+    if (invoice) await this.saveInvoice(tx, row.id, invoice);
+
+    const seen = (r?: SubscriptionRow) => r && { status: r.status, cancelAt: r.cancel_at, review: r.review_reason };
+    if (JSON.stringify(seen(before)) !== JSON.stringify(seen(row))) {
+      await recordAudit(tx, { actor, action: before ? 'subscription.changed' : 'subscription.created', accountId, target: { type: 'billing_subscription', id: row.id }, before: seen(before), after: { ...seen(row), periodEnd } });
+    }
+    if (review && review !== before?.review_reason) this.logger.warn(`Subscription ${row.id} of account ${accountId} needs an admin: ${review}`);
+
+    // Something that does not match gives nothing, and takes nothing away that was given before.
+    if (!blocking && access.do === 'open') await this.grants.setSubscription(tx, { accountId, ref: s.id, until: access.until, actor });
+    if (access.do === 'end') await this.grants.setSubscription(tx, { accountId, ref: s.id, until: null, endReason: access.reason, actor });
+    return { result: 'saved', id: row.id, status: s.status, access: opens, blocked: !!blocking };
+  }
+
+  private async saveInvoice(tx: Tx, subscriptionId: bigint, i: StripeInvoice): Promise<void> {
+    await tx.$executeRaw`
+      INSERT INTO billing_invoices (subscription_id, stripe_id, number, status, currency, total, amount_paid, billing_reason, stripe_created_at, paid_at)
+      VALUES (${subscriptionId}, ${i.id}, ${i.number}, ${i.status}, ${i.currency}, ${i.total}::bigint, ${i.amount_paid}::bigint, ${i.billing_reason}, ${date(i.created)}, ${date(i.status_transitions?.paid_at)})
+      ON CONFLICT (stripe_id) DO UPDATE SET number = EXCLUDED.number, status = EXCLUDED.status, total = EXCLUDED.total, amount_paid = EXCLUDED.amount_paid, paid_at = EXCLUDED.paid_at, updated_at = now()`;
+  }
+
+  // ------------------------------------------------------------------ email, regular check
+
+  /** "Premium is open", once per subscription. An email that fails is logged and never undoes a purchase. */
+  private async sendActivationEmails(accountId: bigint): Promise<void> {
+    const due = await this.prisma.$queryRaw<{ email: string; name: string | null; amount: bigint; currency: string; interval: string; interval_count: number; ends: Date; cancel_at: Date | null }[]>`
+      WITH claimed AS (
+        UPDATE billing_subscriptions SET activation_email_at = now() WHERE account_id = ${accountId} AND activated_at IS NOT NULL AND activation_email_at IS NULL RETURNING account_id, price_id, current_period_end, cancel_at)
+      SELECT a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS name, p.unit_amount AS amount, p.currency, p.recurring_interval AS interval, p.interval_count, c.current_period_end AS ends, c.cancel_at
+      FROM claimed c JOIN accounts a ON a.id = c.account_id JOIN billing_prices p ON p.id = c.price_id`;
+    for (const d of due) {
+      const every = d.interval_count === 1 ? `per ${d.interval}` : `every ${d.interval_count} ${d.interval}s`;
+      const on = d.ends.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+      const detail = `${amountText(Number(d.amount), d.currency)} ${d.currency.toUpperCase()} ${every}. ${d.cancel_at ? `It ends on ${on}.` : `It renews on ${on}, until you turn renewal off.`}`;
+      if (!(await this.mail.sendTemplate(d.email, 'premium-active', { name: d.name?.trim() || 'there', url: '', validFor: '', detail }))) this.logger.warn(`Premium email for account ${accountId} not sent`);
+    }
+  }
+
+  /** For messages that never came: payment pages that should be over, and subscriptions whose period ended or that were not read for a day. */
+  async reconcile(): Promise<number> {
+    if (!this.stripe.key() || !(await this.ready())) return 0;
+    const livemode = this.livemode();
+    const pages = await this.prisma.$queryRaw<{ session: string }[]>`
+      SELECT stripe_session_id AS session FROM billing_checkouts WHERE livemode = ${livemode} AND finished_at IS NULL
+        AND COALESCE(checked_at, created_at) < now() - interval '10 minutes' ORDER BY COALESCE(checked_at, created_at) LIMIT 50`;
+    const subscriptions = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT stripe_id AS id FROM billing_subscriptions WHERE livemode = ${livemode} AND status = ANY(${OPEN_STATUSES}::text[])
+        AND (synced_at < now() - interval '1 day' OR (current_period_end < now() AND synced_at < now() - interval '1 hour')) ORDER BY synced_at LIMIT 50`;
+    let done = 0;
+    for (const work of [...pages.map((p) => () => this.confirmSession(p.session)), ...subscriptions.map((s) => () => this.syncSubscription(s.id))]) {
+      try {
+        await work();
+        done++;
+      } catch (e) {
+        this.logger.warn(`Regular check: ${(e as Error).message}`);
+      }
+    }
+    return done;
+  }
+}

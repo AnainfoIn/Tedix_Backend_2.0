@@ -4,7 +4,7 @@ import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditActor, recordAudit } from './billing-audit';
 import { GrantSource } from './entitlements.rules';
-import { GRANT_COUNTS } from './entitlements.service';
+import { GRANT_COUNTS, OLD_SUBSCRIPTION } from './entitlements.service';
 
 type Tx = Prisma.TransactionClient;
 
@@ -107,6 +107,27 @@ export class PremiumGrantsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Paid Premium of a subscription: until `until` (moved with every renewal, opened again when a late payment arrives), or ended now
+   * with `endReason`. The same state again changes nothing.
+   */
+  async setSubscription(tx: Tx, p: { accountId: bigint; ref: string; actor: AuditActor } & ({ until: Date; endReason?: undefined } | { until: null; endReason: string })): Promise<'changed' | 'same'> {
+    await this.lock(tx, p.accountId);
+    const [current] = await tx.$queryRaw<GrantRow[]>`SELECT ${COLUMNS} FROM premium_grants g WHERE g.source = 'subscription' AND g.source_ref = ${p.ref}`;
+    if (current && current.account_id !== p.accountId) throw new Error(`Subscription ${p.ref} already gave Premium to another account`);
+    if (!p.until) return current && (await this.end(tx, { grantId: current.id, reason: p.endReason, actor: p.actor })).ended ? 'changed' : 'same';
+    if (!current) {
+      if (p.until <= new Date()) return 'same';
+      return (await this.give(tx, { accountId: p.accountId, source: 'subscription', sourceRef: p.ref, endsAt: p.until, actor: p.actor })).created ? 'changed' : 'same';
+    }
+    if (!current.ended_at && current.ends_at?.getTime() === p.until.getTime()) return 'same';
+    const [row] = await tx.$queryRaw<GrantRow[]>`
+      UPDATE premium_grants g SET ends_at = ${p.until}::timestamptz, ended_at = NULL, end_reason = NULL, updated_at = now() WHERE g.id = ${current.id} RETURNING ${COLUMNS}`;
+    await recordAudit(tx, { actor: p.actor, action: 'premium_grant.period_changed', accountId: p.accountId, target: { type: 'premium_grant', id: current.id }, before: auditOf(grantOf(current)), after: auditOf(grantOf(row)) });
+    await this.sync(tx, p.accountId);
+    return 'changed';
+  }
+
+  /**
    * Brings payment_premium up to date for grants that started or ran out by the clock (every minute). Only the summary: what a
    * student may do is read from the grants (EntitlementsService). Accounts without a grant are never touched.
    */
@@ -114,8 +135,8 @@ export class PremiumGrantsService implements OnModuleInit, OnModuleDestroy {
     if (!(await hasDbChange(this.prisma, 'premiumGrants'))) return 0;
     const due = await this.prisma.$queryRaw<{ id: bigint }[]>`
       SELECT a.id FROM accounts a
-      JOIN (SELECT g.account_id, bool_or(${GRANT_COUNTS}) AS counts FROM premium_grants g GROUP BY g.account_id) s ON s.account_id = a.id
-      WHERE a.payment_premium IS DISTINCT FROM s.counts ORDER BY a.id LIMIT ${SWEEP_BATCH}`;
+      JOIN (SELECT g.account_id, bool_or(${GRANT_COUNTS}) AS counts FROM premium_grants g GROUP BY g.account_id) c ON c.account_id = a.id
+      WHERE a.payment_premium IS DISTINCT FROM (c.counts OR ${OLD_SUBSCRIPTION}) ORDER BY a.id LIMIT ${SWEEP_BATCH}`;
     let changed = 0;
     for (const { id } of due) {
       changed += await this.prisma.$transaction(async (tx) => {
@@ -126,12 +147,12 @@ export class PremiumGrantsService implements OnModuleInit, OnModuleDestroy {
     return changed;
   }
 
-  /** payment_premium = a grant counts now. The caller holds the account's row. */
+  /** payment_premium = a grant counts now, or a subscription of the previous app runs. The caller holds the account's row. */
   private async sync(tx: Tx, accountId: bigint): Promise<number> {
     return tx.$executeRaw`
-      UPDATE accounts a SET payment_premium = s.counts, updated_at = (now() AT TIME ZONE 'UTC')
-      FROM (SELECT bool_or(${GRANT_COUNTS}) AS counts FROM premium_grants g WHERE g.account_id = ${accountId}) s
-      WHERE a.id = ${accountId} AND s.counts IS NOT NULL AND a.payment_premium IS DISTINCT FROM s.counts`;
+      UPDATE accounts a SET payment_premium = (c.counts OR ${OLD_SUBSCRIPTION}), updated_at = (now() AT TIME ZONE 'UTC')
+      FROM (SELECT bool_or(${GRANT_COUNTS}) AS counts FROM premium_grants g WHERE g.account_id = ${accountId}) c
+      WHERE a.id = ${accountId} AND c.counts IS NOT NULL AND a.payment_premium IS DISTINCT FROM (c.counts OR ${OLD_SUBSCRIPTION})`;
   }
 
   /** The account's row, locked until the transaction ends; answers payment_premium. */
@@ -145,7 +166,10 @@ export class PremiumGrantsService implements OnModuleInit, OnModuleDestroy {
     const reason = 'Paid Premium from before the grants were recorded';
     const [row] = await tx.$queryRaw<GrantRow[]>`
       INSERT INTO premium_grants AS g (account_id, source, reason)
-      SELECT ${accountId}, 'legacy', ${reason} WHERE NOT EXISTS (SELECT 1 FROM premium_grants o WHERE o.account_id = ${accountId})
+      SELECT a.id, 'legacy', ${reason} FROM accounts a
+      WHERE a.id = ${accountId} AND NOT EXISTS (SELECT 1 FROM premium_grants o WHERE o.account_id = a.id)
+        -- Premium of a subscription that runs in the previous app: it counts by itself, and ends with that subscription.
+        AND NOT ${OLD_SUBSCRIPTION}
       RETURNING ${COLUMNS}`;
     if (!row) return;
     const grant = grantOf(row);

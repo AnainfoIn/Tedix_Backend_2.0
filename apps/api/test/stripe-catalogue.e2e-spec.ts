@@ -17,6 +17,8 @@ import { CatalogueSyncService } from '../src/app-api/billing/catalogue-sync.serv
 import { StripeEventsService } from '../src/app-api/billing/stripe-events.service';
 import { StripeReader } from '../src/app-api/billing/stripe-reader';
 import { setupApp } from '../src/setup-app';
+import { FakeStripe } from './support/fake-stripe';
+import { statements } from './support/sql';
 
 const DB = process.env.TEST_DATABASE_URL;
 const describeDb = DB ? describe : describe.skip;
@@ -26,97 +28,6 @@ const CHANGE = '031-stripe-catalogue';
 const HASH = '$2a$04$aEX3E3SpgSkH/LW7CJH.puiX6W7gGQNNJ0Z3i/qm49cfgsfih/mUO';
 const PASSWORD = 'secret123';
 const SECRET = 'whsec_e2e';
-
-function statements(sql: string): string[] {
-  const out: string[] = [];
-  let current = '';
-  let inDollar = false;
-  for (const line of sql.replace(/^\s*--.*$/gm, '').split('\n')) {
-    current += `${line}\n`;
-    if ((line.match(/\$\$/g) ?? []).length % 2 === 1) inDollar = !inDollar;
-    if (!inDollar && line.trim().endsWith(';')) {
-      const s = current.trim().replace(/;$/, '').trim();
-      if (s && !/^(BEGIN|COMMIT|SET LOCAL)/i.test(s)) out.push(s);
-      current = '';
-    }
-  }
-  return out;
-}
-
-/** What Stripe holds. `inline`: left out of the lists. */
-class FakeStripe {
-  products: any[] = [];
-  prices: any[] = [];
-  subscriptions: any[] = [];
-  livemode = false;
-  /** Small pages, so that every list needs several. */
-  pageSize = 2;
-  requests: string[] = [];
-  writes: string[] = [];
-  /** Answers with an error instead: [path starts with, status, only after so many requests]. */
-  fail: { path: string; status: number; skip?: number } | null = null;
-  /** In neither list (moved while they were read), but there when asked for by id. */
-  hiddenFromLists = new Set<string>();
-  delayMs = 0;
-
-  product(id: string, p: object = {}) {
-    const o = { id, object: 'product', active: true, created: 1_780_000_000 + this.products.length, default_price: null, description: null, livemode: this.livemode, name: id, ...p };
-    this.products.push(o);
-    return o;
-  }
-  price(id: string, product: string, amount: number | null, p: any = {}) {
-    const o = {
-      id, object: 'price', active: true, billing_scheme: 'per_unit', created: 1_780_000_000 + this.prices.length, currency: 'eur', custom_unit_amount: null, livemode: this.livemode, lookup_key: null, metadata: {},
-      nickname: null, product, recurring: { interval: 'year', interval_count: 1, trial_period_days: null, usage_type: 'licensed' }, tax_behavior: 'unspecified', tiers_mode: null, transform_quantity: null, type: 'recurring',
-      unit_amount: amount, unit_amount_decimal: amount === null ? null : String(amount), ...p,
-    };
-    this.prices.push(o);
-    return o;
-  }
-  subscription(id: string, status: string, priceIds: string[], manyItems = false) {
-    const items = priceIds.map((x, i) => ({ id: `si_${id}_${i}`, object: 'subscription_item', price: this.show(this.prices.find((p) => p.id === x)!, []) }));
-    this.subscriptions.push({ id, object: 'subscription', status, customer: 'cus_SECRET', livemode: this.livemode, all: items, items: { object: 'list', data: manyItems ? items.slice(0, 1) : items, has_more: manyItems } });
-  }
-  private show(p: any, expand: string[]) {
-    const { inline: _inline, currency_options, ...o } = p;
-    return expand.some((e) => e.endsWith('currency_options')) ? { ...o, currency_options: currency_options ?? { [o.currency]: {} } } : o;
-  }
-
-  fetch = async (input: string, init: any = {}) => {
-    const url = new URL(input);
-    const path = url.pathname.replace('/v1/', '');
-    if (url.origin !== 'https://api.stripe.com') throw new Error(`Unexpected address ${input}`);
-    if ((init.method ?? 'GET') !== 'GET') {
-      this.writes.push(`${init.method} ${path}`);
-      return this.answer({ error: { message: 'write' } }, 400);
-    }
-    this.requests.push(path + url.search);
-    if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
-    if (this.fail && path.startsWith(this.fail.path) && (this.fail.skip = (this.fail.skip ?? 0) - 1) < 0) return this.answer({ error: { message: 'simulated' } }, this.fail.status);
-    const expand = url.searchParams.getAll('expand[]');
-    const [resource, id] = path.split('/');
-    if (id) {
-      const found = (resource === 'products' ? this.products : this.prices).find((o) => o.id === id);
-      return found ? this.answer(this.show(found, expand)) : this.answer({ error: { type: 'invalid_request_error', code: 'resource_missing', message: `No such ${resource}: '${id}'` } }, 404);
-    }
-    const active = url.searchParams.get('active');
-    const listed = (o: any) => !o.inline && !this.hiddenFromLists.has(o.id);
-    let rows: any[];
-    if (resource === 'products') rows = this.products.filter((o) => listed(o) && (active === null || String(o.active) === active));
-    else if (resource === 'prices') rows = this.prices.filter((o) => listed(o) && String(o.active) === (active ?? 'true'));
-    else if (resource === 'subscriptions') rows = this.subscriptions.filter((s) => url.searchParams.get('status') === 'all' || s.status !== 'canceled').map(({ all: _all, ...s }) => s);
-    else if (resource === 'subscription_items') rows = this.subscriptions.find((s) => s.id === url.searchParams.get('subscription')).all;
-    else return this.answer({ error: { message: 'unknown' } }, 404);
-    rows = [...rows].reverse();
-    const after = url.searchParams.get('starting_after');
-    const from = after ? rows.findIndex((o) => o.id === after) + 1 : 0;
-    const size = Math.min(this.pageSize, Number(url.searchParams.get('limit') ?? 10));
-    return this.answer({ object: 'list', url: `/v1/${resource}`, has_more: from + size < rows.length, data: rows.slice(from, from + size).map((o) => (o.object === 'price' ? this.show(o, expand) : o)) });
-  };
-  private answer(body: unknown, status = 200) {
-    return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(body)) };
-  }
-}
 
 describeDb('Stripe catalogue (e2e)', () => {
   let app: INestApplication;
