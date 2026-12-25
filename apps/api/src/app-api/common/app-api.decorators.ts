@@ -15,6 +15,7 @@ export const APP_TAGS = {
   profile: 'App - Profile',
   streak: 'App - Streak',
   account: 'App - Account',
+  subscription: 'App - Subscription',
   collection: 'App - Collection',
   stats: 'App - Stats',
   bananaRewards: 'App - Banana Rewards',

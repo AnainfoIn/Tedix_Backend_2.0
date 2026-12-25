@@ -49,6 +49,9 @@ import { StatsController } from './stats/stats.controller';
 import { StatsService } from './stats/stats.service';
 import { StreakController } from './streak/streak.controller';
 import { StreakService } from './streak/streak.service';
+import { EntitlementsController } from './entitlements/entitlements.controller';
+import { EntitlementsService } from './entitlements/entitlements.service';
+import { PremiumGrantsService } from './entitlements/premium-grants.service';
 import { ProfileService } from './profile/profile.service';
 import { PuzzleMixController } from './puzzle-mix/puzzle-mix.controller';
 import { PuzzleMixService } from './puzzle-mix/puzzle-mix.service';
@@ -84,7 +87,7 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, StreakController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, StatsController, BananaRewardsController, BaseAvatarController, SharingController, MonthlyAchievementsController, CompetitionPrizesController, MonthlyPrizesController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, EntitlementsController, StreakController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, StatsController, BananaRewardsController, BaseAvatarController, SharingController, MonthlyAchievementsController, CompetitionPrizesController, MonthlyPrizesController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -107,6 +110,8 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
     ContentVersionsService,
     LessonService,
     XpService,
+    EntitlementsService,
+    PremiumGrantsService,
     ProfileService,
     StreakService,
     ProfileUpdateService,
@@ -141,6 +146,6 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
     GuestService,
   ],
   // The admin panel's App Users reuse the account rules and flows of the app (one implementation of each).
-  exports: [XpService, AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, StripeCustomerService, GuestAccountsRepository, MonthlyJobService],
+  exports: [EntitlementsService, PremiumGrantsService, XpService, AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, StripeCustomerService, GuestAccountsRepository, MonthlyJobService],
 })
 export class AppApiModule {}

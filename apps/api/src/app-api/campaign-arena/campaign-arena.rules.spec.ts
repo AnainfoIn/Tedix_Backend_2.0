@@ -1,9 +1,10 @@
 import { accessOf, ARENAS, profileMessage } from './campaign-arena.rules';
+import { entitlementOf } from '../entitlements/entitlements.rules';
 import { arenaCredit, arenaRemaining } from './campaign-arena.sessions';
 
 type Account = { paymentPremium: boolean; totalXp: number; shadows: number; freeEntriesUsed: number; profileMissing: Array<'firstName' | 'lastName' | 'city' | 'school'> };
-const account = (o: Partial<Account> = {}): Account => ({
-  paymentPremium: false, totalXp: 0, shadows: 0, freeEntriesUsed: 0, profileMissing: [], ...o,
+const account = ({ paymentPremium = false, totalXp = 0, ...o }: Partial<Account> = {}) => ({
+  entitlement: entitlementOf({ paymentPremium, totalXp, hasGrants: false, grants: [] }), shadows: 0, freeEntriesUsed: 0, profileMissing: [], ...o,
 });
 
 describe('Periodic / Special Arena entry', () => {

@@ -42,7 +42,7 @@ export const accessSchema = z.object({
   }),
   subscription: z.object({
     active: z.boolean().meta({ description: 'Premium: Paid OR Learning (both count the same)', example: false }),
-    paid: z.boolean().meta({ description: 'Paid Premium (accounts.payment_premium)', example: false }),
+    paid: z.boolean().meta({ description: 'Paid Premium: a subscription, a gift or a prize (GET /me/premium)', example: false }),
     learning: z.boolean().meta({ description: 'Learning Premium: 1000 XP or more', example: false }),
     learningProgress: z.object({
       xp: z.number().int().meta({ example: 640 }),

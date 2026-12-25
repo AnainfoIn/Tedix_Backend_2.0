@@ -1,3 +1,5 @@
+import { Entitlement, LEARNING_PREMIUM_XP } from '../entitlements/entitlements.rules';
+
 /**
  * Periodic Arena and Special Arena: competitions an admin runs as campaigns (campaigns.arena_type periodic / special),
  * the same flow for both, only the entry differs:
@@ -28,8 +30,7 @@
  *   campaign credits its best score, whatever the number of attempts.
  * Entry (both arenas, checked for every new attempt):
  * - the profile: first name, last name, city and school are required (PROFILE_REQUIRED, with what is missing).
- * - Premium is the Paid Premium (accounts.payment_premium) or the Learning Premium (total_xp 1000 or more, as Rails sets
- *   accounts.learning_premium on every update); both count the same.
+ * - Premium is the Paid or the Learning Premium, decided by entitlements/entitlements.rules.ts; both count the same.
  * - Periodic Arena: 3 free competitions per account for life (accounts.freemium_arena_attempts_count: one per competition,
  *   taken with attempt 1, whatever the attempts after it); after them Premium. A Premium student never uses a free entry.
  * - Special Arena: Premium AND 5 unlocked Shadows or more; no free entry.
@@ -44,8 +45,6 @@ export const MAX_ATTEMPTS = 3;
 /** XP of a question answered right the first time: what the most a campaign can give is counted from. */
 export const POINTS_PER_QUESTION = 10;
 export const PERIODIC_FREE_ENTRIES = 3;
-/** Learning Premium: this much XP (the same as Paid Premium for the arenas). */
-export const LEARNING_SUBSCRIPTION_XP = 1000;
 /** Special Arena: unlocked Shadows needed, with Premium. */
 export const SPECIAL_ARENA_SHADOWS = 5;
 export const CAMPAIGN_FLOW_VERSION = 2;
@@ -142,8 +141,8 @@ export const PROFILE_FIELDS = ['firstName', 'lastName', 'city', 'school'] as con
 export type ProfileField = (typeof PROFILE_FIELDS)[number];
 
 export interface AccountAccess {
-  paymentPremium: boolean;
-  totalXp: number;
+  /** Freemium, Learning or Paid Premium (EntitlementsService). */
+  entitlement: Pick<Entitlement, 'premium' | 'learning' | 'paid'>;
   shadows: number;
   freeEntriesUsed: number;
   /** Profile fields still empty (PROFILE_FIELDS). */
@@ -175,16 +174,15 @@ export interface AccessState {
 
 /** The entry rules of an arena for a student (pure). */
 export function accessOf(arena: ArenaInfo, a: AccountAccess): AccessState {
-  const learning = a.totalXp >= LEARNING_SUBSCRIPTION_XP;
-  const active = a.paymentPremium || learning;
+  const { premium: active, learning, paid } = a.entitlement;
   const limit = arena.freeEntries;
   const used = Math.max(0, a.freeEntriesUsed);
   const left = Math.max(0, limit - used);
   const subscription = {
     active,
-    paid: a.paymentPremium,
-    learning,
-    learningProgress: { xp: a.totalXp, xpNeeded: LEARNING_SUBSCRIPTION_XP, shadows: a.shadows, shadowsNeeded: arena.shadowsNeeded },
+    paid: paid.active,
+    learning: learning.active,
+    learningProgress: { xp: learning.xp, xpNeeded: learning.xpNeeded, shadows: a.shadows, shadowsNeeded: arena.shadowsNeeded },
   };
   const freeEntries = { limit, used: limit ? Math.min(used, limit) : 0, left };
   const missing = [...(a.profileMissing ?? [])];
@@ -203,7 +201,7 @@ export const profileMessage = (arena: ArenaInfo, missing: ProfileField[]) =>
   `Complete your profile to enter ${arena.label}: ${missing.map((f) => PROFILE_LABEL[f]).join(', ')} ${missing.length === 1 ? 'is' : 'are'} missing.`;
 
 export const ACCESS_MESSAGE: Record<'FREE_ENTRIES_USED' | 'SUBSCRIPTION_REQUIRED' | 'SHADOWS_REQUIRED', string> = {
-  FREE_ENTRIES_USED: `Your ${PERIODIC_FREE_ENTRIES} free Periodic Arena competitions are used: Premium is needed to enter (Paid Premium, or Learning Premium with ${LEARNING_SUBSCRIPTION_XP} XP).`,
-  SUBSCRIPTION_REQUIRED: `Special Arena needs Premium (Paid Premium, or Learning Premium with ${LEARNING_SUBSCRIPTION_XP} XP) and ${SPECIAL_ARENA_SHADOWS} unlocked Shadows.`,
+  FREE_ENTRIES_USED: `Your ${PERIODIC_FREE_ENTRIES} free Periodic Arena competitions are used: Premium is needed to enter (Paid Premium, or Learning Premium with ${LEARNING_PREMIUM_XP} XP).`,
+  SUBSCRIPTION_REQUIRED: `Special Arena needs Premium (Paid Premium, or Learning Premium with ${LEARNING_PREMIUM_XP} XP) and ${SPECIAL_ARENA_SHADOWS} unlocked Shadows.`,
   SHADOWS_REQUIRED: `Special Arena needs ${SPECIAL_ARENA_SHADOWS} unlocked Shadows besides Premium.`,
 };

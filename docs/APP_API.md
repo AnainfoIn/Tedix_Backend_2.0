@@ -513,6 +513,35 @@ Profile > Collection: the Shadows album (one page per Shield) and the Shields ("
 - **Record**: the student's `account_shields` row: `shield_id`, `xp_multiplier` (saved at the activation, so editing the Shield never
   changes a running boost), `activated_at`, `active_until`, `active`.
 
+## Premium (Freemium, Learning Premium, Paid Premium)
+
+"App - Subscription" in Swagger; code: `src/app-api/entitlements/`. One place decides what a student has, and every flow asks it.
+
+| | How | Ends |
+| --- | --- | --- |
+| Freemium | by default | |
+| Learning Premium | 1,000 XP or more now (`accounts.total_xp`) | when the XP falls below 1,000 (the inactivity penalty) |
+| Paid Premium | a subscription, a gift or a prize (`premium_grants`, DB change 030), or `payment_premium` from before the grants (`legacy`) | with the last grant that counts; `legacy` never |
+
+Learning and Paid Premium give **the same**. Premium changes two things only; **everything else is unlimited for everybody**:
+
+| | Freemium | Learning or Paid Premium |
+| --- | --- | --- |
+| Periodic Arena | 3 competitions in all, 3 attempts each | every competition, 3 attempts each |
+| Special Arena | closed, whatever the Shadows | open with 5 Shadows |
+
+| Call | What it does |
+| --- | --- |
+| `GET /me/premium` | `tier` (`freemium`, `learning`, `paid`; `paid` when both), `premium`, `learning` (`active`, `xp`, `xpNeeded`), `paid` (`active`, `sources`, `until`), and what it opens: `periodicArena` (`unlimited`, `freeCompetitions`, `attemptsPerCompetition`), `specialArena` (`unlocked`, `shadows`, `shadowsNeeded`). Guests: `403 ACCOUNT_REQUIRED` |
+| `GET /me` | `premium`: `active` and `tier` |
+
+- The app never sends whether a student has Premium. The server reads it again, in the same transaction, when a competition starts.
+- Premium ends on time even when no job runs: the grants' dates are compared with the database's clock at every read. A job brings
+  `accounts.payment_premium` (analytics, notifications, lists) up to date every minute.
+- A competition entered with Premium or a free entry stays playable, all 3 attempts, when Premium ends.
+- A Shadow counts as soon as it is in the Collection (`account_shadows`); there is no separate claim for a Shadow.
+- Only `PremiumGrantsService` gives and ends Paid Premium, always with a row in `billing_audit_log`. No endpoint does it yet (phase 1).
+
 ## Stats (average grade and activity)
 
 Profile > Collection > Stats ("App - Stats" in Swagger; code: `src/app-api/stats/`). Read only, counted from the student's sessions and
@@ -810,8 +839,7 @@ Rules:
 
 - **Profile.** Both arenas need the **first name, last name, city and school** in the profile, checked for every new attempt
   (`403 PROFILE_REQUIRED`, `errors.missing`).
-- **Entry.** **Premium** is the **Paid Premium** (`payment_premium`) or the **Learning Premium** (`total_xp` 1000 or more,
-  as Rails sets `learning_premium`); both count the same. Periodic Arena: **3 free competitions per account for life**
+- **Entry.** **Premium** is the **Paid** or the **Learning Premium** (see "Premium"); both count the same. Periodic Arena: **3 free competitions per account for life**
   (`accounts.freemium_arena_attempts_count`, as Rails; one per campaign entered, taken with attempt 1, whatever the attempts),
   then Premium; a Premium student never uses a free entry. Special Arena: Premium **and 5 unlocked Shadows** (every unlocked
   Shadow counts, whichever flow gave it; the 50 XP given instead of one do not), **no free entry**. Resuming never costs anything.
@@ -1319,6 +1347,7 @@ Counters are in memory (one server).
 - Time: send no seconds; Lesson: call `shown` when an exercise appears (theory and videos are not timed); call `pause` on background / leaving the screen, and the start call only when the student opens the flow again (never on foreground). Handle `409 SESSION_PAUSED` (call start, then retry the same `requestId`) and, in Training Arena, `result: time_up` and `session.remainingSeconds` for the countdown.
 - Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the Weekly Shadow progress (two consecutive correct challenges) and its claim. Rails `weekly_challenges/*` routes are replaced.
 - Collection (new, see "Collection"): `GET /collection` replaces Rails `shields` and `shadows` (locked items no longer carry their name, text or image), `POST /shields/{id}/claim` replaces `shields/:id/unlock`, `POST /shields/{id}/activate` replaces `shields/:id/activate`.
+- Premium (new, see "Premium"): the plan card and the benefits from `GET /me/premium`. Show a limit only for the two arenas: no other feature has one.
 - Stats (new, see "Stats"): the Collection tab's average grade from `GET /me/stats/overview`, "Detailed stats" from `GET /me/stats` with `period` and `date` (the arrows use `navigation`). Give `trend` `down` and `same` and the `null` values their own look; the prototype shows only "up".
 - Shadow display (new, see "Shadow display"): in the Weekly Challenge show the Shadow of `shadowDisplay` as its `pattern` says (five patterns). Separate from the Shadow reward.
 - Banana Rewards (new, see "Banana Rewards"): the Banana icon on the Lesson's result screen when `session.bananaReward` is not null, the accessories (`GET /accessories`), the claim, and in the Profile `PUT /me/avatar/accessory`; draw the avatar from `avatar.base` and `avatar.accessory` of `GET /me` (base avatar and overlay, default blue for now). Do not draw or count bananas in the app.

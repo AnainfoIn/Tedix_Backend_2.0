@@ -45,6 +45,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 027 | Banana Rewards: `avatar_accessories` and `banana_rewards` (accessories won after Lessons) | not applied yet | not applied yet |
 | 028 | Shadow display: `shadows.display_pattern` / `display_line` and `session_shadow_displays` (the Shadow a session shows) | not applied yet | not applied yet |
 | 029 | XP history index: a student's XP by date (one index, nothing else) | not applied yet | not applied yet |
+| 030 | Premium grants: why and until when a student has Paid Premium, and the billing audit log | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1621,3 +1622,52 @@ No restart is needed. Undo: `down.sql` (drops the index).
 `check-before`, `up` as a user who does not own the table (refused), `up`, `verify`, a second `up` (refused), `down`, `up` again, on a throwaway
 database. `test/stats.e2e-spec.ts`: the same numbers with and without the index. Speed, synthetic data (2.5 million XP rows, a student
 with 4,400 sessions): `GET /me/stats` about 100 ms with it, 320 ms without. Not yet run on a copy of the Dev or prod data.
+
+## 030 Premium grants
+
+Two new tables for the subscriptions (phase 1; APP_API.md "Premium"). **Additive**: no existing table or row changes, and Rails does not see them.
+
+- `premium_grants`: one row per reason for Paid Premium (`subscription`, `gift`, `prize`, `legacy`), with its start and end. The same
+  subscription or prize (`source`, `source_ref`) can give Premium only once.
+- `billing_audit_log`: who changed what about Premium and billing, with the values before and after. The database refuses to change or
+  delete a row.
+
+**Nobody gains or loses Premium when it is applied.** An account with `payment_premium` and no grant keeps its Paid Premium. When such an
+account gets its first grant, the API first records what it had as a `legacy` grant without an end, so a subscription that ends later
+cannot take it away. `accounts.payment_premium` stays as the summary for analytics, notifications and lists; the API writes it only for
+accounts with a grant.
+
+**The API works without it**, as before (`payment_premium` and the XP).
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/030-premium-grants
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-030-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | the owner of accounts | t | t | user; then the accounts and how many have Paid Premium
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the owner of accounts; as another user than the API's: then also the GRANTs below)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): t | 5 | 2 | t; then the same two numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself (no DELETE on purpose: grants are ended, never deleted):
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON premium_grants TO tedix;
+GRANT SELECT, INSERT ON billing_audit_log TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE premium_grants_id_seq, billing_audit_log_id_seq TO tedix;
+```
+
+No restart is needed. Undo: `down.sql`, only while no grant is recorded (it refuses otherwise). Restart the API after an undo.
+
+### How it was tested
+
+`check-before`, `up` as a user without the rights (refused), `up`, `verify` without and with the grants, a second `up` (refused), `down`, `up`
+again, on a throwaway database with the Rails schema. `test/premium.e2e-spec.ts`: every account identical before and after, the same
+answers of the API, legacy Premium kept after a subscription ends, grants that start and run out, the same subscription confirmed five
+times at once, the audit log. `test/campaign-arena.e2e-spec.ts`: both arenas with grants. Not yet run on a copy of the Dev or prod data.
