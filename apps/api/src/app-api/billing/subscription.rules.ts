@@ -4,7 +4,7 @@ import type { StripePrice } from './catalogue.rules';
 export type StripeSubscriptionStatus = 'incomplete' | 'incomplete_expired' | 'trialing' | 'active' | 'past_due' | 'canceled' | 'unpaid' | 'paused';
 export interface StripeInvoice {
   id: string; object: 'invoice'; status: 'draft' | 'open' | 'paid' | 'uncollectible' | 'void' | null; currency: string; subtotal: number; total: number; amount_paid: number; billing_reason: string | null; created: number;
-  number: string | null; status_transitions: { paid_at: number | null } | null; parent: { type: string; subscription_details: { subscription: string | { id: string } } | null } | null;
+  number: string | null; status_transitions: { paid_at: number | null; finalized_at?: number | null } | null; parent: { type: string; subscription_details: { subscription: string | { id: string } } | null } | null;
 }
 export interface StripeSubscription {
   id: string; object: 'subscription'; status: StripeSubscriptionStatus; livemode: boolean; customer: string | { id: string }; metadata: Record<string, string>; currency: string; cancel_at: number | null; cancel_at_period_end: boolean;
@@ -27,10 +27,18 @@ export const OPEN_STATUSES: StripeSubscriptionStatus[] = ['incomplete', 'trialin
 export const isOpen = (status: string) => (OPEN_STATUSES as string[]).includes(status);
 
 /**
- * How long Premium stays after the end of a period that renews. Stripe charges the renewal about an hour after the period has begun, and up
- * to 72 hours later when its messages are not answered (docs.stripe.com/billing/subscriptions/webhooks): a student who pays never has a gap.
+ * Three different reasons for Premium around a renewal. Each needs an answer of Stripe about the subscription and its invoice; a message, or
+ * a message that did not come, is never one.
+ * 1. paid: until the paid period ends. When it renews, plus RENEWAL_CHECK_MS: the time to ask Stripe what happened, not a grace period.
+ * 2. renewal_check: Stripe says that the subscription is active and its renewal was not charged yet. Usually about an hour; up to 72 when a
+ *    webhook address of the account does not answer invoice.created (docs.stripe.com/billing/subscriptions/webhooks). Never longer.
+ * 3. grace: Stripe says that the renewal was refused (past_due). For the days set in Admin, from the first refusal.
  */
-export const RENEWAL_MARGIN_MS = 72 * 3_600_000;
+export const RENEWAL_CHECK_MS = 3_600_000;
+export const RENEWAL_WAIT_MS = 72 * 3_600_000;
+export const DEFAULT_GRACE_DAYS = 7;
+export const MAX_GRACE_DAYS = 30;
+export type AccessPhase = 'paid' | 'renewal_check' | 'grace';
 
 /** Why an admin should look at a subscription. The first group gives no Premium by itself. */
 export const REVIEW = {
@@ -42,25 +50,42 @@ export const REVIEW = {
 } as const;
 export type Review = keyof typeof REVIEW;
 
-export type Access = { do: 'open'; until: Date } | { do: 'keep' } | { do: 'end'; reason: string };
+export type Access =
+  | { do: 'open'; until: Date; paidUntil: Date }
+  | { do: 'wait'; until: Date }
+  | { do: 'grace'; since: Date }
+  | { do: 'keep' }
+  | { do: 'end'; reason: string };
 
 const at = (seconds: number) => new Date(seconds * 1000);
 
 /**
- * What a subscription means for Paid Premium:
- * - active and its latest invoice paid: open, until the period ends (with the margin when it renews);
- * - active with an invoice on its way, late (past_due), or the first payment open: as it is. What was paid for stays, nothing more is given;
- * - ended with its last period paid, also when somebody cancelled it at once in Stripe: until that period ends. Paid time is never taken away;
- * - ended without paying, unpaid after every try, paused, or never paid: ends now.
+ * What a subscription, as Stripe answers now, means for Paid Premium:
+ * - `open`: active and its latest invoice paid; also ended with its last period paid (somebody cancelled it at once): paid time is never taken away;
+ * - `wait`: active, and the renewal still waits to be charged. The caller gives it only to a subscription that was paid before;
+ * - `grace`: the renewal was refused;
+ * - `keep`: nothing new is given and nothing is taken (the first payment is open, or a case that is not one of these);
+ * - `end`: ended without paying, unpaid after every try, paused, or never paid.
  */
-export function accessOf(s: Pick<StripeSubscription, 'status' | 'cancel_at' | 'cancel_at_period_end'>, periodEnd: Date, invoicePaid: boolean): Access {
-  if (s.status === 'active' && invoicePaid) {
+export function accessOf(s: Pick<StripeSubscription, 'status' | 'cancel_at' | 'cancel_at_period_end' | 'items'>, invoice: StripeInvoice | null, now = Date.now()): Access {
+  const period = s.items.data[0];
+  const periodEnd = at(period.current_period_end);
+  const paid = invoice?.status === 'paid';
+  if (s.status === 'active' && paid) {
     const cancelAt = s.cancel_at ? at(s.cancel_at) : null;
-    if (s.cancel_at_period_end || (cancelAt && cancelAt <= periodEnd)) return { do: 'open', until: cancelAt && cancelAt < periodEnd ? cancelAt : periodEnd };
-    return { do: 'open', until: new Date(periodEnd.getTime() + RENEWAL_MARGIN_MS) };
+    if (s.cancel_at_period_end || (cancelAt && cancelAt <= periodEnd)) {
+      const until = cancelAt && cancelAt < periodEnd ? cancelAt : periodEnd;
+      return { do: 'open', until, paidUntil: until };
+    }
+    // The paid period is over and Stripe has not started the next one yet.
+    if (periodEnd.getTime() <= now) return { do: 'wait', until: new Date(periodEnd.getTime() + RENEWAL_WAIT_MS) };
+    return { do: 'open', until: new Date(periodEnd.getTime() + RENEWAL_CHECK_MS), paidUntil: periodEnd };
   }
-  if (s.status === 'canceled' && invoicePaid) return { do: 'open', until: periodEnd };
+  if (s.status === 'canceled' && paid) return { do: 'open', until: periodEnd, paidUntil: periodEnd };
   if (s.status === 'canceled' || s.status === 'unpaid' || s.status === 'paused' || s.status === 'incomplete_expired') return { do: 'end', reason: `Subscription ${s.status}` };
+  if (invoice?.billing_reason !== 'subscription_cycle' || paid) return { do: 'keep' };
+  if (s.status === 'past_due') return { do: 'grace', since: invoice.status_transitions?.finalized_at ? at(invoice.status_transitions.finalized_at) : at(period.current_period_start) };
+  if (s.status === 'active' && (invoice.status === 'draft' || invoice.status === 'open')) return { do: 'wait', until: new Date(period.current_period_start * 1000 + RENEWAL_WAIT_MS) };
   return { do: 'keep' };
 }
 
@@ -74,14 +99,15 @@ export function matchesPrice(s: StripeSubscription, invoice: StripeInvoice | nul
 }
 
 /** What the student sees. */
-export const SUBSCRIPTION_STATES = ['none', 'processing', 'active', 'cancelling', 'payment_problem', 'checking', 'ended'] as const;
+export const SUBSCRIPTION_STATES = ['none', 'processing', 'active', 'renewing', 'cancelling', 'payment_problem', 'checking', 'ended'] as const;
 export type SubscriptionState = (typeof SUBSCRIPTION_STATES)[number];
-export function stateOf(r: { status: string; cancel_at: Date | null; review_reason: string | null; activated_at: Date | null }): SubscriptionState {
+export function stateOf(r: { status: string; cancel_at: Date | null; review_reason: string | null; activated_at: Date | null; access_phase?: string | null }): SubscriptionState {
   if (!isOpen(r.status)) return 'ended';
   if (r.review_reason && r.review_reason !== 'duplicate') return 'checking';
   if (r.status === 'past_due' || r.status === 'unpaid' || r.status === 'paused') return 'payment_problem';
   if (r.status === 'incomplete' || !r.activated_at) return 'processing';
-  return r.cancel_at ? 'cancelling' : 'active';
+  if (r.cancel_at) return 'cancelling';
+  return r.access_phase === 'renewal_check' ? 'renewing' : 'active';
 }
 
 /**

@@ -21,6 +21,21 @@ export class BillingSubscribersController {
     return { data: await this.service.subscribers({ page, view }) };
   }
 
+  @Get('settings')
+  @RequirePermission('read', 'billing')
+  @ApiOperation({ summary: 'The settings of the subscriptions' })
+  async settings() {
+    return { data: await this.service.settings() };
+  }
+
+  @Post('settings')
+  @HttpCode(200)
+  @RequirePermission('manage', 'billing')
+  @ApiOperation({ summary: 'Change them: { graceDays: 0 to 30 }, the days paid Premium stays after a refused renewal. Running grace periods keep their date' })
+  async saveSettings(@CurrentAdmin() admin: AuthenticatedAdmin, @Body() body: Record<string, unknown>) {
+    return { data: await this.service.saveSettings(admin.id, body ?? {}) };
+  }
+
   @Get('test-accounts')
   @RequirePermission('read', 'billing')
   @ApiOperation({ summary: 'The accounts that see the prices for test accounts (ZeroTest)' })

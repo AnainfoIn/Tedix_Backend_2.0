@@ -48,6 +48,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 030 | Premium grants: why and until when a student has Paid Premium, and the billing audit log | not applied yet | not applied yet |
 | 031 | Stripe catalogue: a copy of the Stripe products and prices, which prices are on sale, the readings, the inbox of Stripe messages (needs 030) | not applied yet | not applied yet |
 | 032 | Buying Premium: Stripe customers, payment pages, subscriptions, invoices, the list of test accounts (needs 030 and 031) | not applied yet | not applied yet |
+| 033 | Payment problems: why a subscription gives Premium now, the grace period after a refused renewal and its length (needs 032) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1763,3 +1764,40 @@ No restart is needed. Undo: `down.sql`, only while nothing was bought (it refuse
 `down`, `up` again, on a throwaway database with the Rails schema. `test/stripe-purchases.e2e-spec.ts`: a simulated Stripe that answers as its
 documentation says and fails the test on any write other than a customer or a payment page. **Not yet run against the real Stripe account**, or on a
 copy of the Dev or prod data.
+
+## 033 Payment problems
+
+Six new columns on `billing_subscriptions` and one new table for a renewal that is not paid (phase 5; APP_API.md "Around a renewal"). **Needs 032.**
+**Additive**: no existing value changes, nobody's Premium changes, nothing is sent to Stripe.
+
+- `access_phase`, `paid_until`: why the subscription gives Premium now (`paid`, `renewal_check`, `grace`), and until when it was paid.
+- `grace_started_at`, `grace_until`, and when its two emails were sent.
+- `billing_settings`: one row, `grace_days` = 7; changed in Admin > Subscriptions > Settings.
+
+**The API works without it, except buying**, which stays closed: a refused renewal could not be told from one that waits.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/033-payment-problems
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-033-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | t | user; then four numbers
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the owner of billing_subscriptions)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): 6 | 7 | t; then the same four numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself: `GRANT SELECT, UPDATE ON billing_settings TO tedix;`
+
+No restart is needed. Undo: `down.sql`, only while no renewal was ever refused. Restart the API after an undo.
+
+### How it was tested
+
+`check-before`, `up` without 032 (refused), `up` as a user without the rights (refused), `up`, `verify` without and with the grant, a second `up` (refused),
+`down`, `up` again, on a throwaway database with the Rails schema. `test/stripe-purchases.e2e-spec.ts`: a renewal that waits, one that is refused, late and
+wrong messages, a Stripe that does not answer, a changed setting. Not yet run against the real Stripe account, or on a copy of the Dev or prod data.

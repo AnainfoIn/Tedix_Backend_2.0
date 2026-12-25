@@ -3,6 +3,7 @@ import { ANALYTICS_PAGES } from './analytics/pages';
 import TranslateIcon from '@mui/icons-material/Translate';
 import CreditCardIcon from '@mui/icons-material/CreditCard';
 import PeopleOutlineIcon from '@mui/icons-material/PeopleOutline';
+import TuneIcon from '@mui/icons-material/Tune';
 import ScienceOutlinedIcon from '@mui/icons-material/ScienceOutlined';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
@@ -76,6 +77,7 @@ const SECTION_ENTRIES: Array<[string, Entry[]]> = [
     { route: '/billing/subscribers', label: 'Subscribers', icon: <PeopleOutlineIcon />, permission: 'billing', priority: 1 },
     { route: '/billing/catalogue', label: 'Products & prices', icon: <CreditCardIcon />, permission: 'billing', priority: 2 },
     { route: '/billing/test-accounts', label: 'Test accounts', icon: <ScienceOutlinedIcon />, permission: 'billing', priority: 3 },
+    { route: '/billing/settings', label: 'Settings', icon: <TuneIcon />, permission: 'billing', priority: 4 },
   ]],
 ];
 /** What "More" lists: the sections, then (when switched on) the other old groups. */

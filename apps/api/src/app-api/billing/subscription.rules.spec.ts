@@ -1,4 +1,4 @@
-import { accessOf, cancelHow, cardOf, checkoutLocale, matchesPrice, RENEWAL_MARGIN_MS, resumable, stateOf, StripeInvoice, StripeSubscription } from './subscription.rules';
+import { accessOf, cancelHow, cardOf, checkoutLocale, matchesPrice, RENEWAL_CHECK_MS, RENEWAL_WAIT_MS, resumable, stateOf, StripeInvoice, StripeSubscription } from './subscription.rules';
 import { encodeForm, StripeWriter } from './stripe-writer';
 import { PRICE } from './catalogue.rules.fixture';
 
@@ -6,25 +6,46 @@ const END = new Date('2027-12-25T10:00:00Z');
 const seconds = (d: Date) => d.getTime() / 1000;
 
 describe('what a Stripe subscription means for Premium', () => {
-  const of = (status: StripeSubscription['status'], paid: boolean, more: Partial<StripeSubscription> = {}) => accessOf({ status, cancel_at: null, cancel_at_period_end: false, ...more }, END, paid);
+  const START = new Date('2026-12-25T10:00:00Z');
+  const before = START.getTime() + 1000;
+  const of = (status: StripeSubscription['status'], invoice: Partial<StripeInvoice> | null, more: Partial<StripeSubscription> = {}, now = before) =>
+    accessOf({ status, cancel_at: null, cancel_at_period_end: false, items: { data: [{ current_period_start: seconds(START), current_period_end: seconds(END) }], has_more: false }, ...more } as StripeSubscription, invoice as StripeInvoice | null, now);
+  const paid = { status: 'paid', billing_reason: 'subscription_cycle' } as const;
+  const renewal = (status: 'draft' | 'open' | 'void' | 'uncollectible', finalized: Date | null = null) => ({ status, billing_reason: 'subscription_cycle', status_transitions: { paid_at: null, finalized_at: finalized && seconds(finalized) } });
+  const plus = (d: Date, ms: number) => new Date(d.getTime() + ms);
 
-  it('paid and renewing: until the period ends, with room for a late renewal', () => {
-    expect(of('active', true)).toEqual({ do: 'open', until: new Date(END.getTime() + RENEWAL_MARGIN_MS) });
+  it('paid and renewing: the paid period, and one hour to ask Stripe about the renewal. Never 72 hours in advance', () => {
+    expect(of('active', paid)).toEqual({ do: 'open', until: plus(END, RENEWAL_CHECK_MS), paidUntil: END });
+    expect(RENEWAL_CHECK_MS).toBe(3_600_000);
   });
   it('renewal off: exactly until the period ends, or the earlier date chosen in Stripe', () => {
-    expect(of('active', true, { cancel_at_period_end: true })).toEqual({ do: 'open', until: END });
-    expect(of('active', true, { cancel_at: seconds(END) })).toEqual({ do: 'open', until: END });
+    expect(of('active', paid, { cancel_at_period_end: true })).toEqual({ do: 'open', until: END, paidUntil: END });
+    expect(of('active', paid, { cancel_at_period_end: true }, END.getTime() + 60_000)).toEqual({ do: 'open', until: END, paidUntil: END });
     const earlier = new Date('2027-06-01T00:00:00Z');
-    expect(of('active', true, { cancel_at: seconds(earlier) })).toEqual({ do: 'open', until: earlier });
-    // Ends only after a later renewal: it still renews.
-    expect(of('active', true, { cancel_at: seconds(new Date('2029-01-01')) })).toEqual({ do: 'open', until: new Date(END.getTime() + RENEWAL_MARGIN_MS) });
+    expect(of('active', paid, { cancel_at: seconds(earlier) })).toMatchObject({ do: 'open', until: earlier });
+    expect(of('active', paid, { cancel_at: seconds(new Date('2029-01-01')) })).toMatchObject({ until: plus(END, RENEWAL_CHECK_MS) });
   });
-  it('not paid yet, or late: nothing is given and nothing is taken', () => {
-    for (const [status, paid] of [['active', false], ['past_due', false], ['incomplete', false], ['trialing', true]] as const) expect(of(status, paid)).toEqual({ do: 'keep' });
+  it('waits only while Stripe says that the renewal was not charged yet, 72 hours from its date at most', () => {
+    expect(of('active', renewal('draft'))).toEqual({ do: 'wait', until: plus(START, RENEWAL_WAIT_MS) });
+    expect(of('active', renewal('open', START))).toEqual({ do: 'wait', until: plus(START, RENEWAL_WAIT_MS) });
+    // Asked again days later: still counted from the same date.
+    expect(of('active', renewal('draft'), {}, START.getTime() + 5 * 86_400_000)).toEqual({ do: 'wait', until: plus(START, RENEWAL_WAIT_MS) });
+    // The period is over and Stripe has not started the next one.
+    expect(of('active', paid, {}, END.getTime())).toEqual({ do: 'wait', until: plus(END, RENEWAL_WAIT_MS) });
+  });
+  it('grace only after Stripe says that the renewal was refused, from the refusal', () => {
+    const refused = plus(START, 3_700_000);
+    expect(of('past_due', renewal('open', refused))).toEqual({ do: 'grace', since: refused });
+    expect(of('past_due', renewal('uncollectible', refused))).toEqual({ do: 'grace', since: refused });
+    expect(of('past_due', renewal('open'))).toEqual({ do: 'grace', since: START });
+  });
+  it('not a renewal, or none of these: nothing is given and nothing is taken', () => {
+    const first = { status: 'open', billing_reason: 'subscription_create' } as const;
+    for (const [status, invoice] of [['active', first], ['past_due', first], ['incomplete', first], ['active', null], ['past_due', null], ['past_due', paid], ['trialing', paid], ['active', renewal('void')], ['active', { ...renewal('open'), billing_reason: 'manual' }]] as const) expect(of(status, invoice)).toEqual({ do: 'keep' });
   });
   it('ended: paid time stays, unpaid time does not', () => {
-    expect(of('canceled', true)).toEqual({ do: 'open', until: END });
-    for (const status of ['canceled', 'unpaid', 'paused', 'incomplete_expired'] as const) expect(of(status, false)).toEqual({ do: 'end', reason: `Subscription ${status}` });
+    expect(of('canceled', paid)).toEqual({ do: 'open', until: END, paidUntil: END });
+    for (const status of ['canceled', 'unpaid', 'paused', 'incomplete_expired'] as const) expect(of(status, renewal('open'))).toEqual({ do: 'end', reason: `Subscription ${status}` });
   });
 });
 
@@ -53,6 +74,8 @@ describe('what the student sees', () => {
   it('names every state', () => {
     expect(row('active')).toBe('active');
     expect(row('active', { cancel_at: END })).toBe('cancelling');
+    expect(row('active', { access_phase: 'renewal_check' })).toBe('renewing');
+    expect(row('past_due', { access_phase: 'grace' })).toBe('payment_problem');
     expect(row('active', { activated_at: null })).toBe('processing');
     expect(row('incomplete', { activated_at: null })).toBe('processing');
     expect(row('past_due')).toBe('payment_problem');

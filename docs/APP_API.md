@@ -598,7 +598,8 @@ Off until `BILLING_CHECKOUT_ENABLED=true`, both Stripe settings are there and an
 | `GET /billing/plans` | `available`, and the plans this student can buy: `id`, `name`, `amount`, `currency`, `interval`, `free`, `testAccountsOnly` |
 | `POST /me/subscription/checkout` `{planId, confirmAlreadyPremium?}` | A payment page: send the browser to `url`. Again: the same page while it is open (one hour). `409 SUBSCRIPTION_EXISTS`, `CHECKOUT_PROCESSING`, `ALREADY_PREMIUM` (tell the student, then `confirmAlreadyPremium: true`), `404 PLAN_NOT_AVAILABLE`, `502 STRIPE_UNAVAILABLE`, `503 CHECKOUT_NOT_AVAILABLE` |
 | `GET /me/subscription/checkout/{id}` | After the page: `status` `open`, `processing`, `completed`, `failed`, `expired`, `review` |
-| `GET /me/subscription` | `state` `none`, `processing`, `active`, `cancelling`, `payment_problem`, `checking`, `ended`; `plan`, `startedAt`, `renewsAt`, `endsAt`, and `actions` (`cancel`, `resume`, `changeCard`: which buttons to show) |
+| `GET /me/subscription` | `state` `none`, `processing`, `active`, `renewing`, `cancelling`, `payment_problem`, `checking`, `ended`; `plan`, `startedAt`, `renewsAt`, `endsAt`, `payment`, and `actions` (`cancel`, `resume`, `changeCard`: which buttons to show) |
+| `GET`, `POST /admin/api/billing/settings` `{graceDays}` | The days of the grace period |
 | `GET /admin/api/billing/subscribers` `?page&view=review` | Who bought what, and what needs attention (read-only) |
 | `GET`, `POST /admin/api/billing/test-accounts` `{account}`; `POST .../{accountId}/remove` | The accounts that see the prices for test accounts (ZeroTest) |
 
@@ -608,17 +609,32 @@ the page, and every 5 minutes for pages without an answer. Reading twice, late o
 
 | In Stripe | Premium |
 | --- | --- |
-| Active and paid | until the end of the period, and 72 hours for the renewal to be charged |
+| Active and paid | until the end of the period (see "Around a renewal") |
 | Renewal switched off | until the end of the paid period |
 | Cancelled at once | until the end of the period already paid |
-| Payment on its way, or a renewal refused | as it was: nothing new is given, the paid time stays |
+| First payment on its way | nothing yet |
+| Renewal not charged yet, or refused | see "Around a renewal" |
 | Unpaid after every try, paused, never paid | ends now. Premium from elsewhere (a gift, `legacy`, 1,000 XP) stays |
 | Another price or amount, a discount, or made directly in Stripe | none; the student sees `checking`, Admin > Subscribers says why |
 
-**Why 72 hours.** When a period ends Stripe starts the next one, makes its invoice, and charges it about an hour later; up to 72 hours later when a webhook
-address of the account does not answer `invoice.created` (docs.stripe.com/billing/subscriptions/webhooks). Without the margin a student who pays would lose
-Premium in between. It is not free time: when the payment arrives, Premium moves to the end of the **new** period plus 72 hours, always counted from Stripe's
-date. Renewal off: no margin. Show students the dates of `GET /me/subscription`; `paid.until` of `GET /me/premium` includes the margin.
+### Around a renewal: three different things
+
+Each needs an **answer of Stripe** about the subscription and its invoice. A message, or a message that did not come, opens and extends nothing: it only makes the
+server ask. When Stripe does not answer, nothing is given.
+
+| `access_phase` | Stripe says | Premium |
+| --- | --- | --- |
+| `paid` | `active`, the invoice is paid | to the end of the paid period. When it renews, one hour more: the time to ask Stripe what happened to the renewal |
+| `renewal_check` | `active`, and the invoice of the renewal is not charged yet (`draft` or `open`) | 72 hours from the renewal date at most. **Not a grace period**: nothing was refused, no email. Usually an hour; Stripe waits up to 72 when a webhook address of the account does not answer `invoice.created` (docs.stripe.com/billing/subscriptions/webhooks) |
+| `grace` | `past_due`: the renewal was refused | the days set in Admin > Subscriptions > Settings (7 by default, 0 to 30), from the **first** refusal. Later tries and later invoices do not start it again; only a payment does |
+
+- The regular check (every 5 minutes) asks as soon as a period is over, then every hour while the renewal is not settled.
+- A subscription that was never paid gets neither. Paid time is never shortened. Stripe's `unpaid`, `canceled` and `paused` end it, also inside the grace period:
+  Stripe's own retry time (Billing > Revenue recovery) should not be shorter than the grace days.
+- The end of a grace period is fixed when it starts: a new setting never changes a date a student was told. Emails: when it starts and when it has ended, once.
+- `GET /me/subscription`: `renewing`, and `payment_problem` with `payment.premiumUntil` and `payment.invoiceId` (its page: `GET /me/subscription/invoices/{id}`).
+  Show these dates, not `paid.until` of `GET /me/premium`.
+- Buying needs DB change 033.
 
 **What is written to Stripe**: `StripeWriter` can create a customer (email and account number only), open or close a payment page, and on a subscription
 switch the renewal, set the card, or end it. It cannot change products, prices, amounts, periods, discounts, invoices or refunds.
@@ -652,7 +668,7 @@ They work also while buying is switched off. A subscription of the previous app 
 **Deleting the account** (`POST /me/delete`): renewal off first; then `409 PREMIUM_REMAINING` with `errors.until`; tell the student, send `endPremium: true`: the
 subscription ends in Stripe, and only then the account is deleted. An admin can delete it once the subscription has ended.
 
-Not yet: emails and days left for late payments (phase 5), price changes (phase 6), cancelling by an admin and refunds (phase 7).
+Not yet: bank disputes and blocked accounts (rest of phase 5), price changes (phase 6), cancelling by an admin and refunds (phase 7).
 
 ## Stats (average grade and activity)
 
@@ -1461,7 +1477,7 @@ Counters are in memory (one server).
 - Collection (new, see "Collection"): `GET /collection` replaces Rails `shields` and `shadows` (locked items no longer carry their name, text or image), `POST /shields/{id}/claim` replaces `shields/:id/unlock`, `POST /shields/{id}/activate` replaces `shields/:id/activate`.
 - Premium (new, see "Premium"): the plan card and the benefits from `GET /me/premium`. Show a limit only for the two arenas: no other feature has one.
 - Buying Premium (new, see "Buying Premium"): the plans from `GET /billing/plans` (no price or Stripe id in the app), the button opens `url`. On the page Stripe returns to (`/Subscription?checkout=<id>&result=...`) ask `GET /me/subscription/checkout/{id}` every 3 seconds for about a minute: **never open Premium because of `result`**. Stripe's card form and publishable key leave the app.
-- Living with a subscription (new, see that section): one switch "Renewal", shown as `actions` of `GET /me/subscription` says; the goodbye text says that Premium stays until `endsAt`; the card and "Change card" (on `?card=success` call `card/confirm`); the invoices, with the link asked for when tapped. Delete account: handle `PREMIUM_REMAINING`.
+- Living with a subscription (new, see that section): one switch "Renewal", shown as `actions` of `GET /me/subscription` says; the goodbye text says that Premium stays until `endsAt`; the card and "Change card" (on `?card=success` call `card/confirm`); the invoices, with the link asked for when tapped. Delete account: handle `PREMIUM_REMAINING`. `payment_problem`: "Premium stays until `payment.premiumUntil`", with "Change card" and "Pay now" (the invoice's page).
 - Stats (new, see "Stats"): the Collection tab's average grade from `GET /me/stats/overview`, "Detailed stats" from `GET /me/stats` with `period` and `date` (the arrows use `navigation`). Give `trend` `down` and `same` and the `null` values their own look; the prototype shows only "up".
 - Shadow display (new, see "Shadow display"): in the Weekly Challenge show the Shadow of `shadowDisplay` as its `pattern` says (five patterns). Separate from the Shadow reward.
 - Banana Rewards (new, see "Banana Rewards"): the Banana icon on the Lesson's result screen when `session.bananaReward` is not null, the accessories (`GET /accessories`), the claim, and in the Profile `PUT /me/avatar/accessory`; draw the avatar from `avatar.base` and `avatar.accessory` of `GET /me` (base avatar and overlay, default blue for now). Do not draw or count bananas in the app.

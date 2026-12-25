@@ -1,9 +1,11 @@
-import { ConflictException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { throwIfErrors } from '../../common/validation-error';
+import { AppEnv } from '../../config/env';
+import { APP_ENV } from '../../config/env.module';
 import { PrismaService } from '../../prisma/prisma.service';
 import { amountText } from '../../app-api/billing/catalogue.rules';
 import { SubscriptionSyncService } from '../../app-api/billing/subscription-sync.service';
-import { OPEN_STATUSES, Review, REVIEW, stateOf } from '../../app-api/billing/subscription.rules';
+import { DEFAULT_GRACE_DAYS, MAX_GRACE_DAYS, OPEN_STATUSES, Review, REVIEW, stateOf } from '../../app-api/billing/subscription.rules';
 import { recordAudit } from '../../app-api/entitlements/billing-audit';
 
 const PER_PAGE = 50;
@@ -14,6 +16,7 @@ export class BillingSubscribersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly sync: SubscriptionSyncService,
+    @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
   async subscribers(query: { page?: string; view?: string }) {
@@ -22,8 +25,8 @@ export class BillingSubscribersService {
     const review = query.view === 'review';
     const livemode = this.sync.livemode();
     const [items, [counts]] = await Promise.all([
-      this.prisma.$queryRaw<{ id: bigint; account_id: bigint; email: string; user_name: string | null; stripe_id: string; status: string; cancel_at: Date | null; review_reason: Review | null; activated_at: Date | null; started_at: Date | null; current_period_end: Date | null; ended_at: Date | null; product: string | null; unit_amount: bigint | null; currency: string | null; recurring_interval: string | null; interval_count: number | null; paid: bigint | null; invoices: bigint }[]>`
-        SELECT s.id, s.account_id, a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS user_name, s.stripe_id, s.status, s.cancel_at, s.review_reason, s.activated_at, s.started_at,
+      this.prisma.$queryRaw<{ id: bigint; account_id: bigint; email: string; user_name: string | null; stripe_id: string; status: string; cancel_at: Date | null; review_reason: Review | null; activated_at: Date | null; started_at: Date | null; current_period_end: Date | null; ended_at: Date | null; product: string | null; unit_amount: bigint | null; currency: string | null; recurring_interval: string | null; interval_count: number | null; paid: bigint | null; invoices: bigint; access_phase: string | null; grace_until: Date | null }[]>`
+        SELECT to_jsonb(s) ->> 'access_phase' AS access_phase, (to_jsonb(s) ->> 'grace_until')::timestamptz AS grace_until, s.id, s.account_id, a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS user_name, s.stripe_id, s.status, s.cancel_at, s.review_reason, s.activated_at, s.started_at,
                s.current_period_end, s.ended_at, b.name AS product, p.unit_amount, p.currency, p.recurring_interval, p.interval_count,
                (SELECT SUM(amount_paid)::bigint FROM billing_invoices WHERE subscription_id = s.id) AS paid, (SELECT COUNT(*) FROM billing_invoices WHERE subscription_id = s.id AND status = 'paid') AS invoices
         FROM billing_subscriptions s JOIN accounts a ON a.id = s.account_id LEFT JOIN billing_prices p ON p.id = s.price_id LEFT JOIN billing_products b ON b.id = p.product_id
@@ -34,11 +37,31 @@ export class BillingSubscribersService {
       ready: true, total: Number(counts.total), needsAttention: Number(counts.review), page, perPage: PER_PAGE,
       items: items.map((r) => ({
         id: Number(r.id), accountId: Number(r.account_id), email: r.email, userName: r.user_name, stripeId: r.stripe_id, state: stateOf(r), stripeStatus: r.status, startedAt: r.started_at, periodEnd: r.current_period_end, cancelAt: r.cancel_at,
-        endedAt: r.ended_at, review: r.review_reason ? { code: r.review_reason, text: REVIEW[r.review_reason] ?? r.review_reason } : null,
+        endedAt: r.ended_at, graceUntil: r.grace_until, review: r.review_reason ? { code: r.review_reason, text: REVIEW[r.review_reason] ?? r.review_reason } : null,
         plan: r.product && r.currency ? { name: r.product, amount: amountText(Number(r.unit_amount), r.currency), currency: r.currency.toUpperCase(), interval: r.recurring_interval, intervalCount: r.interval_count } : null,
         paid: r.currency ? amountText(Number(r.paid ?? 0), r.currency) : null, paidInvoices: Number(r.invoices),
       })),
     };
+  }
+
+  async settings() {
+    const ready = await this.sync.readyToSell();
+    const [s] = ready ? await this.prisma.$queryRaw<{ grace_days: number; updated_at: Date; by: string | null }[]>`SELECT s.grace_days, s.updated_at, u.email AS by FROM billing_settings s LEFT JOIN admin_users u ON u.id = s.updated_by` : [];
+    return { ready, graceDays: s?.grace_days ?? DEFAULT_GRACE_DAYS, maxGraceDays: MAX_GRACE_DAYS, updatedAt: s?.by ? s.updated_at : null, updatedBy: s?.by ?? null, buyingEnabled: this.env.billing.checkoutEnabled };
+  }
+
+  /** For grace periods that start from now on. One that runs keeps the date the student was told. */
+  async saveSettings(adminId: bigint, body: Record<string, unknown>) {
+    if (!(await this.sync.readyToSell())) throw new ServiceUnavailableException('Database change 033 is not applied yet (docs/DB_CHANGES.md)');
+    const days = body.graceDays;
+    throwIfErrors({ graceDays: typeof days === 'number' && Number.isInteger(days) && days >= 0 && days <= MAX_GRACE_DAYS ? [] : [`Enter a whole number of days, 0 to ${MAX_GRACE_DAYS}`] });
+    await this.prisma.$transaction(async (tx) => {
+      const [before] = await tx.$queryRaw<{ grace_days: number }[]>`SELECT grace_days FROM billing_settings FOR UPDATE`;
+      if (before.grace_days === days) return;
+      await tx.$executeRaw`UPDATE billing_settings SET grace_days = ${days as number}, updated_by = ${adminId}, updated_at = now()`;
+      await recordAudit(tx, { actor: { type: 'admin', id: adminId }, action: 'settings.changed', target: { type: 'billing_settings', id: 1n }, before: { graceDays: before.grace_days }, after: { graceDays: days } });
+    });
+    return this.settings();
   }
 
   async testAccounts() {

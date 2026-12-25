@@ -18,13 +18,20 @@ export const plansSchema = z.object({
 });
 export const subscriptionSchema = z.object({
   state: z.enum(SUBSCRIPTION_STATES).meta({
-    description: '`none`; `processing`: the first payment is on its way; `active`: it renews; `cancelling`: renewal is off, Premium until `endsAt`; `payment_problem`: a renewal was not paid; `checking`: an admin is looking at it; `ended`',
+    description: '`none`; `processing`: the first payment is on its way; `active`: it renews; `renewing`: the paid period is over and Stripe has not charged the renewal yet, Premium stays; `cancelling`: renewal is off, Premium until `endsAt`; `payment_problem`: the renewal was refused, see `payment`; `checking`: an admin is looking at it; `ended`',
     example: 'active',
   }),
   plan: planSchema.nullable(),
   startedAt: z.string().nullable().meta({ format: 'date-time' }),
   renewsAt: z.string().nullable().meta({ format: 'date-time', description: 'The next charge; `active` only' }),
   endsAt: z.string().nullable().meta({ format: 'date-time', description: '`cancelling`: Premium stays until then; `ended`: when it ended' }),
+  payment: z
+    .object({
+      premiumUntil: z.string().nullable().meta({ format: 'date-time', description: 'The grace period: paid Premium stays until then (in the past: it has ended). Paying opens it again', example: '2027-01-01T15:31:00.000Z' }),
+      invoiceId: z.number().int().nullable().meta({ description: 'The unpaid invoice: GET /me/subscription/invoices/{id} gives the page to pay it', example: 14 }),
+    })
+    .nullable()
+    .meta({ description: 'Only with `payment_problem`' }),
   actions: z.object({
     cancel: z.boolean().meta({ description: 'Show "Turn renewal off"', example: true }),
     resume: z.boolean().meta({ description: 'Show "Turn renewal on"', example: false }),
@@ -82,8 +89,8 @@ const CARD = { type: 'card', brand: 'visa', last4: '4242', expiryMonth: 8, expir
 const PAGE = { id: '5f0c3a52-6c0e-4b51-9a5d-0c4a6f0e8a11', planId: 2, expiresAt: '2026-12-25T15:30:00.000Z' };
 export const CHECKOUT_EXAMPLES = {
   plans: { available: true, plans: [PLAN] },
-  subscription: { state: 'active', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: '2027-12-25T14:31:00.000Z', endsAt: null, actions: { cancel: true, resume: false, changeCard: true } },
-  cancelled: { state: 'cancelling', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: null, endsAt: '2027-12-25T14:31:00.000Z', actions: { cancel: false, resume: true, changeCard: true } },
+  subscription: { state: 'active', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: '2027-12-25T14:31:00.000Z', endsAt: null, payment: null, actions: { cancel: true, resume: false, changeCard: true } },
+  cancelled: { state: 'cancelling', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: null, endsAt: '2027-12-25T14:31:00.000Z', payment: null, actions: { cancel: false, resume: true, changeCard: true } },
   card: { card: CARD },
   cardPage: { url: 'https://checkout.stripe.com/c/setup/cs_test_...', expiresAt: '2026-12-25T15:30:00.000Z' },
   cardConfirmed: { updated: true, card: CARD },

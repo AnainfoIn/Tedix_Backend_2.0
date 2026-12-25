@@ -15,7 +15,7 @@ import { AppModule } from '../src/app.module';
 import { StripeEventsService } from '../src/app-api/billing/stripe-events.service';
 import { StripeReader } from '../src/app-api/billing/stripe-reader';
 import { StripeWriter } from '../src/app-api/billing/stripe-writer';
-import { RENEWAL_MARGIN_MS } from '../src/app-api/billing/subscription.rules';
+import { RENEWAL_CHECK_MS, RENEWAL_WAIT_MS } from '../src/app-api/billing/subscription.rules';
 import { SubscriptionSyncService } from '../src/app-api/billing/subscription-sync.service';
 import { RateLimiterService } from '../src/app-api/common/rate-limiter.service';
 import { PremiumGrantsService } from '../src/app-api/entitlements/premium-grants.service';
@@ -29,6 +29,8 @@ const DB = process.env.TEST_DATABASE_URL;
 const describeDb = DB ? describe : describe.skip;
 const ROOT = join(__dirname, '..', '..', '..');
 const CHANGE = '032-stripe-purchases';
+const PROBLEMS = '033-payment-problems';
+const DAY = 86_400;
 /** bcrypt of "secret123" */
 const HASH = '$2a$04$aEX3E3SpgSkH/LW7CJH.puiX6W7gGQNNJ0Z3i/qm49cfgsfih/mUO';
 const SECRET = 'whsec_e2e';
@@ -85,8 +87,8 @@ describeDb('Buying Premium (e2e)', () => {
     expect(await status(who, r.body.data.id)).toBe('completed');
     return { sub, checkout: r.body.data };
   };
-  const sqlOf = (file: string) => statements(readFileSync(join(ROOT, 'db', 'changes', CHANGE, file), 'utf8'));
-  const run = (file: string) => prisma.$transaction(sqlOf(file).map((s) => prisma.$executeRawUnsafe(s)));
+  const sqlOf = (file: string, change = CHANGE) => statements(readFileSync(join(ROOT, 'db', 'changes', change, file), 'utf8'));
+  const run = (file: string, change = CHANGE) => prisma.$transaction(sqlOf(file, change).map((s) => prisma.$executeRawUnsafe(s)));
 
   beforeAll(async () => {
     Object.assign(process.env, {
@@ -109,7 +111,7 @@ describeDb('Buying Premium (e2e)', () => {
     await x(`INSERT INTO bx_block_language_options_languages (id, name, language_code, emoji_flag, created_at, updated_at) VALUES (1, 'Romanian', 'ro', 'x', ${now}, ${now})`);
     const students: Array<[string, string, string]> = [
       ['ana', 'false', 'NULL'], ['bob', 'false', 'NULL'], ['tess', 'false', 'NULL'], ['legacy', 'true', 'NULL'], ['late', 'false', 'NULL'], ['lost', 'false', 'NULL'], ['cat', 'false', 'NULL'], ['odd', 'false', 'NULL'], ['dash', 'false', 'NULL'],
-      ['twice', 'false', 'NULL'], ['old', 'true', 'NULL'], ['mine', 'false', "'cus_mine'"], ['stolen', 'false', "'cus_other'"], ['race', 'false', 'NULL'], ['gone', 'false', 'NULL'], ['quiet', 'false', 'NULL'], ['down', 'false', 'NULL'], ['cut', 'false', 'NULL'], ['stay', 'false', 'NULL'], ['refused', 'false', 'NULL'], ['draft', 'false', 'NULL'], ['cards', 'false', 'NULL'], ['leaver', 'false', 'NULL'], ['pair', 'false', 'NULL'], ['zero', 'false', 'NULL'],
+      ['twice', 'false', 'NULL'], ['old', 'true', 'NULL'], ['mine', 'false', "'cus_mine'"], ['stolen', 'false', "'cus_other'"], ['race', 'false', 'NULL'], ['gone', 'false', 'NULL'], ['quiet', 'false', 'NULL'], ['down', 'false', 'NULL'], ['cut', 'false', 'NULL'], ['stay', 'false', 'NULL'], ['refused', 'false', 'NULL'], ['draft', 'false', 'NULL'], ['cards', 'false', 'NULL'], ['leaver', 'false', 'NULL'], ['pair', 'false', 'NULL'], ['zero', 'false', 'NULL'], ['waits', 'false', 'NULL'], ['grace', 'false', 'NULL'], ['fooled', 'false', 'NULL'], ['nograce', 'false', 'NULL'], ['mixed', 'true', 'NULL'], ['never', 'false', 'NULL'],
     ];
     for (const [who, paid, customer] of students) {
       const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, payment_premium, stripe_id, created_at, updated_at)
@@ -166,7 +168,7 @@ describeDb('Buying Premium (e2e)', () => {
   it('before db change 032: nothing can be bought and nothing is sent to Stripe', async () => {
     expect(await data('ana', '/billing/plans')).toEqual({ available: false, plans: [] });
     expect((await start('ana', 1)).body.code).toBe('CHECKOUT_NOT_AVAILABLE');
-    expect(await subscription('ana')).toEqual({ state: 'none', plan: null, startedAt: null, renewsAt: null, endsAt: null, actions: { cancel: false, resume: false, changeCard: false } });
+    expect(await subscription('ana')).toEqual({ state: 'none', plan: null, startedAt: null, renewsAt: null, endsAt: null, payment: null, actions: { cancel: false, resume: false, changeCard: false } });
     expect((await post('ana', '/me/subscription/cancel')).body.code).toBe('NO_SUBSCRIPTION');
     expect(await data('ana', '/me/subscription/invoices')).toEqual({ invoices: [] });
     expect((await admin('get', 'subscribers')).body.data).toMatchObject({ ready: false });
@@ -175,10 +177,18 @@ describeDb('Buying Premium (e2e)', () => {
     expect(stripe.writes).toEqual([]);
   });
 
-  it('db change 032 changes nobody, and only runs once', async () => {
+  it('db changes 032 and 033 change nobody, and only run once', async () => {
     const before = await q('SELECT * FROM accounts ORDER BY id');
     await run('up.sql');
     await expect(run('up.sql')).rejects.toThrow(/already applied/);
+    expect(await q('SELECT * FROM accounts ORDER BY id')).toEqual(before);
+    // Buying also needs 033; the pages of 032 work without it.
+    expect(await data('ana', '/billing/plans')).toEqual({ available: false, plans: [] });
+    expect((await admin('get', 'subscribers')).body.data).toMatchObject({ ready: true, total: 0 });
+    expect((await admin('get', 'settings')).body.data).toMatchObject({ ready: false, graceDays: 7 });
+    expect((await admin('post', 'settings', { graceDays: 5 })).status).toBe(503);
+    await run('up.sql', PROBLEMS);
+    await expect(run('up.sql', PROBLEMS)).rejects.toThrow(/already applied/);
     expect(await q('SELECT * FROM accounts ORDER BY id')).toEqual(before);
     expect(await data('ana', '/billing/plans')).toEqual({ available: true, plans: [] });
   });
@@ -238,7 +248,7 @@ describeDb('Buying Premium (e2e)', () => {
     expect((await get('bob', `/me/subscription/checkout/${id}`)).status).toBe(404);
     expect(await status('ana', id)).toBe('completed');
     expect(await premium('ana')).toMatchObject({ tier: 'paid', premium: true, paid: { active: true, sources: ['subscription'] }, periodicArena: { unlimited: true } });
-    expect(await until('ana')).toBe(periodEnd(sub) + RENEWAL_MARGIN_MS);
+    expect(await until('ana')).toBe(periodEnd(sub) + RENEWAL_CHECK_MS);
     expect(await subscription('ana')).toMatchObject({ state: 'active', plan: { name: 'Premium', amount: '19.00' }, renewsAt: new Date(periodEnd(sub)).toISOString(), endsAt: null });
     expect(emails('ana')).toHaveLength(1);
     expect(emails('ana')[0].text).toMatch(/19\.00 EUR per year\. It renews on \d+ \w+ \d{4}/);
@@ -261,18 +271,18 @@ describeDb('Buying Premium (e2e)', () => {
     expect((await premium('bob')).tier).toBe('paid');
     expect(await status('bob', r.body.data.id)).toBe('completed');
 
-    // A renewal moves the end; a refused one keeps what was paid; the late payment moves it again.
+    // A renewal moves the end. A refusal while paid time is left (not a normal renewal) never shortens it; the late payment moves it again.
     stripe.renew(sub, true);
     await message('invoice.paid', sub.latest_invoice);
-    expect(await until('bob')).toBe(periodEnd(sub) + RENEWAL_MARGIN_MS);
-    const paidUntil = await until('bob');
+    expect(await until('bob')).toBe(periodEnd(sub) + RENEWAL_CHECK_MS);
+    const paidUntil = periodEnd(sub);
     stripe.renew(sub, false);
     await message('invoice.payment_failed', sub.latest_invoice);
     expect(await until('bob')).toBe(paidUntil);
     expect(await subscription('bob')).toMatchObject({ state: 'payment_problem', renewsAt: null });
     stripe.settle(sub);
     await message('invoice.paid', sub.latest_invoice);
-    expect(await until('bob')).toBe(periodEnd(sub) + RENEWAL_MARGIN_MS);
+    expect(await until('bob')).toBe(periodEnd(sub) + RENEWAL_CHECK_MS);
     expect(emails('bob')).toHaveLength(1);
     expect((await q(`SELECT COUNT(*)::int AS n FROM billing_invoices i JOIN billing_subscriptions s ON s.id = i.subscription_id WHERE s.account_id = ${ids.bob}`))[0].n).toBe(3);
 
@@ -314,7 +324,7 @@ describeDb('Buying Premium (e2e)', () => {
     // Renewal on again.
     Object.assign(second, { cancel_at_period_end: false, cancel_at: null });
     await message('customer.subscription.updated', second.id);
-    expect(await until('cat')).toBe(periodEnd(second) + RENEWAL_MARGIN_MS);
+    expect(await until('cat')).toBe(periodEnd(second) + RENEWAL_CHECK_MS);
   });
 
   it('cancelled at once in Stripe: the time already paid stays', async () => {
@@ -505,7 +515,7 @@ describeDb('Buying Premium (e2e)', () => {
 
     const on = await post('stay', '/me/subscription/resume');
     expect(on.body.data).toMatchObject({ state: 'active', renewsAt: new Date(periodEnd(sub)).toISOString(), endsAt: null });
-    expect(await until('stay')).toBe(periodEnd(sub) + RENEWAL_MARGIN_MS);
+    expect(await until('stay')).toBe(periodEnd(sub) + RENEWAL_CHECK_MS);
     expect((await post('stay', '/me/subscription/resume')).body.data.state).toBe('active');
     // Again within a day: Stripe must do it again, not repeat its old answer.
     expect((await post('stay', '/me/subscription/cancel')).body.data.state).toBe('cancelling');
@@ -632,6 +642,170 @@ describeDb('Buying Premium (e2e)', () => {
     const before = stripe.changes.length;
     expect((await post('down', '/me/subscription/cancel', { subscriptionId: 'sub_1', accountId: ids.ana })).body.code).toBe('NO_SUBSCRIPTION');
     expect(stripe.changes.length).toBe(before);
+  });
+
+  // ------------------------------------------------------------------ phase 5: a renewal that waits, and one that is refused
+
+  /** The paid period of `who` ended `ago` seconds ago, for Stripe and for Tedix, and nobody was told. */
+  const periodOver = async (who: string, sub: any, ago = 60) => {
+    stripe.periodEnded(sub, ago);
+    const end = `to_timestamp(${sub.items.data[0].current_period_end})`;
+    await x(`UPDATE billing_subscriptions SET current_period_end = ${end}, paid_until = ${end}, synced_at = ${end} - interval '1 day' WHERE stripe_id = '${sub.id}'`);
+    await x(`UPDATE premium_grants SET starts_at = ${end} - interval '300 days', ends_at = ${end} + interval '1 hour' WHERE source_ref = '${sub.id}'`);
+  };
+  const phase = async (sub: any) => (await q(`SELECT access_phase AS phase, grace_started_at AS since, grace_until AS until FROM billing_subscriptions WHERE stripe_id = '${sub.id}'`))[0];
+  const paymentMails = (who: string) => mail.sent.filter((m) => m.to === `${who}@tedix.test` && /payment did not go through|has ended/.test(m.subject)).map((m) => (/through/.test(m.subject) ? 'failed' : 'ended'));
+  const grantEnd = async (sub: any) => new Date((await q(`SELECT ends_at AS e FROM premium_grants WHERE source_ref = '${sub.id}'`))[0].e).getTime();
+  const HOUR = 3600;
+
+  it('a renewal that waits: Premium stays because Stripe confirmed it, for 72 hours at most, and no grace period starts', async () => {
+    const { sub } = await buy('waits');
+    await periodOver('waits', sub);
+    const renewal = periodEnd(sub);
+    // No message at all: the regular check asks Stripe within minutes. Stripe has not started the next period yet.
+    await purchases.reconcile();
+    expect(await phase(sub)).toMatchObject({ phase: 'renewal_check', since: null });
+    expect(await grantEnd(sub)).toBe(renewal + RENEWAL_WAIT_MS);
+    // It has started it, and waits to charge.
+    stripe.renewalWaits(sub);
+    await message('customer.subscription.updated', sub.id);
+    expect(await subscription('waits')).toMatchObject({ state: 'renewing', renewsAt: null, payment: null });
+    expect((await premium('waits')).tier).toBe('paid');
+    expect(await grantEnd(sub)).toBe(renewal + RENEWAL_WAIT_MS);
+    expect(paymentMails('waits')).toEqual([]);
+
+    // Four days and still not charged: asked every hour, never longer than 72 hours from the renewal.
+    const four = 4 * DAY;
+    Object.assign(sub.items.data[0], { current_period_start: Math.floor(Date.now() / 1000) - four });
+    await x(`UPDATE billing_subscriptions SET paid_until = now() - interval '4 days', synced_at = now() - interval '61 minutes' WHERE stripe_id = '${sub.id}'`);
+    await purchases.reconcile();
+    expect((await premium('waits')).tier).toBe('freemium');
+    expect(paymentMails('waits')).toEqual([]);
+    // Charged at last: open to the end of the new period.
+    stripe.settle(sub);
+    await message('invoice.paid', sub.latest_invoice);
+    expect(await phase(sub)).toMatchObject({ phase: 'paid', since: null });
+    expect(await until('waits')).toBe(periodEnd(sub) + RENEWAL_CHECK_MS);
+  });
+
+  it('messages alone open and extend nothing: Stripe is asked, and its answer counts', async () => {
+    const { sub } = await buy('fooled');
+    await periodOver('fooled', sub, 2 * HOUR);
+    expect((await premium('fooled')).tier).toBe('freemium');
+    // Stripe does not answer: no message and no check gives a minute more.
+    stripe.fail = { path: 'subscriptions', status: 500 };
+    expect((await message('customer.subscription.updated', sub.id)).status).toBe('received');
+    await purchases.reconcile();
+    expect((await premium('fooled')).tier).toBe('freemium');
+    stripe.fail = null;
+    // "Paid", says a late message; the invoice in Stripe was refused ten days ago, and the grace period is over too.
+    stripe.renewalWaits(sub);
+    sub.items.data[0].current_period_start = Math.floor(Date.now() / 1000) - 10 * DAY;
+    await x(`UPDATE billing_subscriptions SET paid_until = now() - interval '10 days' WHERE stripe_id = '${sub.id}'`);
+    stripe.refuse(sub, 10 * DAY);
+    for (const type of ['invoice.paid', 'customer.subscription.updated']) expect((await message(type, type === 'invoice.paid' ? sub.latest_invoice : sub.id)).status).toBe('processed');
+    expect((await premium('fooled')).tier).toBe('freemium');
+    // Told once that it ended, not that days are left.
+    expect(paymentMails('fooled')).toEqual(['ended']);
+    // Cancelled in Stripe, and then an old "updated" message.
+    Object.assign(sub, { status: 'canceled', ended_at: Math.floor(Date.now() / 1000) });
+    await message('customer.subscription.updated', sub.id);
+    expect((await premium('fooled')).tier).toBe('freemium');
+  });
+
+  it('a refused renewal: seven days from the first refusal, once, and paying opens it again', async () => {
+    const { sub } = await buy('grace');
+    await periodOver('grace', sub, 2 * HOUR);
+    stripe.renewalWaits(sub);
+    await message('customer.subscription.updated', sub.id);
+    expect(await phase(sub)).toMatchObject({ phase: 'renewal_check' });
+    stripe.refuse(sub, 600);
+    const refused = stripe.invoices.find((i) => i.id === sub.latest_invoice).status_transitions.finalized_at * 1000;
+    await message('invoice.payment_failed', sub.latest_invoice);
+    expect(await grantEnd(sub)).toBe(refused + 7 * DAY * 1000);
+    const view = await subscription('grace');
+    expect(view).toMatchObject({ state: 'payment_problem', payment: { premiumUntil: new Date(refused + 7 * DAY * 1000).toISOString() } });
+    expect((await data('grace', `/me/subscription/invoices/${view.payment.invoiceId}`)).url).toBe('https://invoice.stripe.com/i/SECRET');
+    expect((await admin('get', 'subscribers')).body.data.items.find((i: any) => i.userName === 'grace')).toMatchObject({ state: 'payment_problem', graceUntil: new Date(refused + 7 * DAY * 1000).toISOString() });
+    expect(paymentMails('grace')).toEqual(['failed']);
+    expect(mail.sent.filter((m) => m.to === 'grace@tedix.test').at(-1)!.text).toMatch(/payment of 19\.00 EUR did not go through\. Your paid Premium stays open until \d+ \w+ \d{4}/);
+
+    // Refused again by later tries, and the setting changed meanwhile: the date stays.
+    expect((await admin('post', 'settings', { graceDays: 14 })).body.data).toMatchObject({ graceDays: 14, updatedBy: 'admin@tedix.test' });
+    stripe.refuse(sub, 0);
+    await message('invoice.payment_failed', sub.latest_invoice);
+    expect([await grantEnd(sub), paymentMails('grace')]).toEqual([refused + 7 * DAY * 1000, ['failed']]);
+
+    // The seven days are over: closed by the clock, one email, and the next waiting invoice does not open it again.
+    await x(`UPDATE billing_subscriptions SET grace_started_at = grace_started_at - interval '8 days', grace_until = grace_until - interval '8 days', synced_at = now() - interval '2 days', paid_until = now() - interval '8 days' WHERE stripe_id = '${sub.id}'`);
+    await purchases.reconcile();
+    await purchases.reconcile();
+    expect((await premium('grace')).tier).toBe('freemium');
+    expect(paymentMails('grace')).toEqual(['failed', 'ended']);
+    stripe.renewalWaits(sub);
+    await message('customer.subscription.updated', sub.id);
+    expect((await premium('grace')).tier).toBe('freemium');
+    // Paid late: open again. A new refusal next time is a new grace period, with the new setting.
+    stripe.settle(sub);
+    await message('invoice.paid', sub.latest_invoice);
+    expect((await premium('grace')).tier).toBe('paid');
+    expect(await phase(sub)).toEqual({ phase: 'paid', since: null, until: null });
+    await periodOver('grace', sub, 2 * HOUR);
+    stripe.renewalWaits(sub);
+    stripe.refuse(sub, 60);
+    await message('invoice.payment_failed', sub.latest_invoice);
+    const second = await phase(sub);
+    expect(second.until - second.since).toBe(14 * DAY * 1000);
+    expect(paymentMails('grace')).toEqual(['failed', 'ended', 'failed']);
+    // Stripe gives up before the grace period ends: over, as Stripe says.
+    sub.status = 'unpaid';
+    await message('customer.subscription.updated', sub.id);
+    expect((await premium('grace')).tier).toBe('freemium');
+    expect(paymentMails('grace')).toEqual(['failed', 'ended', 'failed', 'ended']);
+  });
+
+  it('no grace days, a first payment that fails, and Premium from elsewhere', async () => {
+    expect((await admin('post', 'settings', { graceDays: 0 })).body.data.graceDays).toBe(0);
+    const { sub } = await buy('nograce');
+    await periodOver('nograce', sub, 2 * HOUR);
+    stripe.renewalWaits(sub);
+    stripe.refuse(sub, 60);
+    await message('invoice.payment_failed', sub.latest_invoice);
+    expect([(await premium('nograce')).tier, paymentMails('nograce')]).toEqual(['freemium', ['ended']]);
+    // The student turns renewal off: that email only.
+    await post('nograce', '/me/subscription/cancel');
+    expect(paymentMails('nograce')).toEqual(['ended']);
+    await admin('post', 'settings', { graceDays: 7 });
+
+    // Never paid: neither the 72 hours nor the grace period, whatever Stripe calls it.
+    const r = await start('never', plan.premium);
+    const first = stripe.pay(await sessionOf(r.body.data.id), { paid: false });
+    for (const status of ['active', 'past_due']) {
+      first.status = status;
+      stripe.invoices.find((i) => i.id === first.latest_invoice).billing_reason = 'subscription_cycle';
+      await message('customer.subscription.updated', first.id);
+      expect((await premium('never')).tier).toBe('freemium');
+    }
+    expect(paymentMails('never')).toEqual([]);
+
+    // Legacy Premium goes on when the grace period is over.
+    const m = await start('mixed', plan.premium, { confirmAlreadyPremium: true });
+    const bought = stripe.pay(await sessionOf(m.body.data.id));
+    await status('mixed', m.body.data.id);
+    await periodOver('mixed', bought, 9 * DAY);
+    stripe.renewalWaits(bought);
+    stripe.refuse(bought, 8 * DAY);
+    await message('invoice.payment_failed', bought.latest_invoice);
+    expect(await premium('mixed')).toMatchObject({ tier: 'paid', paid: { sources: ['legacy'] } });
+  });
+
+  it('the setting: whole days from 0 to 30, by the Admin role only, and recorded', async () => {
+    for (const graceDays of [-1, 31, 1.5, '7', null]) expect((await admin('post', 'settings', { graceDays })).status).toBe(422);
+    expect((await admin('post', 'settings', { graceDays: 3 }, 'viewer')).status).toBe(403);
+    expect((await admin('get', 'settings', {}, 'viewer')).status).toBe(403);
+    expect((await admin('get', 'settings')).body.data).toMatchObject({ ready: true, graceDays: 7, maxGraceDays: 30, buyingEnabled: true });
+    expect((await q(`SELECT before, after FROM billing_audit_log WHERE action = 'settings.changed' ORDER BY id LIMIT 1`))[0]).toEqual({ before: { graceDays: 7 }, after: { graceDays: 14 } });
+    await expect(run('down.sql', PROBLEMS)).rejects.toThrow(/A grace period is recorded/);
   });
 
   it('switched off: no plan and no page, while messages and Premium go on', async () => {

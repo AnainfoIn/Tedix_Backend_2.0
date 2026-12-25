@@ -42,7 +42,7 @@ export class CheckoutService {
 
   /** The switch, the key, the signing secret (without messages a purchase could stay unconfirmed) and the db changes. */
   private async available(): Promise<boolean> {
-    return this.env.billing.checkoutEnabled && !!this.stripe.key() && !!webhookSecret() && (await this.sync.ready());
+    return this.env.billing.checkoutEnabled && !!this.stripe.key() && !!webhookSecret() && (await this.sync.readyToSell());
   }
 
   async plans(accountId: bigint) {
@@ -53,8 +53,10 @@ export class CheckoutService {
 
   async subscription(accountId: bigint) {
     if (!(await this.sync.ready())) return NO_SUBSCRIPTION;
-    const [r] = await this.prisma.$queryRaw<(PlanRow & { status: string; cancel_at: Date | null; review_reason: string | null; activated_at: Date | null; started_at: Date | null; current_period_end: Date | null; ended_at: Date | null; price_id: bigint | null })[]>`
-      SELECT s.status, s.cancel_at, s.review_reason, s.activated_at, s.started_at, s.current_period_end, s.ended_at, s.price_id, p.id, p.stripe_id, b.name, b.description, p.unit_amount, p.currency, p.recurring_interval, p.interval_count, p.audience
+    const [r] = await this.prisma.$queryRaw<(PlanRow & { status: string; cancel_at: Date | null; review_reason: string | null; activated_at: Date | null; started_at: Date | null; current_period_end: Date | null; ended_at: Date | null; price_id: bigint | null; access_phase: string | null; grace_until: Date | null; unpaid_invoice: bigint | null })[]>`
+      SELECT to_jsonb(s) ->> 'access_phase' AS access_phase, (to_jsonb(s) ->> 'grace_until')::timestamptz AS grace_until, -- db change 033
+             (SELECT i.id FROM billing_invoices i WHERE i.subscription_id = s.id AND i.status = 'open' ORDER BY i.stripe_created_at DESC, i.id DESC LIMIT 1) AS unpaid_invoice,
+             s.status, s.cancel_at, s.review_reason, s.activated_at, s.started_at, s.current_period_end, s.ended_at, s.price_id, p.id, p.stripe_id, b.name, b.description, p.unit_amount, p.currency, p.recurring_interval, p.interval_count, p.audience
       FROM billing_subscriptions s LEFT JOIN billing_prices p ON p.id = s.price_id LEFT JOIN billing_products b ON b.id = p.product_id
       WHERE s.account_id = ${accountId} AND s.livemode = ${this.sync.livemode()} AND s.status <> 'incomplete_expired'
       ORDER BY s.status = ANY(${OPEN_STATUSES}::text[]) DESC, s.id DESC LIMIT 1`;
@@ -67,6 +69,7 @@ export class CheckoutService {
       startedAt: iso(r.started_at),
       renewsAt: state === 'active' ? iso(r.current_period_end) : null,
       endsAt: state === 'cancelling' ? iso(r.cancel_at) : state === 'ended' ? iso(r.ended_at) : null,
+      payment: state === 'payment_problem' ? { premiumUntil: iso(r.grace_until), invoiceId: r.unpaid_invoice === null ? null : Number(r.unpaid_invoice) } : null,
       // What the app shows a button for. The server decides again when it is pressed.
       actions: { cancel: isOpen(r.status) && r.status !== 'incomplete' && !r.cancel_at, resume: state === 'cancelling', changeCard: isOpen(r.status) && r.status !== 'incomplete' && Number(r.unit_amount ?? 1) > 0 },
     };
@@ -240,7 +243,7 @@ export async function stripeCall<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-const NO_SUBSCRIPTION = { state: 'none' as const, plan: null, startedAt: null, renewsAt: null, endsAt: null, actions: { cancel: false, resume: false, changeCard: false } };
+const NO_SUBSCRIPTION = { state: 'none' as const, plan: null, startedAt: null, renewsAt: null, endsAt: null, payment: null, actions: { cancel: false, resume: false, changeCard: false } };
 
 const planAnswer = (p: PlanRow) => ({
   id: Number(p.id), name: p.name, description: p.description, amount: amountText(Number(p.unit_amount), p.currency)!, currency: p.currency.toUpperCase(), interval: p.recurring_interval, intervalCount: p.interval_count,

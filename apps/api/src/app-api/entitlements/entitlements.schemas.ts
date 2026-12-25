@@ -17,7 +17,7 @@ export const premiumSchema = z.object({
   paid: z.object({
     active: z.boolean().meta({ example: false }),
     sources: z.array(z.enum(GRANT_SOURCES)).meta({ description: 'Why the student has Paid Premium: there can be several. `legacy`: from before subscriptions were recorded', example: [] }),
-    until: z.string().nullable().meta({ format: 'date-time', description: 'When Paid Premium ends if nothing changes. A subscription that renews has 72 hours more here than the paid period, for the renewal to be charged: show the dates of GET /me/subscription, not this one. `null`: no end date, or no Paid Premium', example: null }),
+    until: z.string().nullable().meta({ format: 'date-time', description: 'When Paid Premium ends if nothing changes. For a subscription it is a technical date (the time to check a renewal, or the grace period, is in it): show the dates of GET /me/subscription, not this one. `null`: no end date, or no Paid Premium', example: null }),
   }),
   periodicArena: z
     .object({

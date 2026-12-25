@@ -226,7 +226,7 @@ export class FakeStripe {
     const now = Math.floor(Date.now() / 1000);
     const i = {
       id: `in_${++this.n}`, object: 'invoice', status: paid ? 'paid' : 'open', currency: sub.currency, subtotal: amount, total: amount, amount_paid: paid ? amount : 0, billing_reason: reason, created: now, number: `T-${this.n}`, customer: sub.customer, customer_email: 'payer@example.com',
-      hosted_invoice_url: 'https://invoice.stripe.com/i/SECRET', invoice_pdf: 'https://pay.stripe.com/invoice/SECRET/pdf', auto_advance: !paid, status_transitions: { paid_at: paid ? now : null }, parent: { type: 'subscription_details', subscription_details: { subscription: sub.id } },
+      hosted_invoice_url: 'https://invoice.stripe.com/i/SECRET', invoice_pdf: 'https://pay.stripe.com/invoice/SECRET/pdf', auto_advance: !paid, status_transitions: { paid_at: paid ? now : null, finalized_at: now as number | null }, attempted: true, parent: { type: 'subscription_details', subscription_details: { subscription: sub.id } },
     };
     this.invoices.push(i);
     sub.latest_invoice = i.id;
@@ -236,10 +236,33 @@ export class FakeStripe {
   /** The late money arrives. */
   settle(sub: any) {
     const i = this.invoices.find((x) => x.id === sub.latest_invoice);
-    Object.assign(i, { status: 'paid', amount_paid: i.total, status_transitions: { paid_at: Math.floor(Date.now() / 1000) } });
+    Object.assign(i, { status: 'paid', amount_paid: i.total, status_transitions: { ...i.status_transitions, paid_at: Math.floor(Date.now() / 1000) } });
     sub.status = 'active';
     const s = this.sessions.find((x) => x.subscription === sub.id);
     if (s) s.payment_status = 'paid';
+  }
+
+  /** The period of a subscription ended `ago` seconds ago. */
+  periodEnded(sub: any, ago: number) {
+    const item = sub.items.data[0];
+    const length = item.current_period_end - item.current_period_start;
+    item.current_period_end = Math.floor(Date.now() / 1000) - ago;
+    item.current_period_start = item.current_period_end - length;
+  }
+
+  /** The next period begins and its invoice waits to be charged (about an hour; up to 72 when invoice.created is not answered). */
+  renewalWaits(sub: any) {
+    this.renew(sub, false);
+    sub.status = 'active';
+    const i = this.invoices.find((x) => x.id === sub.latest_invoice);
+    Object.assign(i, { status: 'draft', number: null, attempted: false, hosted_invoice_url: null, invoice_pdf: null, status_transitions: { paid_at: null, finalized_at: null } });
+    return i;
+  }
+
+  /** The bank refuses the waiting invoice, `ago` seconds ago. */
+  refuse(sub: any, ago = 0) {
+    Object.assign(this.invoices.find((x) => x.id === sub.latest_invoice), { status: 'open', number: `T-${++this.n}`, attempted: true, hosted_invoice_url: 'https://invoice.stripe.com/i/SECRET', status_transitions: { paid_at: null, finalized_at: Math.floor(Date.now() / 1000) - ago } });
+    sub.status = 'past_due';
   }
 
   /** The next period begins; its invoice is paid, or refused by the bank. */

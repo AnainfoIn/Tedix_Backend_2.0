@@ -9,7 +9,7 @@ import { AuditActor, recordAudit } from '../entitlements/billing-audit';
 import { PremiumGrantsService } from '../entitlements/premium-grants.service';
 import { amountText, idOf } from './catalogue.rules';
 import { StripeReader } from './stripe-reader';
-import { accessOf, isOpen, matchesPrice, OPEN_STATUSES, Review, StripeCheckoutSession, StripeInvoice, StripeSubscription } from './subscription.rules';
+import { Access, AccessPhase, accessOf, DEFAULT_GRACE_DAYS, isOpen, matchesPrice, OPEN_STATUSES, Review, StripeCheckoutSession, StripeInvoice, StripeSubscription } from './subscription.rules';
 
 type Tx = Prisma.TransactionClient;
 /** One purchase or change at a time for an account, over every server (pg_advisory_xact_lock with the account id). */
@@ -23,7 +23,7 @@ export type CheckoutStatus = 'open' | 'processing' | 'completed' | 'expired' | '
 export interface CheckoutRow {
   id: string; account_id: bigint; price_id: bigint; livemode: boolean; stripe_session_id: string; status: CheckoutStatus; subscription_id: bigint | null; expires_at: Date; checked_at: Date | null; finished_at: Date | null;
 }
-interface SubscriptionRow { id: bigint; account_id: bigint; price_id: bigint | null; status: string; cancel_at: Date | null; review_reason: Review | null; activated_at: Date | null; activation_email_at: Date | null }
+interface SubscriptionRow { id: bigint; account_id: bigint; price_id: bigint | null; status: string; cancel_at: Date | null; review_reason: Review | null; activated_at: Date | null; activation_email_at: Date | null; access_phase?: AccessPhase | null; paid_until?: Date | null; grace_started_at?: Date | null; grace_until?: Date | null }
 type Synced = { result: 'ignored' } | { result: 'saved'; id: bigint; status: string; access: boolean; blocked: boolean };
 
 const date = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000) : null);
@@ -49,6 +49,11 @@ export class SubscriptionSyncService {
     return hasDbChange(this.prisma, 'stripePurchases');
   }
 
+  /** Buying also needs 033: without it a refused renewal could not be told from one that waits. */
+  async readyToSell(): Promise<boolean> {
+    return (await this.ready()) && (await hasDbChange(this.prisma, 'paymentProblems'));
+  }
+
   livemode(): boolean {
     return this.stripe.key()?.mode === 'live';
   }
@@ -67,7 +72,7 @@ export class SubscriptionSyncService {
       },
       { timeout: LOCKED_TIMEOUT_MS, maxWait: 15_000 },
     );
-    await this.sendActivationEmails(accountId).catch((e: unknown) => this.logger.error(`Premium email for account ${accountId}: ${(e as Error).message}`));
+    await this.sendEmails(accountId).catch((e: unknown) => this.logger.error(`Premium email for account ${accountId}: ${(e as Error).message}`));
     return result;
   }
 
@@ -166,7 +171,7 @@ export class SubscriptionSyncService {
     // Two at once: both were paid, so both count. An admin decides which one stays.
     const review: Review | null = blocking ?? (before?.review_reason === 'duplicate' || (other && isOpen(s.status) && !before) ? 'duplicate' : null);
     const periodEnd = date(item.current_period_end)!;
-    const access = accessOf(s, periodEnd, invoice?.status === 'paid');
+    const access = accessOf(s, invoice);
     const opens = !blocking && access.do === 'open';
     const cancelAt = date(s.cancel_at) ?? (s.cancel_at_period_end ? periodEnd : null);
 
@@ -179,16 +184,52 @@ export class SubscriptionSyncService {
       RETURNING b.*`;
     if (invoice) await this.saveInvoice(tx, row.id, invoice);
 
-    const seen = (r?: SubscriptionRow) => r && { status: r.status, cancelAt: r.cancel_at, review: r.review_reason };
-    if (JSON.stringify(seen(before)) !== JSON.stringify(seen(row))) {
-      await recordAudit(tx, { actor, action: before ? 'subscription.changed' : 'subscription.created', accountId, target: { type: 'billing_subscription', id: row.id }, before: seen(before), after: { ...seen(row), periodEnd } });
+    const now = await this.applyAccess(tx, s, row, access, !!blocking, actor);
+
+    const seen = (r?: SubscriptionRow) => r && { status: r.status, cancelAt: r.cancel_at, review: r.review_reason, access: r.access_phase ?? null, graceUntil: r.grace_until ?? null };
+    if (JSON.stringify(seen(before)) !== JSON.stringify(seen(now))) {
+      await recordAudit(tx, { actor, action: before ? 'subscription.changed' : 'subscription.created', accountId, target: { type: 'billing_subscription', id: row.id }, before: seen(before), after: { ...seen(now), periodEnd } });
     }
     if (review && review !== before?.review_reason) this.logger.warn(`Subscription ${row.id} of account ${accountId} needs an admin: ${review}`);
 
-    // Something that does not match gives nothing, and takes nothing away that was given before.
-    if (!blocking && access.do === 'open') await this.grants.setSubscription(tx, { accountId, ref: s.id, until: access.until, actor });
-    if (access.do === 'end') await this.grants.setSubscription(tx, { accountId, ref: s.id, until: null, endReason: access.reason, actor });
     return { result: 'saved', id: row.id, status: s.status, access: opens, blocked: !!blocking };
+  }
+
+  /** Opens, keeps or ends Paid Premium for what Stripe answered, and records why (AccessPhase). */
+  private async applyAccess(tx: Tx, s: StripeSubscription, row: SubscriptionRow, access: Access, blocked: boolean, actor: AuditActor): Promise<SubscriptionRow> {
+    const recorded = await hasDbChange(this.prisma, 'paymentProblems');
+    const give = (until: Date) => this.grants.setSubscription(tx, { accountId: row.account_id, ref: s.id, until, actor });
+    const save = async (set: Prisma.Sql) => (recorded ? (await tx.$queryRaw<SubscriptionRow[]>`UPDATE billing_subscriptions SET ${set} WHERE id = ${row.id} RETURNING *`)[0] : row);
+    if (access.do === 'end') {
+      await this.grants.setSubscription(tx, { accountId: row.account_id, ref: s.id, until: null, endReason: access.reason, actor });
+      // Ended by the student: that has its own email.
+      return save(Prisma.sql`access_phase = NULL, grace_ended_email_at = CASE WHEN ${actor.type === 'student'} THEN COALESCE(grace_ended_email_at, now()) ELSE grace_ended_email_at END`);
+    }
+    // Something that does not match gives nothing, and takes nothing away that was given before.
+    if (blocked || access.do === 'keep') return row;
+    if (access.do === 'open') {
+      await give(access.until);
+      return save(Prisma.sql`access_phase = 'paid', paid_until = ${access.paidUntil}, grace_started_at = NULL, grace_until = NULL, grace_email_at = NULL, grace_ended_email_at = NULL`);
+    }
+    // Waiting and grace belong to a renewal: never for a subscription that was not paid before.
+    if (!row.activated_at) return row;
+    const atLeastPaid = (until: Date) => (row.paid_until && row.paid_until > until ? row.paid_until : until);
+    if (access.do === 'wait') {
+      // Refused before and not paid since: a next invoice that waits does not open Premium again.
+      if (row.grace_started_at) return row;
+      await give(atLeastPaid(access.until));
+      return save(Prisma.sql`access_phase = 'renewal_check'`);
+    }
+    if (!recorded) return row;
+    const since = row.grace_started_at ?? access.since;
+    const until = row.grace_until ?? new Date(since.getTime() + (await this.graceDays(tx)) * 86_400_000);
+    await give(atLeastPaid(until));
+    return save(Prisma.sql`access_phase = 'grace', grace_started_at = ${since}, grace_until = ${until}`);
+  }
+
+  private async graceDays(db: Tx | PrismaService): Promise<number> {
+    const [s] = await db.$queryRaw<{ grace_days: number }[]>`SELECT grace_days FROM billing_settings`;
+    return s?.grace_days ?? DEFAULT_GRACE_DAYS;
   }
 
   private async saveInvoice(tx: Tx, subscriptionId: bigint, i: StripeInvoice): Promise<void> {
@@ -199,6 +240,32 @@ export class SubscriptionSyncService {
   }
 
   // ------------------------------------------------------------------ email, regular check
+
+  private async sendEmails(accountId: bigint): Promise<void> {
+    await this.sendActivationEmails(accountId);
+    if (await hasDbChange(this.prisma, 'paymentProblems')) await this.sendGraceEmails(accountId);
+  }
+
+  /** The renewal was refused, and later that Premium ended because of it: each once for a grace period. */
+  private async sendGraceEmails(accountId: bigint): Promise<void> {
+    for (const what of ['started', 'ended'] as const) {
+      const due = await this.prisma.$queryRaw<{ email: string; name: string | null; amount: bigint; currency: string; until: Date }[]>`
+        WITH claimed AS (
+          UPDATE billing_subscriptions SET ${what === 'started' ? Prisma.sql`grace_email_at = now()` : Prisma.sql`grace_ended_email_at = now()`}
+          WHERE account_id = ${accountId} AND grace_started_at IS NOT NULL AND ${what === 'started'
+            ? Prisma.sql`access_phase = 'grace' AND grace_until > now() AND grace_email_at IS NULL`
+            : Prisma.sql`(access_phase IS NULL OR grace_until <= now()) AND grace_ended_email_at IS NULL`}
+          RETURNING account_id, price_id, grace_until)
+        SELECT a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS name, p.unit_amount AS amount, p.currency, c.grace_until AS until
+        FROM claimed c JOIN accounts a ON a.id = c.account_id JOIN billing_prices p ON p.id = c.price_id WHERE a.status IS DISTINCT FROM ${STATUS_DELETED}`;
+      for (const d of due) {
+        const amount = `${amountText(Number(d.amount), d.currency)} ${d.currency.toUpperCase()}`;
+        const on = d.until.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+        const detail = what === 'started' ? `The renewal payment of ${amount} did not go through. Your paid Premium stays open until ${on}.` : `The renewal payment of ${amount} did not go through, and your paid Premium has ended.`;
+        if (!(await this.mail.sendTemplate(d.email, what === 'started' ? 'premium-payment-failed' : 'premium-payment-ended', { name: d.name?.trim() || 'there', url: '', validFor: '', detail }))) this.logger.warn(`Payment email for account ${accountId} not sent`);
+      }
+    }
+  }
 
   /** "Premium is open", once per subscription. An email that fails is logged and never undoes a purchase. */
   private async sendActivationEmails(accountId: bigint): Promise<void> {
@@ -215,16 +282,22 @@ export class SubscriptionSyncService {
     }
   }
 
-  /** For messages that never came: payment pages that should be over, and subscriptions whose period ended or that were not read for a day. */
+  /**
+   * For messages that never came: payment pages that should be over; subscriptions whose period has just ended (within minutes, then every
+   * hour while the renewal is not settled), whose grace period has just ended, or that were not read for a day. It asks Stripe, always.
+   */
   async reconcile(): Promise<number> {
     if (!this.stripe.key() || !(await this.ready())) return 0;
     const livemode = this.livemode();
     const pages = await this.prisma.$queryRaw<{ session: string }[]>`
       SELECT stripe_session_id AS session FROM billing_checkouts WHERE livemode = ${livemode} AND finished_at IS NULL
         AND COALESCE(checked_at, created_at) < now() - interval '10 minutes' ORDER BY COALESCE(checked_at, created_at) LIMIT 50`;
+    const unsettled = (await hasDbChange(this.prisma, 'paymentProblems'))
+      ? Prisma.sql`(access_phase = 'renewal_check' AND synced_at < now() - interval '1 hour') OR (access_phase = 'grace' AND grace_ended_email_at IS NULL AND (synced_at < now() - interval '1 hour' OR (grace_until < now() AND synced_at < grace_until)))`
+      : Prisma.sql`false`;
     const subscriptions = await this.prisma.$queryRaw<{ id: string }[]>`
       SELECT stripe_id AS id FROM billing_subscriptions WHERE livemode = ${livemode} AND status = ANY(${OPEN_STATUSES}::text[])
-        AND (synced_at < now() - interval '1 day' OR (current_period_end < now() AND synced_at < now() - interval '1 hour')) ORDER BY synced_at LIMIT 50`;
+        AND (synced_at < now() - interval '1 day' OR (current_period_end < now() AND (synced_at < current_period_end OR synced_at < now() - interval '1 hour')) OR ${unsettled}) ORDER BY synced_at LIMIT 50`;
     let done = 0;
     for (const work of [...pages.map((p) => () => this.confirmSession(p.session)), ...subscriptions.map((s) => () => this.syncSubscription(s.id))]) {
       try {

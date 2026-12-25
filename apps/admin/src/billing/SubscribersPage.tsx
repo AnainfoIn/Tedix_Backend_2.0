@@ -4,9 +4,9 @@ import { Title } from 'react-admin';
 import { apiFetch } from '../api';
 import { Muted, Section, State, StateBadge, fmtDate } from '../resources/leadership/shared';
 
-type StateKey = 'none' | 'processing' | 'active' | 'cancelling' | 'payment_problem' | 'checking' | 'ended';
+type StateKey = 'none' | 'processing' | 'active' | 'renewing' | 'cancelling' | 'payment_problem' | 'checking' | 'ended';
 interface Subscriber {
-  id: number; accountId: number; email: string; userName: string | null; stripeId: string; state: StateKey; stripeStatus: string; startedAt: string | null; periodEnd: string | null; cancelAt: string | null; endedAt: string | null;
+  id: number; accountId: number; email: string; userName: string | null; stripeId: string; state: StateKey; stripeStatus: string; startedAt: string | null; periodEnd: string | null; cancelAt: string | null; endedAt: string | null; graceUntil: string | null;
   review: { code: string; text: string } | null; plan: { name: string; amount: string; currency: string; interval: string | null; intervalCount: number | null } | null; paid: string | null; paidInvoices: number;
 }
 interface Subscribers { ready: boolean; total: number; needsAttention: number; page: number; perPage: number; items: Subscriber[] }
@@ -15,8 +15,9 @@ const STATES: Record<StateKey, State> = {
   none: { key: 'none', label: 'Not started', tone: 'neutral' },
   processing: { key: 'processing', label: 'Waiting for payment', tone: 'info' },
   active: { key: 'active', label: 'Active', tone: 'success' },
+  renewing: { key: 'renewing', label: 'Renewal being charged', tone: 'info' },
   cancelling: { key: 'cancelling', label: 'Ends, no renewal', tone: 'neutral' },
-  payment_problem: { key: 'payment_problem', label: 'Payment late', tone: 'warn' },
+  payment_problem: { key: 'payment_problem', label: 'Payment refused', tone: 'warn' },
   checking: { key: 'checking', label: 'No Premium: check', tone: 'danger' },
   ended: { key: 'ended', label: 'Ended', tone: 'neutral' },
 };
@@ -24,6 +25,7 @@ const errorText = (e: unknown) => (e instanceof Error ? e.message : 'Something w
 const next = (s: Subscriber) => {
   if (s.state === 'ended') return s.endedAt ? `Ended ${fmtDate(s.endedAt)}` : '—';
   if (s.state === 'cancelling') return `Ends ${fmtDate(s.cancelAt ?? s.periodEnd)}`;
+  if (s.state === 'payment_problem' && s.graceUntil) return new Date(s.graceUntil) > new Date() ? `Premium until ${fmtDate(s.graceUntil)}` : `Premium ended ${fmtDate(s.graceUntil)}`;
   return s.state === 'active' && s.periodEnd ? `Renews ${fmtDate(s.periodEnd)}` : '—';
 };
 const planText = (p: Subscriber['plan']) => (p ? `${p.amount} ${p.currency}${p.interval ? (p.intervalCount === 1 ? ` per ${p.interval}` : ` every ${p.intervalCount} ${p.interval}s`) : ''}` : '');
