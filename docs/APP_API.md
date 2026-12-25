@@ -25,7 +25,7 @@ start days, the streak and the daily goal, admin date filters, analytics. Times 
 | `MAIL_REDIRECT_ALL_TO` | local only: every email goes to this inbox (ignored when `NODE_ENV=production`) |
 | `TRUST_PROXY` | behind nginx: `1`, so rate limits see the real client IP |
 | `GOOGLE_CLIENT_ID` | Google sign-in: the OAuth **Web** client ID of the web app (`…apps.googleusercontent.com`; not a secret, no client secret needed). Without it the Google endpoints answer 503. In Google Cloud Console, the client's "Authorized JavaScript origins" must list the web app address |
-| `STRIPE_SECRET_KEY` | The Stripe key of one account, Test or Live (`sk_...`, or better a restricted `rk_...`). Never sent to a browser or the app. For the catalogue it needs only **read** on Products, Prices and Subscriptions; for buying also **read** on Invoices and **write** on Customers and Checkout Sessions |
+| `STRIPE_SECRET_KEY` | The Stripe key of one account, Test or Live (`sk_...`, or better a restricted `rk_...`). Never sent to a browser or the app. For the catalogue it needs only **read** on Products, Prices and Subscriptions; for buying also **read** on Invoices, Payment Methods and Setup Intents and **write** on Customers, Checkout Sessions and Subscriptions |
 | `STRIPE_WEBHOOK_SECRET` | The signing secret (`whsec_...`) of the webhook address `/api/v1/webhooks/stripe`. Without it that address answers 503 and the catalogue is updated once a day or by hand; buying stays closed |
 | `BILLING_CHECKOUT_ENABLED` | `true` opens buying ("Buying Premium"). **Off when it is not set.** Switched off again, nobody can buy, and existing subscriptions go on |
 | `APP_CHECKOUT_PATH` | the page of the web app Stripe sends the student back to; `/Subscription` when not set |
@@ -598,7 +598,7 @@ Off until `BILLING_CHECKOUT_ENABLED=true`, both Stripe settings are there and an
 | `GET /billing/plans` | `available`, and the plans this student can buy: `id`, `name`, `amount`, `currency`, `interval`, `free`, `testAccountsOnly` |
 | `POST /me/subscription/checkout` `{planId, confirmAlreadyPremium?}` | A payment page: send the browser to `url`. Again: the same page while it is open (one hour). `409 SUBSCRIPTION_EXISTS`, `CHECKOUT_PROCESSING`, `ALREADY_PREMIUM` (tell the student, then `confirmAlreadyPremium: true`), `404 PLAN_NOT_AVAILABLE`, `502 STRIPE_UNAVAILABLE`, `503 CHECKOUT_NOT_AVAILABLE` |
 | `GET /me/subscription/checkout/{id}` | After the page: `status` `open`, `processing`, `completed`, `failed`, `expired`, `review` |
-| `GET /me/subscription` | `state` `none`, `processing`, `active`, `cancelling`, `payment_problem`, `checking`, `ended`; `plan`, `startedAt`, `renewsAt`, `endsAt` |
+| `GET /me/subscription` | `state` `none`, `processing`, `active`, `cancelling`, `payment_problem`, `checking`, `ended`; `plan`, `startedAt`, `renewsAt`, `endsAt`, and `actions` (`cancel`, `resume`, `changeCard`: which buttons to show) |
 | `GET /admin/api/billing/subscribers` `?page&view=review` | Who bought what, and what needs attention (read-only) |
 | `GET`, `POST /admin/api/billing/test-accounts` `{account}`; `POST .../{accountId}/remove` | The accounts that see the prices for test accounts (ZeroTest) |
 
@@ -615,19 +615,44 @@ the page, and every 5 minutes for pages without an answer. Reading twice, late o
 | Unpaid after every try, paused, never paid | ends now. Premium from elsewhere (a gift, `legacy`, 1,000 XP) stays |
 | Another price or amount, a discount, or made directly in Stripe | none; the student sees `checking`, Admin > Subscribers says why |
 
-**What is written to Stripe**: `StripeWriter` can create a customer (email and account number only) and open or close a payment page, each with an
-idempotency key. It cannot change products, prices, subscriptions, invoices or refunds.
+**Why 72 hours.** When a period ends Stripe starts the next one, makes its invoice, and charges it about an hour later; up to 72 hours later when a webhook
+address of the account does not answer `invoice.created` (docs.stripe.com/billing/subscriptions/webhooks). Without the margin a student who pays would lose
+Premium in between. It is not free time: when the payment arrives, Premium moves to the end of the **new** period plus 72 hours, always counted from Stripe's
+date. Renewal off: no margin. Show students the dates of `GET /me/subscription`; `paid.until` of `GET /me/premium` includes the margin.
+
+**What is written to Stripe**: `StripeWriter` can create a customer (email and account number only), open or close a payment page, and on a subscription
+switch the renewal, set the card, or end it. It cannot change products, prices, amounts, periods, discounts, invoices or refunds.
 
 **Two installations with one Stripe account** (Dev and a laptop): every purchase carries the host of `APP_WEB_URL`, and the others ignore it.
 
-**An account** with an open subscription or a payment page that can still be paid cannot be deleted (`409 SUBSCRIPTION_ACTIVE`).
+**An account** whose subscription renews, or with a payment page that can still be paid, cannot be deleted (`409 SUBSCRIPTION_ACTIVE`). See "Living with a subscription".
 
 **In Stripe** (needs approval, one webhook address per mode): events `product.created`, `product.updated`, `product.deleted`, `price.created`, `price.updated`,
 `price.deleted`, `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`,
 `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`,
 `customer.subscription.resumed`, `invoice.paid`, `invoice.payment_failed`.
 
-Not yet: cancelling, invoices and the card in the app (phase 4), emails about late payments (phase 5), price changes (phase 6), refunds (phase 7).
+## Living with a subscription
+
+No further DB change. Code: `subscription-manage.service.ts`. The student never sends a subscription, customer, card or Stripe id: everything is found from
+the sign-in. Stripe is changed first, then read again and saved.
+
+| Call | What it does |
+| --- | --- |
+| `POST /me/subscription/cancel` | Renewal off. Premium until the end of the paid period, nothing more is charged. A period that is **not paid** (a refused renewal, or an invoice waiting to be charged) ends now: switching off only the next renewal would let Stripe charge this one. With two subscriptions by mistake, both. Again: nothing changes. An email confirms it |
+| `POST /me/subscription/resume` | Renewal on again, before the paid period ends, at the same price; nothing is charged now. `409 RESUME_NOT_POSSIBLE` when the end was set in Stripe, or for a test plan off the list |
+| `GET /me/subscription/card` | Type, brand, last 4 digits, expiry. Read from Stripe each time, not stored |
+| `POST /me/subscription/card` | Stripe's page for another card (one hour); returns with `?card=success` or `?card=cancelled` |
+| `POST /me/subscription/card/confirm` | After `success`: the new card is charged from now on. Also done by Stripe's message when the student never comes back |
+| `GET /me/subscription/invoices`, `/{id}` | The student's invoices; `{id}` gives fresh links to the invoice and its PDF (never stored: they expire, and whoever has one can open it) |
+
+All answer `404 NO_SUBSCRIPTION` without an open subscription (the invoices: an empty list) and `502 STRIPE_UNAVAILABLE` when Stripe does not answer.
+They work also while buying is switched off. A subscription of the previous app is managed there.
+
+**Deleting the account** (`POST /me/delete`): renewal off first; then `409 PREMIUM_REMAINING` with `errors.until`; tell the student, send `endPremium: true`: the
+subscription ends in Stripe, and only then the account is deleted. An admin can delete it once the subscription has ended.
+
+Not yet: emails and days left for late payments (phase 5), price changes (phase 6), cancelling by an admin and refunds (phase 7).
 
 ## Stats (average grade and activity)
 
@@ -1436,6 +1461,7 @@ Counters are in memory (one server).
 - Collection (new, see "Collection"): `GET /collection` replaces Rails `shields` and `shadows` (locked items no longer carry their name, text or image), `POST /shields/{id}/claim` replaces `shields/:id/unlock`, `POST /shields/{id}/activate` replaces `shields/:id/activate`.
 - Premium (new, see "Premium"): the plan card and the benefits from `GET /me/premium`. Show a limit only for the two arenas: no other feature has one.
 - Buying Premium (new, see "Buying Premium"): the plans from `GET /billing/plans` (no price or Stripe id in the app), the button opens `url`. On the page Stripe returns to (`/Subscription?checkout=<id>&result=...`) ask `GET /me/subscription/checkout/{id}` every 3 seconds for about a minute: **never open Premium because of `result`**. Stripe's card form and publishable key leave the app.
+- Living with a subscription (new, see that section): one switch "Renewal", shown as `actions` of `GET /me/subscription` says; the goodbye text says that Premium stays until `endsAt`; the card and "Change card" (on `?card=success` call `card/confirm`); the invoices, with the link asked for when tapped. Delete account: handle `PREMIUM_REMAINING`.
 - Stats (new, see "Stats"): the Collection tab's average grade from `GET /me/stats/overview`, "Detailed stats" from `GET /me/stats` with `period` and `date` (the arrows use `navigation`). Give `trend` `down` and `same` and the `null` values their own look; the prototype shows only "up".
 - Shadow display (new, see "Shadow display"): in the Weekly Challenge show the Shadow of `shadowDisplay` as its `pattern` says (five patterns). Separate from the Shadow reward.
 - Banana Rewards (new, see "Banana Rewards"): the Banana icon on the Lesson's result screen when `session.bananaReward` is not null, the accessories (`GET /accessories`), the claim, and in the Profile `PUT /me/avatar/accessory`; draw the avatar from `avatar.base` and `avatar.accessory` of `GET /me` (base avatar and overlay, default blue for now). Do not draw or count bananas in the app.

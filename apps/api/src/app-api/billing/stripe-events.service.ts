@@ -3,9 +3,10 @@ import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../common/app-error';
 import { CatalogueSyncService, SyncBusyError } from './catalogue-sync.service';
+import { SubscriptionManageService } from './subscription-manage.service';
 import { SubscriptionSyncService } from './subscription-sync.service';
 import { StripeReader } from './stripe-reader';
-import { validStripeSignature } from './stripe-signature';
+import { validStripeSignature, webhookSecret } from './stripe-signature';
 
 const SWEEP_MS = 60_000;
 const MAX_ATTEMPTS = 10;
@@ -37,6 +38,7 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
     private readonly stripe: StripeReader,
     private readonly catalogue: CatalogueSyncService,
     private readonly purchases: SubscriptionSyncService,
+    private readonly manage: SubscriptionManageService,
   ) {}
 
   onModuleInit() {
@@ -52,13 +54,8 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
     await this.working;
   }
 
-  /** The signing secret of the webhook address (whsec_...), not a key. */
-  static secret(): string | null {
-    return process.env.STRIPE_WEBHOOK_SECRET?.trim() || null;
-  }
-
   async receive(body: unknown, signature: string | undefined): Promise<void> {
-    const secret = StripeEventsService.secret();
+    const secret = webhookSecret();
     const key = this.stripe.key();
     // 503: Stripe sends the message again later.
     if (!secret || !key || !(await hasDbChange(this.prisma, 'stripeCatalogue'))) throw new AppError(503, 'STRIPE_NOT_CONFIGURED');
@@ -108,12 +105,18 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
       SELECT id, type, object_id FROM billing_events WHERE status = 'received' AND type = ANY(${[...PURCHASE_EVENTS]}::text[]) ORDER BY id LIMIT 200`;
     for (const e of waiting) {
       try {
-        const result = e.type.startsWith('checkout.') ? this.purchases.confirmSession(e.object_id) : e.type.startsWith('invoice.') ? this.purchases.syncInvoice(e.object_id) : this.purchases.syncSubscription(e.object_id);
+        const result = e.type.startsWith('checkout.') ? this.payOrCard(e.type, e.object_id) : e.type.startsWith('invoice.') ? this.purchases.syncInvoice(e.object_id) : this.purchases.syncSubscription(e.object_id);
         await this.done([e.id], await result);
       } catch (error) {
         await this.retry([e.id], error as Error);
       }
     }
+  }
+
+  /** A finished page is a purchase, or a changed card. */
+  private async payOrCard(type: string, sessionId: string): Promise<'processed' | 'ignored'> {
+    const purchase = await this.purchases.confirmSession(sessionId);
+    return purchase === 'ignored' && type === 'checkout.session.completed' ? this.manage.cardPageFinished(sessionId) : purchase;
   }
 
   private async done(ids: bigint[], status: 'processed' | 'ignored'): Promise<void> {

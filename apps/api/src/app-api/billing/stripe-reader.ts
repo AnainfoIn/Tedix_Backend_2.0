@@ -4,7 +4,7 @@ import { Injectable } from '@nestjs/common';
 export const STRIPE_API_VERSION = '2026-12-16.endive';
 const BASE = 'https://api.stripe.com/v1/';
 /** The only things read. The class has no way to write: every request is a GET. */
-const READABLE = /^((products|prices|subscriptions|subscription_items)(\/[A-Za-z0-9_-]{1,255})?|(customers|invoices|checkout\/sessions)\/[A-Za-z0-9_-]{1,255})$/;
+const READABLE = /^((products|prices|subscriptions|subscription_items)(\/[A-Za-z0-9_-]{1,255})?|checkout\/sessions|(customers|invoices|checkout\/sessions)\/[A-Za-z0-9_-]{1,255})$/;
 const PAGE = 100;
 const MAX_PAGES = 1000;
 const TIMEOUT_MS = 20_000;

@@ -1,5 +1,8 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 
+/** The signing secret of the webhook address (whsec_...), not a key. */
+export const webhookSecret = (): string | null => process.env.STRIPE_WEBHOOK_SECRET?.trim() || null;
+
 /** Stripe's own libraries accept 5 minutes between the signature and now. */
 export const TOLERANCE_SECONDS = 300;
 

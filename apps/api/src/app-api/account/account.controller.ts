@@ -134,7 +134,7 @@ export class AccountController {
       'accounts created with Google that never set a password). The account is anonymised for good: email, password, names, phones, ' +
       'parent and teacher emails, city, school, delivery addresses, saved cards and the Google link are removed, every session ends ' +
       'and it can never sign in again; the email can sign up again. XP, results and leaderboards stay without a name ("deleted_<id>"). ' +
-      'Refused while a paid subscription is active (cancel it first) or a claimed physical prize is not delivered yet.',
+      'Refused while a subscription renews (turn renewal off first) or a claimed physical prize is not delivered yet.',
   })
   @ApiJsonBody(deleteAccountSchema)
   @ApiData(200, 'Deleted: sign the user out locally', deletedResponse)
@@ -143,7 +143,9 @@ export class AccountController {
       [401, 'GOOGLE_TOKEN_INVALID', 'The Google sign-in could not be checked'],
       [403, 'PASSWORD_NOT_SET', 'Created with Google: confirm with Google instead of a password'],
       [403, 'GOOGLE_ACCOUNT_MISMATCH', 'Not the Google account linked to this account'],
-      [409, 'SUBSCRIPTION_ACTIVE', 'A paid subscription is active or pending'],
+      [409, 'SUBSCRIPTION_ACTIVE', 'A subscription still renews (turn renewal off first), or a payment page is open'],
+      [409, 'PREMIUM_REMAINING', 'Renewal is off, but paid time is left until `errors.until`: tell the student, then send `endPremium: true`'],
+      [502, 'STRIPE_UNAVAILABLE', 'The subscription could not be ended: nothing was deleted, try again'],
       [409, 'PRIZE_IN_DELIVERY', 'A claimed physical prize is not delivered yet'],
       [422, 'WRONG_PASSWORD', 'The password is incorrect (`errors.password`)'],
     ],

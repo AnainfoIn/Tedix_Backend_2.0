@@ -1,0 +1,8 @@
+Hello, {{name}}!
+Renewal of your Premium is on
+
+You turned renewal on again.
+
+{{detail}}
+
+You can turn it off at any time in your Tedix account at {{websiteLabel}}. If this wasn't you, contact us there.

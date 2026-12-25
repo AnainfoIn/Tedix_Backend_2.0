@@ -25,6 +25,42 @@ export const subscriptionSchema = z.object({
   startedAt: z.string().nullable().meta({ format: 'date-time' }),
   renewsAt: z.string().nullable().meta({ format: 'date-time', description: 'The next charge; `active` only' }),
   endsAt: z.string().nullable().meta({ format: 'date-time', description: '`cancelling`: Premium stays until then; `ended`: when it ended' }),
+  actions: z.object({
+    cancel: z.boolean().meta({ description: 'Show "Turn renewal off"', example: true }),
+    resume: z.boolean().meta({ description: 'Show "Turn renewal on"', example: false }),
+    changeCard: z.boolean().meta({ description: 'Show the card and "Change card"', example: true }),
+  }),
+});
+export const cardSchema = z
+  .object({
+    type: z.string().meta({ description: '`card`, or another way to pay (`link`): then the other fields are null', example: 'card' }),
+    brand: z.string().nullable().meta({ example: 'visa' }),
+    last4: z.string().nullable().meta({ example: '4242' }),
+    expiryMonth: z.number().int().nullable().meta({ example: 8 }),
+    expiryYear: z.number().int().nullable().meta({ example: 2028 }),
+    expired: z.boolean().meta({ example: false }),
+  })
+  .nullable()
+  .meta({ description: 'What will be charged; null: nothing saved (a free plan)' });
+export const cardAnswerSchema = z.object({ card: cardSchema });
+export const cardPageSchema = z.object({ url: z.string().meta({ description: "Stripe's page: send the browser there. Do not store it" }), expiresAt: z.string().meta({ format: 'date-time' }) });
+export const cardConfirmSchema = z.object({ updated: z.boolean().meta({ description: 'true: the new card will be charged from now on; false: no finished card page was found', example: true }), card: cardSchema });
+export const invoicesSchema = z.object({
+  invoices: z.array(z.object({
+    id: z.number().int().meta({ example: 12 }),
+    number: z.string().nullable().meta({ example: 'A1B2C3D4-0001' }),
+    date: z.string().meta({ format: 'date-time' }),
+    amount: z.string().nullable().meta({ example: '19.00' }),
+    currency: z.string().meta({ example: 'EUR' }),
+    status: z.enum(['paid', 'unpaid', 'cancelled']).meta({ example: 'paid' }),
+    paidAt: z.string().nullable().meta({ format: 'date-time' }),
+    plan: z.string().nullable().meta({ example: 'Premium' }),
+  })),
+});
+export const invoiceLinksSchema = z.object({
+  id: z.number().int(),
+  url: z.string().nullable().meta({ description: "The invoice on Stripe's page; an unpaid one can be paid there" }),
+  pdf: z.string().nullable().meta({ description: 'The PDF' }),
 });
 export const startCheckoutSchema = z.strictObject({
   planId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).meta({ description: 'From GET /billing/plans', example: 2 }),
@@ -42,10 +78,17 @@ export const checkoutStatusSchema = z.object({
 export const startedCheckoutSchema = checkoutStatusSchema.extend({ url: z.string().meta({ description: "Stripe's payment page: send the browser there. Do not store it", example: 'https://checkout.stripe.com/c/pay/cs_test_...' }) });
 
 const PLAN = { id: 2, name: 'Premium', description: null, amount: '19.00', currency: 'EUR', interval: 'year', intervalCount: 1, free: false, testAccountsOnly: false };
+const CARD = { type: 'card', brand: 'visa', last4: '4242', expiryMonth: 8, expiryYear: 2028, expired: false };
 const PAGE = { id: '5f0c3a52-6c0e-4b51-9a5d-0c4a6f0e8a11', planId: 2, expiresAt: '2026-12-25T15:30:00.000Z' };
 export const CHECKOUT_EXAMPLES = {
   plans: { available: true, plans: [PLAN] },
-  subscription: { state: 'active', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: '2027-12-25T14:31:00.000Z', endsAt: null },
+  subscription: { state: 'active', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: '2027-12-25T14:31:00.000Z', endsAt: null, actions: { cancel: true, resume: false, changeCard: true } },
+  cancelled: { state: 'cancelling', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: null, endsAt: '2027-12-25T14:31:00.000Z', actions: { cancel: false, resume: true, changeCard: true } },
+  card: { card: CARD },
+  cardPage: { url: 'https://checkout.stripe.com/c/setup/cs_test_...', expiresAt: '2026-12-25T15:30:00.000Z' },
+  cardConfirmed: { updated: true, card: CARD },
+  invoices: { invoices: [{ id: 12, number: 'A1B2C3D4-0001', date: '2026-12-25T14:31:00.000Z', amount: '19.00', currency: 'EUR', status: 'paid', paidAt: '2026-12-25T14:31:05.000Z', plan: 'Premium' }] },
+  invoice: { id: 12, url: 'https://invoice.stripe.com/i/...', pdf: 'https://pay.stripe.com/invoice/.../pdf' },
   started: { ...PAGE, status: 'open', url: 'https://checkout.stripe.com/c/pay/cs_test_...' },
   status: { ...PAGE, status: 'completed' },
 };

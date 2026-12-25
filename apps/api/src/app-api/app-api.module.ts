@@ -54,6 +54,7 @@ import { EntitlementsService } from './entitlements/entitlements.service';
 import { PremiumGrantsService } from './entitlements/premium-grants.service';
 import { CheckoutController } from './billing/checkout.controller';
 import { CheckoutService } from './billing/checkout.service';
+import { SubscriptionManageService } from './billing/subscription-manage.service';
 import { StripeWriter } from './billing/stripe-writer';
 import { SubscriptionSyncService } from './billing/subscription-sync.service';
 import { CatalogueSyncService } from './billing/catalogue-sync.service';
@@ -126,6 +127,7 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
     StripeWriter,
     SubscriptionSyncService,
     CheckoutService,
+    SubscriptionManageService,
     ProfileService,
     StreakService,
     ProfileUpdateService,

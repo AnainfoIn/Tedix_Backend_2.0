@@ -15,6 +15,7 @@ import { deletedEmail, deletedUserName } from './account.rules';
 import { deleteAccountSchema } from './account.schemas';
 import { checkCurrentPassword } from './email-change.service';
 import { OPEN_STATUSES } from '../billing/subscription.rules';
+import { SubscriptionManageService } from '../billing/subscription-manage.service';
 import { StripeCustomerService } from './stripe-customer.service';
 
 type Tx = Prisma.TransactionClient;
@@ -37,7 +38,7 @@ const PRIZE_TABLES = ['tip_competition_reward_allocations', 'campaign_reward_all
  * parent and teacher emails, date of birth, city, school, photo and social links, the Google link, saved cards, delivery
  * addresses, contact-form details, every session and link. The Rails status becomes "deleted".
  *
- * Refused while a subscription is open or a payment page can still be paid (in either system), and while a physical prize is claimed but not
+ * Refused while a subscription still renews or a payment page can still be paid (in either system), and while a physical prize is claimed but not
  * delivered yet (its address is needed to ship it).
  */
 @Injectable()
@@ -52,6 +53,7 @@ export class AccountDeletionService {
     private readonly mail: MailService,
     private readonly rate: RateLimiterService,
     private readonly stripe: StripeCustomerService,
+    private readonly subscriptions: SubscriptionManageService,
   ) {}
 
   async delete(accountId: bigint, input: z.output<typeof deleteAccountSchema>) {
@@ -65,6 +67,8 @@ export class AccountDeletionService {
     } else await checkCurrentPassword(this.rate, account, input.password!, 'password');
 
     const tables = await this.existingTables();
+    // Everything that can refuse comes first: only then the subscription ends in Stripe, and the account after it.
+    if (await this.prisma.$transaction((tx) => this.ensureDeletable(tx, accountId, tables, 'user', !!input.endPremium))) await this.subscriptions.endForDeletion(accountId);
     const randomDigest = await hashPassword(randomBytes(32).toString('base64url'));
     const done = await this.prisma.$transaction(async (tx) => {
       const locked = await this.accounts.findById(tx, accountId, true);
@@ -116,7 +120,8 @@ export class AccountDeletionService {
     }
   }
 
-  private async ensureDeletable(tx: Tx, accountId: bigint, tables: Set<string>, by: 'user' | 'admin' = 'user') {
+  private async ensureDeletable(tx: Tx, accountId: bigint, tables: Set<string>, by: 'user' | 'admin' = 'user', endPremium = false): Promise<boolean> {
+    let ending = false;
     if (tables.has('bx_block_stripe_integration_subscriptions')) {
       const [sub] = await tx.$queryRaw<{ n: number }[]>`
         SELECT COUNT(*)::int AS n FROM bx_block_stripe_integration_subscriptions WHERE account_id = ${accountId} AND status IN ('active', 'pending')`;
@@ -127,14 +132,18 @@ export class AccountDeletionService {
       }
     }
     if (tables.has('billing_subscriptions') && tables.has('billing_checkouts')) {
-      const [open] = await tx.$queryRaw<{ found: boolean }[]>`
-        SELECT EXISTS (SELECT 1 FROM billing_subscriptions WHERE account_id = ${accountId} AND status = ANY(${OPEN_STATUSES}::text[]))
+      // Renewal off: the student may give up the time that is left, but only after being told. An admin waits until it has ended.
+      const [open] = await tx.$queryRaw<{ found: boolean; until: Date | null }[]>`
+        SELECT (SELECT MAX(cancel_at) FROM billing_subscriptions WHERE account_id = ${accountId} AND status = ANY(${OPEN_STATUSES}::text[])) AS until,
+               EXISTS (SELECT 1 FROM billing_subscriptions WHERE account_id = ${accountId} AND status = ANY(${OPEN_STATUSES}::text[]) AND (cancel_at IS NULL OR ${by === 'admin'}))
             OR EXISTS (SELECT 1 FROM billing_checkouts WHERE account_id = ${accountId} AND finished_at IS NULL AND (status = 'processing' OR expires_at > now())) AS found`;
       if (open.found) {
         throw new AppError(409, 'SUBSCRIPTION_ACTIVE', by === 'admin'
           ? 'This user has an open subscription or payment page. The account can be deleted once it has ended.'
-          : 'You have an open subscription or payment page. You can delete the account once it has ended.');
+          : 'Turn renewal off first, then delete the account. An open payment page closes by itself within an hour.');
       }
+      if (open.until && !endPremium) throw new AppError(409, 'PREMIUM_REMAINING', undefined, { until: [open.until.toISOString()] });
+      ending = !!open.until;
     }
     for (const table of PRIZE_TABLES) {
       if (!tables.has(table)) continue;
@@ -148,6 +157,7 @@ export class AccountDeletionService {
           : 'A prize you claimed is on its way. You can delete the account once it is delivered.');
       }
     }
+    return ending;
   }
 
   private async anonymise(tx: Tx, accountId: bigint, randomDigest: string, tables: Set<string>) {

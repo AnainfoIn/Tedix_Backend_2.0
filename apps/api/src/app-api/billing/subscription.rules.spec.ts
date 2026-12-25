@@ -1,4 +1,4 @@
-import { accessOf, checkoutLocale, matchesPrice, RENEWAL_MARGIN_MS, stateOf, StripeInvoice, StripeSubscription } from './subscription.rules';
+import { accessOf, cancelHow, cardOf, checkoutLocale, matchesPrice, RENEWAL_MARGIN_MS, resumable, stateOf, StripeInvoice, StripeSubscription } from './subscription.rules';
 import { encodeForm, StripeWriter } from './stripe-writer';
 import { PRICE } from './catalogue.rules.fixture';
 
@@ -65,6 +65,31 @@ describe('what the student sees', () => {
   });
 });
 
+describe('renewal off and on', () => {
+  const s = (more: object = {}) => ({ status: 'active', cancel_at: null, cancel_at_period_end: false, latest_invoice: { status: 'paid' }, items: { data: [{ current_period_end: seconds(END) }] }, ...more }) as unknown as StripeSubscription;
+  it('keeps a paid period, and ends an unpaid one before it can be charged', () => {
+    expect(cancelHow(s())).toBe('at_period_end');
+    expect(cancelHow(s({ cancel_at: seconds(END) + 86_400 }))).toBe('at_period_end');
+    for (const invoice of ['draft', 'open']) expect(cancelHow(s({ latest_invoice: { status: invoice } }))).toBe('now');
+    for (const status of ['past_due', 'unpaid', 'paused']) expect(cancelHow(s({ status }))).toBe('now');
+    for (const more of [{ cancel_at_period_end: true }, { cancel_at: seconds(END) }, { status: 'canceled' }, { status: 'incomplete' }]) expect(cancelHow(s(more))).toBe('already');
+  });
+  it('switches on again only what the student switched off, before it ends', () => {
+    const off = { cancel_at_period_end: true, cancel_at: seconds(END) };
+    expect(resumable(s(off), END.getTime() - 1)).toBe('yes');
+    expect(resumable(s(off), END.getTime())).toBe('no');
+    expect(resumable(s())).toBe('renews');
+    expect(resumable(s({ cancel_at: seconds(END) }))).toBe('no');
+    expect(resumable(s({ status: 'canceled' }))).toBe('no');
+  });
+  it('a card is valid to the end of its month', () => {
+    const m = { id: 'pm', object: 'payment_method', type: 'card', created: 1, customer: 'cus', card: { brand: 'visa', last4: '4242', exp_month: 12, exp_year: 2026 } } as const;
+    expect(cardOf(m, new Date('2026-12-31T23:59:59Z'))).toMatchObject({ last4: '4242', expired: false });
+    expect(cardOf(m, new Date('2027-01-01T00:00:00Z')).expired).toBe(true);
+    expect(cardOf({ ...m, type: 'link', card: null })).toMatchObject({ type: 'link', last4: null });
+  });
+});
+
 describe('StripeWriter', () => {
   const KEY = process.env.STRIPE_SECRET_KEY;
   const real = global.fetch;
@@ -82,6 +107,9 @@ describe('StripeWriter', () => {
     for (const path of ['products', 'prices', 'prices/price_1', 'subscriptions', 'subscriptions/sub_1', 'refunds', 'webhook_endpoints', 'customers/cus_1', 'checkout/sessions/cs_1/expire/x', 'checkout/sessions/../../refunds']) {
       await expect(writer.post(path, {}, 'k')).rejects.toThrow('Not a writable');
     }
+    for (const change of [{ items: [] }, { cancel_at_period_end: true, proration_behavior: 'none' }, { cancel_at: 1 }, {}]) await expect(writer.updateSubscription('sub_1', change as never, 'k')).rejects.toThrow('Not an allowed change');
+    await expect(writer.updateSubscription('../prices/price_1', { cancel_at_period_end: true }, 'k')).rejects.toThrow('Not an allowed change');
+    await expect(writer.cancelSubscription('sub_1/x')).rejects.toThrow('Not a subscription');
     expect(calls).toBe(0);
   });
 

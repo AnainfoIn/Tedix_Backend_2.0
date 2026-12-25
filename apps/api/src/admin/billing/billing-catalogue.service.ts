@@ -4,7 +4,7 @@ import { baseError, throwIfErrors } from '../../common/validation-error';
 import { PrismaService } from '../../prisma/prisma.service';
 import { amountText, compareWithPlan, CURRENCIES, factsOf, idOf, StripePrice, StripeProduct, Unsupported, UNSUPPORTED, unsupportedReasons } from '../../app-api/billing/catalogue.rules';
 import { CatalogueSyncService, SyncBusyError } from '../../app-api/billing/catalogue-sync.service';
-import { StripeEventsService } from '../../app-api/billing/stripe-events.service';
+import { webhookSecret } from '../../app-api/billing/stripe-signature';
 import { StripeReader, StripeReadError } from '../../app-api/billing/stripe-reader';
 import { recordAudit } from '../../app-api/entitlements/billing-audit';
 import { AccountService } from '../account/account.service';
@@ -33,7 +33,7 @@ export class BillingCatalogueService {
 
   async overview() {
     const key = this.stripe.key();
-    const stripe = { configured: !!key, mode: key?.mode ?? null, keyKind: key?.kind ?? null, messages: !!StripeEventsService.secret() };
+    const stripe = { configured: !!key, mode: key?.mode ?? null, keyKind: key?.kind ?? null, messages: !!webhookSecret() };
     if (!(await this.sync.ready())) return { ready: false, stripe, lastRun: null, messages: null, products: [], oldPlans: [], waitingForReview: 0 };
     const livemode = key?.mode === 'live';
     const [products, prices, plans, [run], [completed], [messages]] = await Promise.all([

@@ -1,8 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { explain, parseStripeKey, STRIPE_API_VERSION, StripeReadError } from './stripe-reader';
 
-/** Everything Tedix can write to Stripe. Prices, products, refunds, subscriptions and webhooks are not in it. */
+/** Everything Tedix can create in Stripe. Prices, products, refunds and webhooks are not in it; a subscription has its own two methods below. */
 const WRITABLE = /^(customers|checkout\/sessions|checkout\/sessions\/cs_[A-Za-z0-9_]{1,250}\/expire)$/;
+const SUBSCRIPTION = /^sub_[A-Za-z0-9_]{1,250}$/;
 const TIMEOUT_MS = 20_000;
 const ATTEMPTS = 3;
 
@@ -16,7 +17,7 @@ export function encodeForm(params: Record<string, unknown>, prefix = ''): string
 }
 
 /**
- * The few writes of a purchase. Each has an idempotency key: when the answer is lost, the same request is sent again and Stripe does it
+ * The few writes of a purchase and of a subscription. Each has an idempotency key: when the answer is lost, the same request is sent again and Stripe does it
  * once (docs.stripe.com/api/idempotent_requests).
  */
 @Injectable()
@@ -25,10 +26,34 @@ export class StripeWriter {
 
   async post<T>(path: string, params: Record<string, unknown>, idempotencyKey: string): Promise<T> {
     if (!WRITABLE.test(path)) throw new Error(`Not a writable Stripe resource: ${path}`);
+    return this.send<T>('POST', path, params, idempotencyKey);
+  }
+
+  /**
+   * The only two things ever changed on a subscription: whether it renews, and the card. Never its price, amount, period or discount.
+   * A new key for every press of the button: with the old one Stripe would answer what it answered before and change nothing.
+   */
+  async updateSubscription(id: string, change: { cancel_at_period_end: boolean } | { default_payment_method: string }, idempotencyKey: string): Promise<void> {
+    const keys = Object.keys(change);
+    if (!SUBSCRIPTION.test(id) || keys.length !== 1 || !['cancel_at_period_end', 'default_payment_method'].includes(keys[0])) throw new Error('Not an allowed change of a subscription');
+    await this.send('POST', `subscriptions/${id}`, change, idempotencyKey);
+  }
+
+  /** Ends a subscription now: nothing more is charged, and nothing is given back (docs.stripe.com/api/subscriptions/cancel). Already over: done. */
+  async cancelSubscription(id: string): Promise<void> {
+    if (!SUBSCRIPTION.test(id)) throw new Error('Not a subscription');
+    try {
+      await this.send('DELETE', `subscriptions/${id}`, {}, null);
+    } catch (e) {
+      if (!(e instanceof StripeReadError) || e.status !== 404) throw e;
+    }
+  }
+
+  private async send<T>(method: 'POST' | 'DELETE', path: string, params: Record<string, unknown>, idempotencyKey: string | null): Promise<T> {
     const key = process.env.STRIPE_SECRET_KEY?.trim();
     if (!parseStripeKey(key)) throw new StripeReadError('Stripe is not configured on this server (STRIPE_SECRET_KEY)', 0, 'not_configured');
     for (let attempt = 1; ; attempt++) {
-      const answer = await this.request(path, encodeForm(params).join('&'), key!, idempotencyKey);
+      const answer = await this.request(method, path, encodeForm(params).join('&'), key!, idempotencyKey);
       if (answer.ok) return answer.body as T;
       const again = answer.status === 0 || answer.status === 409 || answer.status === 429 || answer.status >= 500;
       if (!again || attempt >= ATTEMPTS) throw new StripeReadError(answer.message, answer.status, answer.code);
@@ -36,12 +61,12 @@ export class StripeWriter {
     }
   }
 
-  private async request(path: string, body: string, key: string, idempotencyKey: string): Promise<{ ok: true; body: unknown } | { ok: false; status: number; message: string; code?: string }> {
+  private async request(method: 'POST' | 'DELETE', path: string, body: string, key: string, idempotencyKey: string | null): Promise<{ ok: true; body: unknown } | { ok: false; status: number; message: string; code?: string }> {
     try {
       const res = await fetch(`https://api.stripe.com/v1/${path}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${key}`, 'Stripe-Version': STRIPE_API_VERSION, 'Content-Type': 'application/x-www-form-urlencoded', 'Idempotency-Key': idempotencyKey },
-        body,
+        method,
+        headers: { Authorization: `Bearer ${key}`, 'Stripe-Version': STRIPE_API_VERSION, 'Content-Type': 'application/x-www-form-urlencoded', ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}) },
+        ...(body ? { body } : {}),
         redirect: 'error',
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });

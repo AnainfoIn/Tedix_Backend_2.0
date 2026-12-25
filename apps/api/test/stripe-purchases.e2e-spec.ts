@@ -51,6 +51,7 @@ describeDb('Buying Premium (e2e)', () => {
   const http = () => request(app.getHttpServer());
   const get = (who: string, url: string) => http().get(`/api/v1${url}`).set('Authorization', `Bearer ${tokens[who]}`);
   const start = (who: string, planId: number, more: object = {}) => http().post('/api/v1/me/subscription/checkout').set('Authorization', `Bearer ${tokens[who]}`).send({ planId, ...more });
+  const post = (who: string, url: string, body: object = {}) => http().post(`/api/v1${url}`).set('Authorization', `Bearer ${tokens[who]}`).send(body);
   const data = async (who: string, url: string) => (await get(who, url)).body.data;
   const premium = (who: string) => data(who, '/me/premium');
   const subscription = (who: string) => data(who, '/me/subscription');
@@ -108,7 +109,7 @@ describeDb('Buying Premium (e2e)', () => {
     await x(`INSERT INTO bx_block_language_options_languages (id, name, language_code, emoji_flag, created_at, updated_at) VALUES (1, 'Romanian', 'ro', 'x', ${now}, ${now})`);
     const students: Array<[string, string, string]> = [
       ['ana', 'false', 'NULL'], ['bob', 'false', 'NULL'], ['tess', 'false', 'NULL'], ['legacy', 'true', 'NULL'], ['late', 'false', 'NULL'], ['lost', 'false', 'NULL'], ['cat', 'false', 'NULL'], ['odd', 'false', 'NULL'], ['dash', 'false', 'NULL'],
-      ['twice', 'false', 'NULL'], ['old', 'true', 'NULL'], ['mine', 'false', "'cus_mine'"], ['stolen', 'false', "'cus_other'"], ['race', 'false', 'NULL'], ['gone', 'false', 'NULL'], ['quiet', 'false', 'NULL'], ['down', 'false', 'NULL'], ['cut', 'false', 'NULL'],
+      ['twice', 'false', 'NULL'], ['old', 'true', 'NULL'], ['mine', 'false', "'cus_mine'"], ['stolen', 'false', "'cus_other'"], ['race', 'false', 'NULL'], ['gone', 'false', 'NULL'], ['quiet', 'false', 'NULL'], ['down', 'false', 'NULL'], ['cut', 'false', 'NULL'], ['stay', 'false', 'NULL'], ['refused', 'false', 'NULL'], ['draft', 'false', 'NULL'], ['cards', 'false', 'NULL'], ['leaver', 'false', 'NULL'], ['pair', 'false', 'NULL'], ['zero', 'false', 'NULL'],
     ];
     for (const [who, paid, customer] of students) {
       const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, payment_premium, stripe_id, created_at, updated_at)
@@ -154,15 +155,20 @@ describeDb('Buying Premium (e2e)', () => {
   });
   afterEach(() => {
     stripe.fail = null;
+    stripe.failWrites = false;
     stripe.sessionAmount = null;
     // The only things ever written to Stripe (customers/<id>: a deleted account's email is cleared).
-    for (const w of stripe.writes) expect(w).toMatch(/^POST (customers(\/cus_\d+)?|checkout\/sessions|checkout\/sessions\/cs_test_\d+\/expire)$/);
+    for (const w of stripe.writes) expect(w).toMatch(/^(POST (customers(\/cus_\d+)?|checkout\/sessions|checkout\/sessions\/cs_test_\d+\/expire|subscriptions\/sub_\d+)|DELETE subscriptions\/sub_\d+)$/);
+    // Never a price, an amount, a period or a discount.
+    for (const [, sent] of stripe.changes) expect(sent).toMatch(/^(cancel_at_period_end=(true|false)|default_payment_method=pm_\d+|DELETE)$/);
   });
 
   it('before db change 032: nothing can be bought and nothing is sent to Stripe', async () => {
     expect(await data('ana', '/billing/plans')).toEqual({ available: false, plans: [] });
     expect((await start('ana', 1)).body.code).toBe('CHECKOUT_NOT_AVAILABLE');
-    expect(await subscription('ana')).toEqual({ state: 'none', plan: null, startedAt: null, renewsAt: null, endsAt: null });
+    expect(await subscription('ana')).toEqual({ state: 'none', plan: null, startedAt: null, renewsAt: null, endsAt: null, actions: { cancel: false, resume: false, changeCard: false } });
+    expect((await post('ana', '/me/subscription/cancel')).body.code).toBe('NO_SUBSCRIPTION');
+    expect(await data('ana', '/me/subscription/invoices')).toEqual({ invoices: [] });
     expect((await admin('get', 'subscribers')).body.data).toMatchObject({ ready: false });
     expect((await admin('post', 'test-accounts', { account: 'tess' })).status).toBe(503);
     expect((await message('invoice.paid', 'in_x')).status).toBe('ignored');
@@ -476,6 +482,156 @@ describeDb('Buying Premium (e2e)', () => {
     expect((await q(`SELECT status FROM billing_checkouts WHERE id = '${r.body.data.id}'`))[0].status).toBe('review');
     expect(await q(`SELECT 1 FROM premium_grants WHERE account_id = ${ids.gone}`)).toEqual([]);
     expect((await admin('get', 'subscribers?view=review')).body.data.items[0]).toMatchObject({ review: { code: 'account_deleted' } });
+  });
+
+  // ------------------------------------------------------------------ phase 4: living with a subscription
+
+  const offs = (who: string) => mail.sent.filter((m) => m.to === `${who}@tedix.test` && /Renewal of your Tedix Premium/.test(m.subject)).map((m) => m.subject.split(' ').pop());
+
+  it('renewal off, on and off again: paid time stays, nothing is charged, one email each', async () => {
+    const { sub } = await buy('stay');
+    expect((await subscription('stay')).actions).toEqual({ cancel: true, resume: false, changeCard: true });
+    const paid = [sub.latest_invoice, stripe.invoices.length];
+
+    const off = await post('stay', '/me/subscription/cancel');
+    expect(off.body.data).toMatchObject({ state: 'cancelling', renewsAt: null, endsAt: new Date(periodEnd(sub)).toISOString(), actions: { cancel: false, resume: true, changeCard: true } });
+    expect(sub).toMatchObject({ status: 'active', cancel_at_period_end: true });
+    expect(await until('stay')).toBe(periodEnd(sub));
+    // Twice: the same answer, nothing sent, no second email.
+    const sent = stripe.changes.length;
+    expect((await post('stay', '/me/subscription/cancel')).body.data.state).toBe('cancelling');
+    expect([stripe.changes.length, offs('stay')]).toEqual([sent, ['off']]);
+    expect((await start('stay', plan.premium)).body.code).toBe('SUBSCRIPTION_EXISTS');
+
+    const on = await post('stay', '/me/subscription/resume');
+    expect(on.body.data).toMatchObject({ state: 'active', renewsAt: new Date(periodEnd(sub)).toISOString(), endsAt: null });
+    expect(await until('stay')).toBe(periodEnd(sub) + RENEWAL_MARGIN_MS);
+    expect((await post('stay', '/me/subscription/resume')).body.data.state).toBe('active');
+    // Again within a day: Stripe must do it again, not repeat its old answer.
+    expect((await post('stay', '/me/subscription/cancel')).body.data.state).toBe('cancelling');
+    expect(sub.cancel_at_period_end).toBe(true);
+    expect(offs('stay')).toEqual(['off', 'on', 'off']);
+    expect([sub.latest_invoice, stripe.invoices.length]).toEqual(paid);
+    expect(mail.sent.filter((m) => m.to === 'stay@tedix.test').at(-1)!.text).toMatch(/stays yours until \d+ \w+ \d{4}\. Nothing more will be charged/);
+    expect((await q(`SELECT actor_type, actor_id::int AS id FROM billing_audit_log WHERE account_id = ${ids.stay} AND action = 'subscription.changed' ORDER BY id`))).toEqual([1, 2, 3].map(() => ({ actor_type: 'student', id: ids.stay })));
+
+    // The period ends in Stripe: over, and it cannot be switched on again.
+    Object.assign(sub, { status: 'canceled', ended_at: sub.cancel_at });
+    await message('customer.subscription.deleted', sub.id);
+    expect((await post('stay', '/me/subscription/resume')).body.code).toBe('NO_SUBSCRIPTION');
+  });
+
+  it('renewal off when the new period is not paid: over now, and Stripe does not charge that period', async () => {
+    for (const [who, status, invoice] of [['refused', 'past_due', 'open'], ['draft', 'active', 'draft']]) {
+      const { sub } = await buy(who);
+      stripe.renew(sub, false);
+      sub.status = status;
+      const unpaid = stripe.invoices.find((i) => i.id === sub.latest_invoice);
+      unpaid.status = invoice;
+      await message('customer.subscription.updated', sub.id);
+      const r = await post(who, '/me/subscription/cancel');
+      expect(r.body.data).toMatchObject({ state: 'ended' });
+      expect([sub.status, unpaid.auto_advance]).toEqual(['canceled', false]);
+      expect((await premium(who)).tier).toBe('freemium');
+      expect(mail.sent.filter((m) => m.to === `${who}@tedix.test`).at(-1)!.text).toMatch(/was not paid, so your subscription has ended/);
+    }
+  });
+
+  it('Stripe down while switching renewal off: said so, nothing changed, and it works the next time', async () => {
+    const { sub } = await buy('pair');
+    stripe.failWrites = true;
+    expect(await post('pair', '/me/subscription/cancel')).toMatchObject({ status: 502, body: { code: 'STRIPE_UNAVAILABLE' } });
+    expect(await subscription('pair')).toMatchObject({ state: 'active' });
+    expect(offs('pair')).toEqual([]);
+    stripe.failWrites = false;
+    // Two subscriptions by mistake: after "off" neither is charged again.
+    const second = stripe.buy(sub.customer, 'price_premium', sub.metadata);
+    await message('customer.subscription.created', second.id);
+    expect((await post('pair', '/me/subscription/cancel')).body.data.state).toBe('cancelling');
+    expect([sub.cancel_at_period_end, second.cancel_at_period_end]).toEqual([true, true]);
+    expect(offs('pair')).toEqual(['off']);
+    // An end on a date chosen in Stripe is not taken back by the student.
+    Object.assign(second, { cancel_at_period_end: false });
+    expect((await post('pair', '/me/subscription/resume')).body.code).toBe('RESUME_NOT_POSSIBLE');
+  });
+
+  it('the card: shown without secrets, changed on Stripe, and the new one is really charged', async () => {
+    const { sub } = await buy('cards');
+    expect(await data('cards', '/me/subscription/card')).toEqual({ card: { type: 'card', brand: 'visa', last4: '4242', expiryMonth: 8, expiryYear: 2030, expired: false } });
+    const page = await post('cards', '/me/subscription/card');
+    expect(page.body.data.url).toMatch(/^https:\/\/checkout\.stripe\.com\//);
+    const session = stripe.sessions.at(-1);
+    expect(session.form).toMatchObject({ mode: 'setup', currency: 'eur', customer: sub.customer, success_url: 'https://app.tedix.test/Subscription?card=success', cancel_url: 'https://app.tedix.test/Subscription?card=cancelled', 'metadata[account_id]': String(ids.cards) });
+    // Back without finishing it.
+    expect((await post('cards', '/me/subscription/card/confirm')).body.data).toMatchObject({ updated: false, card: { last4: '4242' } });
+
+    const second = stripe.saveCard(session.id, '1881');
+    expect((await post('cards', '/me/subscription/card/confirm')).body.data).toMatchObject({ updated: true, card: { last4: '1881' } });
+    expect(sub.default_payment_method).toBe(second.id);
+
+    // Never comes back: the message does it. An older page whose message is late does not bring the old card back.
+    await post('cards', '/me/subscription/card');
+    const older = stripe.sessions.at(-1);
+    stripe.saveCard(older.id, '0005', second.created - 10);
+    await post('cards', '/me/subscription/card');
+    const newer = stripe.sessions.at(-1);
+    const third = stripe.saveCard(newer.id, '4444');
+    expect((await message('checkout.session.completed', newer.id)).status).toBe('processed');
+    expect((await message('checkout.session.completed', older.id)).status).toBe('processed');
+    expect(sub.default_payment_method).toBe(third.id);
+    // Another student's page never changes this card.
+    expect((await post('ana', '/me/subscription/card/confirm')).body.data.updated).toBe(false);
+    newer.metadata.environment = 'tedix.eu';
+    expect((await message('checkout.session.completed', newer.id)).status).toBe('ignored');
+    // No link, card id, brand or digits; the digits as a whole value, since a time or a uuid can contain them.
+    for (const t of ['billing_checkouts', 'billing_subscriptions', 'billing_invoices', 'billing_events', 'billing_audit_log']) for (const { r } of await q(`SELECT row_to_json(t)::text AS r FROM ${t} t`)) expect(r).not.toMatch(/https?:|pm_\d|visa|last4|SECRET|"(4242|1881|0005|4444)"/);;
+  });
+
+  it('invoices: only the own ones, the links fresh from Stripe and never kept', async () => {
+    const { invoices } = await data('bob', '/me/subscription/invoices');
+    expect(invoices.length).toBeGreaterThan(2);
+    expect(invoices.at(-1)).toMatchObject({ number: expect.stringMatching(/^T-/), amount: '19.00', currency: 'EUR', status: 'paid', plan: 'Premium' });
+    expect(invoices[0].status).toBe('unpaid');
+    expect(await data('bob', `/me/subscription/invoices/${invoices[0].id}`)).toEqual({ id: invoices[0].id, url: 'https://invoice.stripe.com/i/SECRET', pdf: 'https://pay.stripe.com/invoice/SECRET/pdf' });
+    expect((await get('ana', `/me/subscription/invoices/${invoices[0].id}`)).status).toBe(404);
+    for (const id of ['0', 'in_1', '1;2', '99999999']) expect((await get('bob', `/me/subscription/invoices/${encodeURIComponent(id)}`)).status).toBe(404);
+  });
+
+  it('a free test plan: no card, and it does not start again once the account is off the list', async () => {
+    await admin('post', 'test-accounts', { account: 'zero' });
+    const r = await start('zero', plan.zero);
+    stripe.pay(await sessionOf(r.body.data.id));
+    expect(await status('zero', r.body.data.id)).toBe('completed');
+    expect((await subscription('zero')).actions).toEqual({ cancel: true, resume: false, changeCard: false });
+    expect(await data('zero', '/me/subscription/card')).toEqual({ card: null });
+    await post('zero', '/me/subscription/cancel');
+    await admin('post', `test-accounts/${ids.zero}/remove`);
+    expect((await post('zero', '/me/subscription/resume')).body.code).toBe('RESUME_NOT_POSSIBLE');
+  });
+
+  it('an account can be deleted once renewal is off, after the student was told that paid time ends', async () => {
+    const remove = (body: object) => post('leaver', '/me/delete', { password: 'secret123', ...body });
+    const { sub } = await buy('leaver');
+    expect((await remove({ endPremium: true })).body.code).toBe('SUBSCRIPTION_ACTIVE');
+    await post('leaver', '/me/subscription/cancel');
+    expect((await remove({})).body).toMatchObject({ code: 'PREMIUM_REMAINING', errors: { until: [new Date(periodEnd(sub)).toISOString()] } });
+    // Switched on again in Stripe meanwhile, or Stripe down: nothing is deleted and nothing ends.
+    Object.assign(sub, { cancel_at_period_end: false, cancel_at: null });
+    expect((await remove({ endPremium: true })).body.code).toBe('SUBSCRIPTION_ACTIVE');
+    Object.assign(sub, { cancel_at_period_end: true, cancel_at: sub.items.data[0].current_period_end });
+    stripe.failWrites = true;
+    expect((await remove({ endPremium: true })).body.code).toBe('STRIPE_UNAVAILABLE');
+    expect([sub.status, (await q(`SELECT status FROM accounts WHERE id = ${ids.leaver}`))[0].status]).toEqual(['active', 0]);
+    stripe.failWrites = false;
+    expect((await remove({ endPremium: true })).status).toBe(200);
+    expect(sub.status).toBe('canceled');
+  });
+
+  it('needs a signed-in student, and takes no ids', async () => {
+    for (const url of ['cancel', 'resume', 'card', 'card/confirm']) expect((await http().post(`/api/v1/me/subscription/${url}`)).body.code).toBe('ACCESS_TOKEN_INVALID');
+    const before = stripe.changes.length;
+    expect((await post('down', '/me/subscription/cancel', { subscriptionId: 'sub_1', accountId: ids.ana })).body.code).toBe('NO_SUBSCRIPTION');
+    expect(stripe.changes.length).toBe(before);
   });
 
   it('switched off: no plan and no page, while messages and Premium go on', async () => {

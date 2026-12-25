@@ -23,6 +23,8 @@ const samples: Record<EmailName, { path: string; validFor: string; detail?: stri
   'email-changed': { path: '', validFor: '' },
   'password-changed': { path: '', validFor: '' },
   'premium-active': { path: '', validFor: '', detail: '19.00 EUR per year. It renews on 25 December 2027, until you turn renewal off.' },
+  'premium-renewal-off': { path: '', validFor: '', detail: 'What you paid for stays yours until 25 December 2027. Nothing more will be charged.' },
+  'premium-renewal-on': { path: '', validFor: '', detail: 'The next charge is 19.00 EUR on 25 December 2027. Nothing was charged today.' },
   'account-deleted': { path: '', validFor: '' },
 };
 for (const name of Object.keys(EMAILS) as EmailName[]) {

@@ -9,8 +9,12 @@ export class FakeStripe {
   customers: any[] = [];
   sessions: any[] = [];
   invoices: any[] = [];
+  cards: any[] = [];
+  /** Every change of a subscription: [id, what was sent]. */
+  changes: Array<[string, string]> = [];
   /** Purchases may write (StripeWriter); the catalogue may not. */
   allowWrites = false;
+  failWrites = false;
   /** What a payment page costs instead of its price (a wrong setting in the account). */
   sessionAmount: number | null = null;
   private answers = new Map<string, { sent: string; body: any; status: number }>();
@@ -55,6 +59,8 @@ export class FakeStripe {
     if (url.origin !== 'https://api.stripe.com') throw new Error(`Unexpected address ${input}`);
     if ((init.method ?? 'GET') !== 'GET') {
       this.writes.push(`${init.method} ${path}`);
+      if (this.failWrites) return this.answer({ error: { message: 'simulated' } }, 500);
+      if (this.allowWrites && init.method === 'DELETE') return this.cancel(path);
       if (!this.allowWrites || init.method !== 'POST') return this.answer({ error: { message: 'write' } }, 400);
       return this.write(path, String(init.body ?? ''), init.headers['Idempotency-Key']);
     }
@@ -68,9 +74,15 @@ export class FakeStripe {
       const o = list.find((x) => x.id === one[2]);
       if (!o) return this.answer({ error: { code: 'resource_missing', message: `No such ${one[1]}` } }, 404);
       const { all: _all, ...plain } = o;
-      return this.answer(expand.includes('latest_invoice') && plain.latest_invoice ? { ...plain, latest_invoice: this.invoices.find((i) => i.id === plain.latest_invoice) } : plain);
+      if (expand.includes('latest_invoice') && plain.latest_invoice) plain.latest_invoice = this.invoices.find((i) => i.id === plain.latest_invoice);
+      const card = (cardId: string | null | undefined) => this.cards.find((c) => c.id === cardId) ?? null;
+      if (expand.includes('default_payment_method')) plain.default_payment_method = card(plain.default_payment_method);
+      if (expand.includes('invoice_settings.default_payment_method')) plain.invoice_settings = { default_payment_method: card(plain.invoice_settings?.default_payment_method) };
+      if (expand.includes('setup_intent.payment_method') && plain.setup_intent) plain.setup_intent = { ...plain.setup_intent, payment_method: card(plain.setup_intent.payment_method) };
+      else if (plain.setup_intent) plain.setup_intent = plain.setup_intent.id;
+      return this.answer(plain);
     }
-    const [resource, id] = path.split('/');
+    const [resource, id] = path === 'checkout/sessions' ? [path] : path.split('/');
     if (id) {
       const found = (resource === 'products' ? this.products : this.prices).find((o) => o.id === id);
       return found ? this.answer(this.show(found, expand)) : this.answer({ error: { type: 'invalid_request_error', code: 'resource_missing', message: `No such ${resource}: '${id}'` } }, 404);
@@ -82,7 +94,11 @@ export class FakeStripe {
     else if (resource === 'prices') rows = this.prices.filter((o) => listed(o) && String(o.active) === (active ?? 'true'));
     else if (resource === 'subscriptions') rows = this.subscriptions.filter((s) => (url.searchParams.get('status') === 'all' || s.status !== 'canceled') && (!url.searchParams.get('customer') || s.customer === url.searchParams.get('customer'))).map(({ all: _all, ...s }) => s);
     else if (resource === 'subscription_items') rows = this.subscriptions.find((s) => s.id === url.searchParams.get('subscription')).all;
-    else return this.answer({ error: { message: 'unknown' } }, 404);
+    else if (resource === 'checkout/sessions') {
+      const p = url.searchParams;
+      if (!p.get('customer')) throw new Error('Pages of every customer were asked for');
+      rows = this.sessions.filter((s) => s.customer === p.get('customer') && (!p.get('status') || s.status === p.get('status')) && s.created >= Number(p.get('created[gte]') ?? 0));
+    } else return this.answer({ error: { message: 'unknown' } }, 404);
     rows = [...rows].reverse();
     const after = url.searchParams.get('starting_after');
     const from = after ? rows.findIndex((o) => o.id === after) + 1 : 0;
@@ -121,20 +137,61 @@ export class FakeStripe {
       Object.assign(s, { status: 'expired', url: null });
       return { body: s, status: 200 };
     }
+    if (path.startsWith('subscriptions/')) {
+      const s = this.subscriptions.find((x) => x.id === path.split('/')[1]);
+      if (!s) return refuse('No such subscription');
+      if (s.status === 'canceled') return refuse('A canceled subscription can only update its cancellation_details and metadata.');
+      this.changes.push([s.id, String(f)]);
+      const end = s.items.data[0].current_period_end;
+      for (const [k, v] of f) {
+        if (k === 'cancel_at_period_end') Object.assign(s, { cancel_at_period_end: v === 'true', cancel_at: v === 'true' ? end : null, canceled_at: v === 'true' ? Math.floor(Date.now() / 1000) : null });
+        else if (k === 'default_payment_method' && this.cards.some((c) => c.id === v && c.customer === s.customer)) s.default_payment_method = v;
+        else return refuse(`Not expected: ${k}`);
+      }
+      return { body: { ...s, all: undefined }, status: 200 };
+    }
     const price = this.prices.find((p) => p.id === f.get('line_items[0][price]'));
+    const setup = f.get('mode') === 'setup';
+    if (setup && (!f.get('currency') || f.get('line_items[0][price]'))) return refuse('Setup mode needs a currency and no items');
     const expires = Number(f.get('expires_at'));
     const left = expires - Date.now() / 1000;
-    if (!price?.active || price.inline) return refuse('The price specified is inactive.');
+    if (!setup && (!price?.active || price.inline)) return refuse('The price specified is inactive.');
     if (left < 1795 || left > 86_400) return refuse('expires_at must be between 30 minutes and 24 hours');
     if (!this.customers.some((c) => c.id === f.get('customer'))) return refuse('No such customer');
     const id = `cs_test_${++this.n}`;
     const s = {
       id, object: 'checkout.session', status: 'open', payment_status: 'unpaid', mode: f.get('mode'), livemode: this.livemode, url: `https://checkout.stripe.com/c/pay/${id}`, customer: f.get('customer'), client_reference_id: f.get('client_reference_id'),
-      subscription: null, amount_total: this.sessionAmount ?? price.unit_amount, currency: price.currency, expires_at: expires, metadata: metadataOf('metadata'),
-      form: Object.fromEntries(f), price: price.id, subscriptionMetadata: metadataOf('subscription_data[metadata]'),
+      subscription: null, amount_total: setup ? null : (this.sessionAmount ?? price.unit_amount), currency: setup ? f.get('currency') : price.currency, created: Math.floor(Date.now() / 1000) + this.sessions.length, setup_intent: null as any, expires_at: expires, metadata: metadataOf('metadata'),
+      form: Object.fromEntries(f), price: price?.id, subscriptionMetadata: metadataOf('subscription_data[metadata]'),
     };
     this.sessions.push(s);
     return { body: s, status: 200 };
+  }
+
+  /** DELETE: ends now. Automatic collection of its unpaid invoices stops (docs.stripe.com/api/subscriptions/cancel). */
+  private cancel(path: string) {
+    const s = this.subscriptions.find((x) => path === `subscriptions/${x.id}`);
+    if (!s || s.status === 'canceled') return this.answer({ error: { code: 'resource_missing', message: 'No such subscription' } }, 404);
+    this.changes.push([s.id, 'DELETE']);
+    const now = Math.floor(Date.now() / 1000);
+    Object.assign(s, { status: 'canceled', canceled_at: now, ended_at: now });
+    for (const i of this.invoices) if (i.parent.subscription_details.subscription === s.id && i.status !== 'paid') i.auto_advance = false;
+    return this.answer({ ...s, all: undefined });
+  }
+
+  card(customer: string, last4: string, created = Math.floor(Date.now() / 1000) + this.cards.length) {
+    const c = { id: `pm_${++this.n}`, object: 'payment_method', type: 'card', created, customer, card: { brand: 'visa', last4, exp_month: 8, exp_year: 2030, fingerprint: 'SECRET' }, billing_details: { name: 'SECRET' } };
+    this.cards.push(c);
+    return c;
+  }
+
+  /** The student enters another card on the page. */
+  saveCard(sessionId: string, last4: string, created?: number) {
+    const s = this.sessions.find((x) => x.id === sessionId);
+    if (s.status !== 'open' || s.mode !== 'setup') throw new Error(`Not an open card page: ${sessionId}`);
+    const card = this.card(s.customer, last4, created);
+    Object.assign(s, { status: 'complete', payment_status: 'no_payment_required', url: null, setup_intent: { id: `seti_${++this.n}`, status: 'succeeded', payment_method: card.id } });
+    return card;
   }
 
   /** The student pays (or, `paid: false`, confirms and the bank still has to answer). */
@@ -158,6 +215,8 @@ export class FakeStripe {
       id, object: 'subscription', status: o.paid === false ? 'incomplete' : 'active', customer, livemode: this.livemode, metadata, currency: price.currency, cancel_at: null, cancel_at_period_end: false, canceled_at: null, ended_at: null, start_date: start,
       discounts: o.discount ? ['di_1'] : [], latest_invoice: null, all: items, items: { object: 'list', data: items, has_more: false },
     };
+    // Checkout keeps the card on the subscription; a free plan has none.
+    sub.default_payment_method = price.unit_amount ? this.card(customer, '4242').id : null;
     this.subscriptions.push(sub);
     this.invoice(sub, 'subscription_create', o.paid !== false, price.unit_amount - (o.discount ?? 0));
     return sub;
@@ -167,7 +226,7 @@ export class FakeStripe {
     const now = Math.floor(Date.now() / 1000);
     const i = {
       id: `in_${++this.n}`, object: 'invoice', status: paid ? 'paid' : 'open', currency: sub.currency, subtotal: amount, total: amount, amount_paid: paid ? amount : 0, billing_reason: reason, created: now, number: `T-${this.n}`, customer: sub.customer, customer_email: 'payer@example.com',
-      hosted_invoice_url: 'https://invoice.stripe.com/i/SECRET', status_transitions: { paid_at: paid ? now : null }, parent: { type: 'subscription_details', subscription_details: { subscription: sub.id } },
+      hosted_invoice_url: 'https://invoice.stripe.com/i/SECRET', invoice_pdf: 'https://pay.stripe.com/invoice/SECRET/pdf', auto_advance: !paid, status_transitions: { paid_at: paid ? now : null }, parent: { type: 'subscription_details', subscription_details: { subscription: sub.id } },
     };
     this.invoices.push(i);
     sub.latest_invoice = i.id;

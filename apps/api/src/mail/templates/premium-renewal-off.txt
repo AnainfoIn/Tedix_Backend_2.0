@@ -1,0 +1,8 @@
+Hello, {{name}}!
+Renewal of your Premium is off
+
+You turned renewal off.
+
+{{detail}}
+
+You can see your subscription in your Tedix account at {{websiteLabel}}. If this wasn't you, contact us there.

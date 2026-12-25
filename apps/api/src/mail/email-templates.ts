@@ -70,6 +70,18 @@ export const EMAILS = {
     preheader: 'Thank you! Your Tedix Premium is open.',
     buttonLabel: '',
   },
+  'premium-renewal-off': {
+    kind: 'notice',
+    subject: 'Renewal of your Tedix Premium is off',
+    preheader: 'Nothing more will be charged.',
+    buttonLabel: '',
+  },
+  'premium-renewal-on': {
+    kind: 'notice',
+    subject: 'Renewal of your Tedix Premium is on',
+    preheader: 'Your Tedix Premium renews again.',
+    buttonLabel: '',
+  },
   'account-deleted': {
     kind: 'notice',
     subject: 'Your Tedix account was deleted',

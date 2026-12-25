@@ -40,7 +40,7 @@ describe('StripeReader', () => {
     expect(calls[0].init.body).toBeUndefined();
     expect(calls[0].url.href).toBe('https://api.stripe.com/v1/prices/price_1?expand%5B%5D=currency_options');
     expect(calls[0].init.headers).toMatchObject({ 'Stripe-Version': STRIPE_API_VERSION });
-    for (const path of ['customers', 'invoices', 'checkout/sessions', 'prices/../customers', 'refunds', 'customers/cus_1/sources', 'prices/a/b', 'https://evil.test']) await expect(reader.get(path)).rejects.toThrow('Not a readable');
+    for (const path of ['customers', 'invoices', 'checkout/sessions/cs_1/line_items', 'prices/../customers', 'refunds', 'customers/cus_1/sources', 'prices/a/b', 'https://evil.test']) await expect(reader.get(path)).rejects.toThrow('Not a readable');
     expect(calls).toHaveLength(1);
   });
 

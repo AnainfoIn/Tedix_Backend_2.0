@@ -5,14 +5,22 @@ import { AppApiController, AppAuth, APP_TAGS } from '../common/app-api.decorator
 import { AppPrincipal, CurrentPrincipal } from '../common/app-auth.guard';
 import { AppError } from '../common/app-error';
 import { ApiData, ApiErrors, ApiJsonBody, ZodPipe } from '../common/validation';
-import { CHECKOUT_EXAMPLES as EX, checkoutStatusSchema, plansSchema, startCheckoutSchema, startedCheckoutSchema, subscriptionSchema } from './checkout.schemas';
+import { cardAnswerSchema, cardConfirmSchema, cardPageSchema, CHECKOUT_EXAMPLES as EX, checkoutStatusSchema, invoiceLinksSchema, invoicesSchema, plansSchema, startCheckoutSchema, startedCheckoutSchema, subscriptionSchema } from './checkout.schemas';
 import { CheckoutService } from './checkout.service';
+import { SubscriptionManageService } from './subscription-manage.service';
+
+const NONE: [number, 'NO_SUBSCRIPTION', string] = [404, 'NO_SUBSCRIPTION', 'No open subscription'];
+const WAIT: [number, 'CHECKOUT_PROCESSING', string] = [409, 'CHECKOUT_PROCESSING', 'The first payment is still on its way'];
+const DOWN: [number, 'STRIPE_UNAVAILABLE', string] = [502, 'STRIPE_UNAVAILABLE', 'Stripe did not answer: read the subscription again before saying anything, then try again'];
 
 /** Buying Premium: always for the signed-in student. Guests need an account (403 ACCOUNT_REQUIRED). */
 @AppApiController('', APP_TAGS.subscription)
 @AppAuth()
 export class CheckoutController {
-  constructor(private readonly checkout: CheckoutService) {}
+  constructor(
+    private readonly checkout: CheckoutService,
+    private readonly manage: SubscriptionManageService,
+  ) {}
 
   @Get('billing/plans')
   @ApiOperation({ summary: 'The plans this student can buy', description: 'Only prices an admin put on sale. Accounts on the admins\' test list also see the ones for test accounts (`testAccountsOnly`).' })
@@ -64,5 +72,71 @@ export class CheckoutController {
   async status(@CurrentPrincipal() me: AppPrincipal, @Param('id') id: string) {
     if (!z.uuid().safeParse(id).success) throw new AppError(404, 'NOT_FOUND');
     return { data: await this.checkout.status(me.accountId, id) };
+  }
+
+  @Post('me/subscription/cancel')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Turn renewal off',
+    description:
+      'Premium stays until the end of the paid period (`state: cancelling`, `endsAt`) and nothing more is charged. When the current period is not paid (a refused renewal), the subscription ends now (`state: ended`). ' +
+      'Asking again changes nothing. An email confirms it.',
+  })
+  @ApiData(200, 'The subscription', subscriptionSchema, EX.cancelled)
+  @ApiErrors([NONE, WAIT, DOWN], { validation: false, rateLimit: true })
+  async cancel(@CurrentPrincipal() me: AppPrincipal) {
+    return { data: await this.manage.cancel(me.accountId) };
+  }
+
+  @Post('me/subscription/resume')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Turn renewal on again', description: 'Until the paid period ends, at the price the student already has. Nothing is charged now. After the end, the student buys again.' })
+  @ApiData(200, 'The subscription', subscriptionSchema, EX.subscription)
+  @ApiErrors([NONE, WAIT, [409, 'RESUME_NOT_POSSIBLE', 'It is over, or its end was set by Tedix'], DOWN], { validation: false, rateLimit: true })
+  async resume(@CurrentPrincipal() me: AppPrincipal) {
+    return { data: await this.manage.resume(me.accountId) };
+  }
+
+  @Get('me/subscription/card')
+  @ApiOperation({ summary: 'The card that will be charged', description: 'Read from Stripe each time; Tedix stores nothing of it. Never the full number or the security code.' })
+  @ApiData(200, 'The card', cardAnswerSchema, EX.card)
+  @ApiErrors([NONE, WAIT, DOWN], { validation: false })
+  async card(@CurrentPrincipal() me: AppPrincipal) {
+    return { data: await this.manage.card(me.accountId) };
+  }
+
+  @Post('me/subscription/card')
+  @HttpCode(200)
+  @ApiOperation({ summary: "Change the card: opens Stripe's page", description: 'Send the browser to `url`. Nothing is charged there. Stripe returns to the web app with `?card=success` or `?card=cancelled`; after `success` call POST /me/subscription/card/confirm.' })
+  @ApiData(200, 'The page', cardPageSchema, EX.cardPage)
+  @ApiErrors([NONE, WAIT, DOWN], { validation: false, rateLimit: true })
+  async cardPage(@CurrentPrincipal() me: AppPrincipal) {
+    return { data: await this.manage.cardPage(me.accountId) };
+  }
+
+  @Post('me/subscription/card/confirm')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'After the card page: use the new card', description: 'No body: the server finds the finished page itself. It also happens from the message of Stripe when the student never comes back.' })
+  @ApiData(200, 'The card in use now', cardConfirmSchema, EX.cardConfirmed)
+  @ApiErrors([NONE, WAIT, DOWN], { validation: false, rateLimit: true })
+  async confirmCard(@CurrentPrincipal() me: AppPrincipal) {
+    return { data: await this.manage.confirmCard(me.accountId) };
+  }
+
+  @Get('me/subscription/invoices')
+  @ApiOperation({ summary: "The student's invoices, the latest first", description: 'Of every subscription bought here, also ended ones. The links come from GET /me/subscription/invoices/{id}.' })
+  @ApiData(200, 'The invoices', invoicesSchema, EX.invoices)
+  async invoices(@CurrentPrincipal() me: AppPrincipal) {
+    return { data: await this.manage.invoices(me.accountId) };
+  }
+
+  @Get('me/subscription/invoices/:id')
+  @ApiParam({ name: 'id', type: Number, example: 12 })
+  @ApiOperation({ summary: 'The links of one invoice', description: 'Ask when the student taps it and open the link at once: links expire, and anybody who has one can open the invoice.' })
+  @ApiData(200, 'The links', invoiceLinksSchema, EX.invoice)
+  @ApiErrors([[404, 'NOT_FOUND', "No such invoice, or another student's"], DOWN], { validation: false })
+  async invoice(@CurrentPrincipal() me: AppPrincipal, @Param('id') id: string) {
+    if (!/^[1-9]\d{0,15}$/.test(id)) throw new AppError(404, 'NOT_FOUND');
+    return { data: await this.manage.invoice(me.accountId, Number(id)) };
   }
 }

@@ -9,8 +9,8 @@ import { RATE_RULES, RateLimiterService } from '../common/rate-limiter.service';
 import { recordAudit } from '../entitlements/billing-audit';
 import { EntitlementsService, OLD_SUBSCRIPTION } from '../entitlements/entitlements.service';
 import { amountText, idOf } from './catalogue.rules';
-import { StripeEventsService } from './stripe-events.service';
 import { StripeReader, StripeReadError } from './stripe-reader';
+import { webhookSecret } from './stripe-signature';
 import { StripeWriter } from './stripe-writer';
 import { checkoutLocale, isOpen, OPEN_STATUSES, stateOf, StripeCheckoutSession, StripeSubscription } from './subscription.rules';
 import { CheckoutRow, SubscriptionSyncService } from './subscription-sync.service';
@@ -42,7 +42,7 @@ export class CheckoutService {
 
   /** The switch, the key, the signing secret (without messages a purchase could stay unconfirmed) and the db changes. */
   private async available(): Promise<boolean> {
-    return this.env.billing.checkoutEnabled && !!this.stripe.key() && !!StripeEventsService.secret() && (await this.sync.ready());
+    return this.env.billing.checkoutEnabled && !!this.stripe.key() && !!webhookSecret() && (await this.sync.ready());
   }
 
   async plans(accountId: bigint) {
@@ -67,6 +67,8 @@ export class CheckoutService {
       startedAt: iso(r.started_at),
       renewsAt: state === 'active' ? iso(r.current_period_end) : null,
       endsAt: state === 'cancelling' ? iso(r.cancel_at) : state === 'ended' ? iso(r.ended_at) : null,
+      // What the app shows a button for. The server decides again when it is pressed.
+      actions: { cancel: isOpen(r.status) && r.status !== 'incomplete' && !r.cancel_at, resume: state === 'cancelling', changeCard: isOpen(r.status) && r.status !== 'incomplete' && Number(r.unit_amount ?? 1) > 0 },
     };
   }
 
@@ -79,8 +81,8 @@ export class CheckoutService {
     this.rate.hit([[RATE_RULES.checkoutPerAccount, String(accountId)]]);
     // Before anything is sent to Stripe; checked again once the account is held.
     if (!(await this.visiblePlans(this.prisma, accountId)).some((p) => p.id === BigInt(input.planId))) throw new AppError(404, 'PLAN_NOT_AVAILABLE');
-    const customerId = await this.stripeCall(() => this.customer(accountId));
-    const answer = await this.stripeCall(() =>
+    const customerId = await stripeCall(() => this.customer(accountId));
+    const answer = await stripeCall(() =>
       this.sync.exclusive(accountId, async (tx): Promise<{ error: AppError } | { row: CheckoutRow; url: string }> => {
         const plan = (await this.visiblePlans(tx, accountId)).find((p) => p.id === BigInt(input.planId));
         if (!plan) return { error: new AppError(404, 'PLAN_NOT_AVAILABLE') };
@@ -222,22 +224,23 @@ export class CheckoutService {
     return saved;
   }
 
-  private async stripeCall<T>(work: () => Promise<T>): Promise<T> {
-    try {
-      return await work();
-    } catch (e) {
-      if (!(e instanceof StripeReadError)) throw e;
-      this.logger.error(`Stripe: ${e.message}`);
-      throw new AppError(502, 'STRIPE_UNAVAILABLE');
-    }
-  }
-
   private checkoutAnswer(row: CheckoutRow) {
     return { id: row.id, status: row.status, planId: Number(row.price_id), expiresAt: row.expires_at.toISOString() };
   }
 }
 
-const NO_SUBSCRIPTION = { state: 'none' as const, plan: null, startedAt: null, renewsAt: null, endsAt: null };
+/** Stripe not answering is the student's 502, with the reason in the log only. */
+export async function stripeCall<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (e) {
+    if (!(e instanceof StripeReadError)) throw e;
+    new Logger('Stripe').error(e.message);
+    throw new AppError(502, 'STRIPE_UNAVAILABLE');
+  }
+}
+
+const NO_SUBSCRIPTION = { state: 'none' as const, plan: null, startedAt: null, renewsAt: null, endsAt: null, actions: { cancel: false, resume: false, changeCard: false } };
 
 const planAnswer = (p: PlanRow) => ({
   id: Number(p.id), name: p.name, description: p.description, amount: amountText(Number(p.unit_amount), p.currency)!, currency: p.currency.toUpperCase(), interval: p.recurring_interval, intervalCount: p.interval_count,
