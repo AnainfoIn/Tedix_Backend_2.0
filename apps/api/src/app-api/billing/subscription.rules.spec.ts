@@ -1,4 +1,4 @@
-import { accessOf, cancelHow, cardOf, checkoutLocale, matchesPrice, RENEWAL_CHECK_MS, RENEWAL_WAIT_MS, resumable, stateOf, StripeInvoice, StripeSubscription } from './subscription.rules';
+import { accessOf, cancelHow, cardOf, checkoutLocale, disputeStage, matchesPrice, RENEWAL_CHECK_MS, RENEWAL_WAIT_MS, resumable, stateOf, StripeInvoice, StripeSubscription, takesPaymentBack } from './subscription.rules';
 import { encodeForm, StripeWriter } from './stripe-writer';
 import { PRICE } from './catalogue.rules.fixture';
 
@@ -110,6 +110,19 @@ describe('renewal off and on', () => {
     expect(cardOf(m, new Date('2026-12-31T23:59:59Z'))).toMatchObject({ last4: '4242', expired: false });
     expect(cardOf(m, new Date('2027-01-01T00:00:00Z')).expired).toBe(true);
     expect(cardOf({ ...m, type: 'link', card: null })).toMatchObject({ type: 'link', last4: null });
+  });
+});
+
+describe('bank disputes', () => {
+  it('knows every state of docs.stripe.com/api/disputes/object, and treats a new one as open', () => {
+    const stages = { warning_needs_response: 'question', warning_under_review: 'question', warning_closed: 'question', needs_response: 'open', under_review: 'open', appeal_needs_response: 'lost', appeal_under_review: 'lost', lost: 'lost', won: 'won', prevented: 'prevented', something_new: 'open' };
+    for (const [status, stage] of Object.entries(stages)) expect([status, disputeStage(status)]).toEqual([status, stage]);
+  });
+  it('a payment is taken back only when the dispute is lost, and about the whole payment', () => {
+    const invoice = { total: 1900, currency: 'eur' };
+    const of = (status: string, amount: number, currency = 'eur') => takesPaymentBack({ status, amount, currency }, invoice);
+    expect([of('lost', 1900), of('lost', 1710), of('lost', 5700), of('lost', 100, 'usd')]).toEqual([true, true, true, true]);
+    expect([of('lost', 1709), of('under_review', 1900), of('won', 1900), of('warning_closed', 1900), of('prevented', 1900)]).toEqual([false, false, false, false, false]);
   });
 });
 

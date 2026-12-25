@@ -8,6 +8,8 @@ import { Place, placeChanges, TextField, textChanges } from '../../app-api/accou
 import { placeFacts, placeNames } from '../../app-api/account/place-lookup';
 import { STRIPE_FIELDS, StripeCustomerService } from '../../app-api/account/stripe-customer.service';
 import { AccountsRepository } from '../../app-api/accounts/accounts.repository';
+import { CheckoutService } from '../../app-api/billing/checkout.service';
+import { SubscriptionManageService } from '../../app-api/billing/subscription-manage.service';
 import { PasswordResetService } from '../../app-api/auth/password-reset.service';
 import { ClientInfo } from '../../app-api/common/client-info';
 import { emailField } from '../../app-api/common/fields';
@@ -17,6 +19,7 @@ import { SignupService } from '../../app-api/signup/signup.service';
 import { currentStreakOf } from '../../app-api/streak/streak.service';
 import { dailyGoalOf, streakGoalOf } from '../../app-api/streak/streak.rules';
 import { AuthTokensService } from '../../app-api/tokens/auth-tokens.service';
+import { recordAudit } from '../../app-api/entitlements/billing-audit';
 import {
   ACCOUNT_STATUS, EDITABLE_PLACE, EDITABLE_TEXT, idInput, signInMethods, stateOf, suspensionInput, textInput,
 } from './app-users.rules';
@@ -99,6 +102,8 @@ export class AppUsersService {
     private readonly deletion: AccountDeletionService,
     private readonly stripe: StripeCustomerService,
     private readonly guests: GuestAccountsRepository,
+    private readonly subscriptions: SubscriptionManageService,
+    private readonly checkout: CheckoutService,
   ) {}
 
   // ------------------------------------------------------------------ details
@@ -111,11 +116,12 @@ export class AppUsersService {
       { status: r.status, activated: r.activated, isBlacklisted: r.is_blacklisted, suspendUntil: r.suspend_until },
       today,
     );
-    const [google, guest, sessions, streak] = await Promise.all([
+    const [google, guest, sessions, streak, renewal] = await Promise.all([
       this.googleLinked(id),
       this.guests.byAccount(this.prisma, id).catch(() => null),
       this.activeSessions(id),
       state === 'deleted' ? Promise.resolve(null) : currentStreakOf(this.prisma, id).catch(() => null),
+      this.subscriptions.renewalOf(id),
     ]);
     return {
       id: Number(r.id),
@@ -150,6 +156,8 @@ export class AppUsersService {
       premium: !!(r.payment_premium || r.learning_premium),
       learningPremium: !!r.learning_premium,
       paymentPremium: !!r.payment_premium,
+      // The subscription that will be charged again: suspending asks what happens to it.
+      renewal,
       currentStreak: streak?.current ?? 0,
       dailyGoal: dailyGoalOf(r.daily_goal),
       streakGoal: streakGoalOf(r.streak_goal),
@@ -300,15 +308,23 @@ export class AppUsersService {
 
   // ------------------------------------------------------------------ suspend / reactivate
 
-  /** Suspends until a day (that day included) or until reactivated, and ends every session at once. */
-  async suspend(id: bigint, body: unknown) {
+  /**
+   * Suspends until a day (that day included) or until reactivated, and ends every session at once. A suspended student cannot switch a
+   * renewal off, so the admin decides it here (`renewal`): `off` keeps the paid time and charges nothing more. The suspension never waits for Stripe.
+   */
+  async suspend(id: bigint, body: unknown, adminId: bigint) {
     const today = dayOf(new Date());
     const input = suspensionInput(body, today);
-    throwIfErrors(input.errors);
+    const renews = await this.subscriptions.renewalOf(id);
+    const choice = (body as { renewal?: unknown } | null)?.renewal;
+    throwIfErrors({ ...input.errors, ...(renews && choice !== 'off' && choice !== 'keep' ? { renewal: ['This user has a subscription that renews: choose what happens to it'] } : {}) });
+    const off = !!renews && choice === 'off';
     await this.prisma.$transaction(async (tx) => {
       const current = await this.row(tx, id, true);
       if (!current) throw new NotFoundException('App user not found');
       if (current.status === ACCOUNT_STATUS.deleted) baseError('A deleted account cannot be suspended.');
+      if (renews) await recordAudit(tx, { actor: { type: 'admin', id: adminId }, action: off ? 'account_blocked.renewal_off' : 'account_blocked.renewal_kept', accountId: id, target: { type: 'account', id }, after: { until: input.until } });
+      if (off) await this.subscriptions.requestOff(tx, id, adminId, 'account_blocked');
       if (input.until) {
         await tx.$executeRaw`UPDATE accounts SET status = ${ACCOUNT_STATUS.regular}, suspend_until = ${input.until}::date, updated_at = now() WHERE id = ${id}`;
       } else {
@@ -317,10 +333,12 @@ export class AppUsersService {
       await this.endSessions(tx, id, 'suspended_by_admin');
     });
     this.logger.log(`App user ${id} suspended by an admin ${input.until ? `until ${input.until}` : 'until reactivated'}`);
-    return this.get(id);
+    await this.checkout.closePage(id).catch((e: unknown) => this.logger.warn(`Payment page of ${id} closes by itself: ${(e as Error).message}`));
+    const done = !off || (await this.subscriptions.performRequested(id));
+    return { ...(await this.get(id)), ...(done ? {} : { renewalWarning: 'Stripe did not answer. The user is suspended, and the renewal is switched off as soon as Stripe answers.' }) };
   }
 
-  /** Lifts every kind of suspension (the status, the end day and the old admin's blacklist). */
+  /** Lifts every kind of suspension (the status, the end day and the old admin's blacklist). A renewal that was switched off stays off. */
   async reactivate(id: bigint) {
     await this.prisma.$transaction(async (tx) => {
       const current = await this.row(tx, id, true);
@@ -332,6 +350,7 @@ export class AppUsersService {
       if (state === 'deleted') baseError('A deleted account cannot be reactivated.');
       if (state !== 'suspended') baseError('This account is not suspended.');
       await tx.$executeRaw`UPDATE accounts SET status = ${ACCOUNT_STATUS.regular}, suspend_until = NULL, is_blacklisted = false, updated_at = now() WHERE id = ${id}`;
+      await this.subscriptions.withdrawRequest(tx, id);
       // Rails keeps a black_list_users row while is_blacklisted is on (Account#set_black_listed_user).
       if (current.is_blacklisted) await tx.$executeRaw`DELETE FROM black_list_users WHERE account_id = ${id}`;
     });

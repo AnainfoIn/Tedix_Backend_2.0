@@ -82,6 +82,12 @@ export const EMAILS = {
     preheader: 'The renewal was not paid.',
     buttonLabel: '',
   },
+  'premium-dispute-ended': {
+    kind: 'notice',
+    subject: 'Your paid Tedix Premium has ended',
+    preheader: 'The bank returned the payment.',
+    buttonLabel: '',
+  },
   'premium-renewal-off': {
     kind: 'notice',
     subject: 'Renewal of your Tedix Premium is off',

@@ -12,7 +12,7 @@ import { amountText, idOf } from './catalogue.rules';
 import { StripeReader, StripeReadError } from './stripe-reader';
 import { webhookSecret } from './stripe-signature';
 import { StripeWriter } from './stripe-writer';
-import { checkoutLocale, isOpen, OPEN_STATUSES, stateOf, StripeCheckoutSession, StripeSubscription } from './subscription.rules';
+import { checkoutLocale, disputeStage, isOpen, OPEN_STATUSES, stateOf, StripeCheckoutSession, StripeSubscription } from './subscription.rules';
 import { CheckoutRow, SubscriptionSyncService } from './subscription-sync.service';
 
 type Tx = Prisma.TransactionClient;
@@ -62,6 +62,7 @@ export class CheckoutService {
       ORDER BY s.status = ANY(${OPEN_STATUSES}::text[]) DESC, s.id DESC LIMIT 1`;
     if (!r) return NO_SUBSCRIPTION;
     const state = stateOf(r);
+    const disputed = await this.disputeOpen(this.prisma, accountId);
     const iso = (d: Date | null) => d?.toISOString() ?? null;
     return {
       state,
@@ -70,8 +71,9 @@ export class CheckoutService {
       renewsAt: state === 'active' ? iso(r.current_period_end) : null,
       endsAt: state === 'cancelling' ? iso(r.cancel_at) : state === 'ended' ? iso(r.ended_at) : null,
       payment: state === 'payment_problem' ? { premiumUntil: iso(r.grace_until), invoiceId: r.unpaid_invoice === null ? null : Number(r.unpaid_invoice) } : null,
+      disputed,
       // What the app shows a button for. The server decides again when it is pressed.
-      actions: { cancel: isOpen(r.status) && r.status !== 'incomplete' && !r.cancel_at, resume: state === 'cancelling', changeCard: isOpen(r.status) && r.status !== 'incomplete' && Number(r.unit_amount ?? 1) > 0 },
+      actions: { cancel: isOpen(r.status) && r.status !== 'incomplete' && !r.cancel_at, resume: state === 'cancelling' && !disputed, changeCard: isOpen(r.status) && r.status !== 'incomplete' && Number(r.unit_amount ?? 1) > 0 },
     };
   }
 
@@ -101,6 +103,7 @@ export class CheckoutService {
             return { row: open.row, url: open.url };
           } else if (!(await this.close(tx, open.row))) return { error: new AppError(409, 'CHECKOUT_PROCESSING') };
         }
+        if (await this.disputeOpen(tx, accountId)) return { error: new AppError(409, 'PAYMENT_DISPUTED') };
         const premium = await this.entitlements.of(accountId, tx);
         if (premium.premium && !input.confirmAlreadyPremium) return { error: new AppError(409, 'ALREADY_PREMIUM') };
         return this.open(tx, accountId, customerId, plan);
@@ -156,6 +159,22 @@ export class CheckoutService {
     if (now.finished_at || now.status === 'processing') return { row: now, url: null };
     const session = await this.stripe.get<StripeCheckoutSession>(`checkout/sessions/${row.stripe_session_id}`);
     return { row: now, url: session.status === 'open' ? session.url : null };
+  }
+
+  /** A blocked account: an open payment page cannot be paid any more. It closes by itself within the hour when Stripe does not answer. */
+  async closePage(accountId: bigint): Promise<void> {
+    if (!(await this.sync.ready()) || !this.stripe.key()) return;
+    await this.sync.exclusive(accountId, async (tx) => {
+      const open = await this.openPage(tx, accountId);
+      if (open && !open.row.finished_at && open.row.status === 'open') await this.close(tx, open.row);
+    });
+  }
+
+  /** The bank is deciding about a payment of this account. */
+  private async disputeOpen(db: Tx | PrismaService, accountId: bigint): Promise<boolean> {
+    if (!(await this.sync.disputesReady())) return false;
+    const rows = await db.$queryRaw<{ status: string }[]>`SELECT d.status FROM billing_disputes d JOIN billing_subscriptions s ON s.id = d.subscription_id WHERE s.account_id = ${accountId} AND s.livemode = ${this.sync.livemode()}`;
+    return rows.some((r) => disputeStage(r.status) === 'open');
   }
 
   /** Closes an open page in Stripe, so that it cannot be paid any more. false: it was just paid. */
@@ -243,7 +262,7 @@ export async function stripeCall<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-const NO_SUBSCRIPTION = { state: 'none' as const, plan: null, startedAt: null, renewsAt: null, endsAt: null, payment: null, actions: { cancel: false, resume: false, changeCard: false } };
+const NO_SUBSCRIPTION = { state: 'none' as const, plan: null, startedAt: null, renewsAt: null, endsAt: null, payment: null, disputed: false, actions: { cancel: false, resume: false, changeCard: false } };
 
 const planAnswer = (p: PlanRow) => ({
   id: Number(p.id), name: p.name, description: p.description, amount: amountText(Number(p.unit_amount), p.currency)!, currency: p.currency.toUpperCase(), interval: p.recurring_interval, intervalCount: p.interval_count,

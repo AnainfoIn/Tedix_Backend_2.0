@@ -14,6 +14,7 @@ export const ERROR_CODES = {
   CHECKOUT_PROCESSING: 'A payment is already being processed',
   ALREADY_PREMIUM: 'This account already has Premium',
   STRIPE_UNAVAILABLE: 'The payment service did not answer: try again',
+  PAYMENT_DISPUTED: 'The bank is deciding about an earlier payment of this account',
   NO_SUBSCRIPTION: 'This account has no open subscription',
   RESUME_NOT_POSSIBLE: 'Renewal cannot be switched on again for this subscription',
   PREMIUM_REMAINING: 'Paid Premium time is left: confirm that it ends with the account',

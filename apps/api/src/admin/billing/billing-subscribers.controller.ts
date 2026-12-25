@@ -21,6 +21,14 @@ export class BillingSubscribersController {
     return { data: await this.service.subscribers({ page, view }) };
   }
 
+  @Post('subscribers/:id/renewal-off')
+  @HttpCode(200)
+  @RequirePermission('manage', 'billing')
+  @ApiOperation({ summary: 'Turn the renewal of a subscriber off, in Stripe too. Paid time stays; the student gets an email. done false: Stripe did not answer, it is tried again every 5 minutes' })
+  async renewalOff(@CurrentAdmin() admin: AuthenticatedAdmin, @Param('id') id: string) {
+    return { data: await this.service.turnRenewalOff(admin.id, parseId(id)) };
+  }
+
   @Get('settings')
   @RequirePermission('read', 'billing')
   @ApiOperation({ summary: 'The settings of the subscriptions' })

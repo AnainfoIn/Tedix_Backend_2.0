@@ -54,6 +54,7 @@ import { EntitlementsService } from './entitlements/entitlements.service';
 import { PremiumGrantsService } from './entitlements/premium-grants.service';
 import { CheckoutController } from './billing/checkout.controller';
 import { CheckoutService } from './billing/checkout.service';
+import { DisputeService } from './billing/dispute.service';
 import { SubscriptionManageService } from './billing/subscription-manage.service';
 import { StripeWriter } from './billing/stripe-writer';
 import { SubscriptionSyncService } from './billing/subscription-sync.service';
@@ -128,6 +129,7 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
     SubscriptionSyncService,
     CheckoutService,
     SubscriptionManageService,
+    DisputeService,
     ProfileService,
     StreakService,
     ProfileUpdateService,
@@ -162,6 +164,6 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
     GuestService,
   ],
   // The admin panel's App Users reuse the account rules and flows of the app (one implementation of each).
-  exports: [EntitlementsService, PremiumGrantsService, StripeReader, CatalogueSyncService, SubscriptionSyncService, XpService, AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, StripeCustomerService, GuestAccountsRepository, MonthlyJobService],
+  exports: [EntitlementsService, PremiumGrantsService, StripeReader, CatalogueSyncService, SubscriptionSyncService, SubscriptionManageService, CheckoutService, XpService, AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, StripeCustomerService, GuestAccountsRepository, MonthlyJobService],
 })
 export class AppApiModule {}

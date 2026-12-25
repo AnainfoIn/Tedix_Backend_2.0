@@ -9,7 +9,7 @@ import { AuditActor, recordAudit } from '../entitlements/billing-audit';
 import { PremiumGrantsService } from '../entitlements/premium-grants.service';
 import { amountText, idOf } from './catalogue.rules';
 import { StripeReader } from './stripe-reader';
-import { Access, AccessPhase, accessOf, DEFAULT_GRACE_DAYS, isOpen, matchesPrice, OPEN_STATUSES, Review, StripeCheckoutSession, StripeInvoice, StripeSubscription } from './subscription.rules';
+import { Access, AccessPhase, accessOf, DEFAULT_GRACE_DAYS, isOpen, matchesPrice, OPEN_STATUSES, Review, StripeCheckoutSession, StripeInvoice, StripeSubscription, takesPaymentBack } from './subscription.rules';
 
 type Tx = Prisma.TransactionClient;
 /** One purchase or change at a time for an account, over every server (pg_advisory_xact_lock with the account id). */
@@ -24,7 +24,7 @@ export interface CheckoutRow {
   id: string; account_id: bigint; price_id: bigint; livemode: boolean; stripe_session_id: string; status: CheckoutStatus; subscription_id: bigint | null; expires_at: Date; checked_at: Date | null; finished_at: Date | null;
 }
 interface SubscriptionRow { id: bigint; account_id: bigint; price_id: bigint | null; status: string; cancel_at: Date | null; review_reason: Review | null; activated_at: Date | null; activation_email_at: Date | null; access_phase?: AccessPhase | null; paid_until?: Date | null; grace_started_at?: Date | null; grace_until?: Date | null }
-type Synced = { result: 'ignored' } | { result: 'saved'; id: bigint; status: string; access: boolean; blocked: boolean };
+type Synced = { result: 'ignored' } | { result: 'saved'; id: bigint; status: string; access: boolean; blocked: boolean; takenBack: boolean };
 
 const date = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000) : null);
 
@@ -49,9 +49,19 @@ export class SubscriptionSyncService {
     return hasDbChange(this.prisma, 'stripePurchases');
   }
 
-  /** Buying also needs 033: without it a refused renewal could not be told from one that waits. */
-  async readyToSell(): Promise<boolean> {
+  /** 033: the settings and the grace period. */
+  async settingsReady(): Promise<boolean> {
     return (await this.ready()) && (await hasDbChange(this.prisma, 'paymentProblems'));
+  }
+
+  /** 034: disputes, and renewals to switch off. */
+  async disputesReady(): Promise<boolean> {
+    return (await this.settingsReady()) && (await hasDbChange(this.prisma, 'disputes'));
+  }
+
+  /** Buying needs 032, 033 and 034: nothing is sold whose refused payments, disputes or blocked accounts could not be handled. */
+  readyToSell(): Promise<boolean> {
+    return this.disputesReady();
   }
 
   livemode(): boolean {
@@ -138,6 +148,12 @@ export class SubscriptionSyncService {
     return saved.result === 'ignored' ? 'ignored' : 'processed';
   }
 
+  /** The account of a subscription; null: not in Stripe, or not of this installation. */
+  async ownerOf(subscriptionId: string): Promise<bigint | null> {
+    const s = await this.stripe.find<StripeSubscription>('subscriptions', subscriptionId);
+    return s && this.owner(this.prisma, s);
+  }
+
   /** The account of the subscription's customer; null: not a customer of this installation. */
   private async owner(db: Tx | PrismaService, s: StripeSubscription): Promise<bigint | null> {
     if (s.livemode !== this.livemode()) return null;
@@ -171,7 +187,9 @@ export class SubscriptionSyncService {
     // Two at once: both were paid, so both count. An admin decides which one stays.
     const review: Review | null = blocking ?? (before?.review_reason === 'duplicate' || (other && isOpen(s.status) && !before) ? 'duplicate' : null);
     const periodEnd = date(item.current_period_end)!;
-    const access = accessOf(s, invoice);
+    // The invoice stays "paid" in Stripe when the bank gave the money back: the dispute says it.
+    const takenBack = !!invoice && (await this.isTakenBack(tx, invoice));
+    const access: Access = takenBack ? { do: 'end', reason: 'The bank returned the payment' } : accessOf(s, invoice);
     const opens = !blocking && access.do === 'open';
     const cancelAt = date(s.cancel_at) ?? (s.cancel_at_period_end ? periodEnd : null);
 
@@ -192,7 +210,13 @@ export class SubscriptionSyncService {
     }
     if (review && review !== before?.review_reason) this.logger.warn(`Subscription ${row.id} of account ${accountId} needs an admin: ${review}`);
 
-    return { result: 'saved', id: row.id, status: s.status, access: opens, blocked: !!blocking };
+    return { result: 'saved', id: row.id, status: s.status, access: opens, blocked: !!blocking, takenBack };
+  }
+
+  private async isTakenBack(tx: Tx, invoice: StripeInvoice): Promise<boolean> {
+    if (!(await this.disputesReady())) return false;
+    const disputes = await tx.$queryRaw<{ status: string; amount: bigint; currency: string }[]>`SELECT d.status, d.amount, d.currency FROM billing_disputes d JOIN billing_invoices i ON i.id = d.invoice_id WHERE i.stripe_id = ${invoice.id}`;
+    return disputes.some((d) => takesPaymentBack(d, invoice));
   }
 
   /** Opens, keeps or ends Paid Premium for what Stripe answered, and records why (AccessPhase). */
@@ -202,8 +226,8 @@ export class SubscriptionSyncService {
     const save = async (set: Prisma.Sql) => (recorded ? (await tx.$queryRaw<SubscriptionRow[]>`UPDATE billing_subscriptions SET ${set} WHERE id = ${row.id} RETURNING *`)[0] : row);
     if (access.do === 'end') {
       await this.grants.setSubscription(tx, { accountId: row.account_id, ref: s.id, until: null, endReason: access.reason, actor });
-      // Ended by the student: that has its own email.
-      return save(Prisma.sql`access_phase = NULL, grace_ended_email_at = CASE WHEN ${actor.type === 'student'} THEN COALESCE(grace_ended_email_at, now()) ELSE grace_ended_email_at END`);
+      // Ended by the student, an admin or a dispute: that has its own email.
+      return save(Prisma.sql`access_phase = NULL, grace_ended_email_at = CASE WHEN ${actor.type !== 'stripe'} THEN COALESCE(grace_ended_email_at, now()) ELSE grace_ended_email_at END`);
     }
     // Something that does not match gives nothing, and takes nothing away that was given before.
     if (blocked || access.do === 'keep') return row;
@@ -232,7 +256,7 @@ export class SubscriptionSyncService {
     return s?.grace_days ?? DEFAULT_GRACE_DAYS;
   }
 
-  private async saveInvoice(tx: Tx, subscriptionId: bigint, i: StripeInvoice): Promise<void> {
+  async saveInvoice(tx: Tx, subscriptionId: bigint, i: StripeInvoice): Promise<void> {
     await tx.$executeRaw`
       INSERT INTO billing_invoices (subscription_id, stripe_id, number, status, currency, total, amount_paid, billing_reason, stripe_created_at, paid_at)
       VALUES (${subscriptionId}, ${i.id}, ${i.number}, ${i.status}, ${i.currency}, ${i.total}::bigint, ${i.amount_paid}::bigint, ${i.billing_reason}, ${date(i.created)}, ${date(i.status_transitions?.paid_at)})

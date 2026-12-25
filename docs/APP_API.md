@@ -25,7 +25,7 @@ start days, the streak and the daily goal, admin date filters, analytics. Times 
 | `MAIL_REDIRECT_ALL_TO` | local only: every email goes to this inbox (ignored when `NODE_ENV=production`) |
 | `TRUST_PROXY` | behind nginx: `1`, so rate limits see the real client IP |
 | `GOOGLE_CLIENT_ID` | Google sign-in: the OAuth **Web** client ID of the web app (`…apps.googleusercontent.com`; not a secret, no client secret needed). Without it the Google endpoints answer 503. In Google Cloud Console, the client's "Authorized JavaScript origins" must list the web app address |
-| `STRIPE_SECRET_KEY` | The Stripe key of one account, Test or Live (`sk_...`, or better a restricted `rk_...`). Never sent to a browser or the app. For the catalogue it needs only **read** on Products, Prices and Subscriptions; for buying also **read** on Invoices, Payment Methods and Setup Intents and **write** on Customers, Checkout Sessions and Subscriptions |
+| `STRIPE_SECRET_KEY` | The Stripe key of one account, Test or Live (`sk_...`, or better a restricted `rk_...`). Never sent to a browser or the app. For the catalogue it needs only **read** on Products, Prices and Subscriptions; for buying also **read** on Invoices, Payment Methods, Setup Intents, Charges and Disputes and **write** on Customers, Checkout Sessions and Subscriptions |
 | `STRIPE_WEBHOOK_SECRET` | The signing secret (`whsec_...`) of the webhook address `/api/v1/webhooks/stripe`. Without it that address answers 503 and the catalogue is updated once a day or by hand; buying stays closed |
 | `BILLING_CHECKOUT_ENABLED` | `true` opens buying ("Buying Premium"). **Off when it is not set.** Switched off again, nobody can buy, and existing subscriptions go on |
 | `APP_CHECKOUT_PATH` | the page of the web app Stripe sends the student back to; `/Subscription` when not set |
@@ -596,9 +596,9 @@ Off until `BILLING_CHECKOUT_ENABLED=true`, both Stripe settings are there and an
 | Call | What it does |
 | --- | --- |
 | `GET /billing/plans` | `available`, and the plans this student can buy: `id`, `name`, `amount`, `currency`, `interval`, `free`, `testAccountsOnly` |
-| `POST /me/subscription/checkout` `{planId, confirmAlreadyPremium?}` | A payment page: send the browser to `url`. Again: the same page while it is open (one hour). `409 SUBSCRIPTION_EXISTS`, `CHECKOUT_PROCESSING`, `ALREADY_PREMIUM` (tell the student, then `confirmAlreadyPremium: true`), `404 PLAN_NOT_AVAILABLE`, `502 STRIPE_UNAVAILABLE`, `503 CHECKOUT_NOT_AVAILABLE` |
+| `POST /me/subscription/checkout` `{planId, confirmAlreadyPremium?}` | A payment page: send the browser to `url`. Again: the same page while it is open (one hour). `409 SUBSCRIPTION_EXISTS`, `CHECKOUT_PROCESSING`, `PAYMENT_DISPUTED`, `ALREADY_PREMIUM` (tell the student, then `confirmAlreadyPremium: true`), `404 PLAN_NOT_AVAILABLE`, `502 STRIPE_UNAVAILABLE`, `503 CHECKOUT_NOT_AVAILABLE` |
 | `GET /me/subscription/checkout/{id}` | After the page: `status` `open`, `processing`, `completed`, `failed`, `expired`, `review` |
-| `GET /me/subscription` | `state` `none`, `processing`, `active`, `renewing`, `cancelling`, `payment_problem`, `checking`, `ended`; `plan`, `startedAt`, `renewsAt`, `endsAt`, `payment`, and `actions` (`cancel`, `resume`, `changeCard`: which buttons to show) |
+| `GET /me/subscription` | `state` `none`, `processing`, `active`, `renewing`, `cancelling`, `payment_problem`, `checking`, `ended`; `plan`, `startedAt`, `renewsAt`, `endsAt`, `payment`, `disputed`, and `actions` (`cancel`, `resume`, `changeCard`: which buttons to show) |
 | `GET`, `POST /admin/api/billing/settings` `{graceDays}` | The days of the grace period |
 | `GET /admin/api/billing/subscribers` `?page&view=review` | Who bought what, and what needs attention (read-only) |
 | `GET`, `POST /admin/api/billing/test-accounts` `{account}`; `POST .../{accountId}/remove` | The accounts that see the prices for test accounts (ZeroTest) |
@@ -634,7 +634,34 @@ server ask. When Stripe does not answer, nothing is given.
 - The end of a grace period is fixed when it starts: a new setting never changes a date a student was told. Emails: when it starts and when it has ended, once.
 - `GET /me/subscription`: `renewing`, and `payment_problem` with `payment.premiumUntil` and `payment.invoiceId` (its page: `GET /me/subscription/invoices/{id}`).
   Show these dates, not `paid.until` of `GET /me/premium`.
-- Buying needs DB change 033.
+- Buying needs DB changes 032, 033 and 034.
+
+### Bank disputes
+
+DB change 034. Code: `dispute.service.ts`. Tedix only **reads** disputes; they are answered in Stripe. The way from a dispute to its subscription is the one of
+docs.stripe.com/billing/subscriptions/webhooks (payment, invoice, subscription). A message only makes the server read the dispute.
+
+| Stripe says | Tedix |
+| --- | --- |
+| `warning_*`: a question of the bank, no money moved | shown in Admin > Subscribers > Needs attention. Nothing else |
+| `needs_response`, `under_review` | renewal off, once (Stripe would go on charging). Paid Premium stays while the bank decides. The student gets an email, cannot switch renewal on or buy (`409 PAYMENT_DISPUTED`) until then |
+| `lost` (also while an appeal runs) | the bank gave the money back: the Premium of **exactly that payment** ends, the subscription ends in Stripe, one email. Stripe still calls the invoice "paid", so the dispute is what counts. A clearly smaller amount than the invoice (under 90%), or an older payment: only the renewal goes |
+| `won`, also late | the paid time counts again. Renewal stays off until the student switches it on |
+| `prevented` | settled early, mostly by a refund: renewal off, an admin looks at it |
+
+Gifts, prizes, `legacy` and Learning Premium are never touched. Missed messages: open disputes are read daily, and Stripe's list of the last 30 days every 6 hours.
+
+### Blocked accounts
+
+A suspended student cannot sign in, so cannot switch a renewal off: **the admin decides it when suspending** (`POST /admin/api/app_users/{id}/suspend`
+`{until, renewal: "off" | "keep"}`; `renewal` is required when `GET /admin/api/app_users/{id}` shows one).
+
+- `off`: as when the student does it. Paid time stays, a period that is not paid ends now, an email says why. The suspension never waits for Stripe: when
+  Stripe does not answer, the wish is saved and tried again every 5 minutes.
+- `keep`: nothing changes in Stripe. Suspended without an end day and still renewing: under "Needs attention".
+- An open payment page is closed. Reactivating does not switch renewal on again; the student can.
+- Any time: `POST /admin/api/billing/subscribers/{id}/renewal-off` (Subscribers > "Turn renewal off").
+
 
 **What is written to Stripe**: `StripeWriter` can create a customer (email and account number only), open or close a payment page, and on a subscription
 switch the renewal, set the card, or end it. It cannot change products, prices, amounts, periods, discounts, invoices or refunds.
@@ -646,7 +673,8 @@ switch the renewal, set the card, or end it. It cannot change products, prices, 
 **In Stripe** (needs approval, one webhook address per mode): events `product.created`, `product.updated`, `product.deleted`, `price.created`, `price.updated`,
 `price.deleted`, `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`,
 `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`,
-`customer.subscription.resumed`, `invoice.paid`, `invoice.payment_failed`.
+`customer.subscription.resumed`, `invoice.paid`, `invoice.payment_failed`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`,
+`charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`.
 
 ## Living with a subscription
 
@@ -668,7 +696,7 @@ They work also while buying is switched off. A subscription of the previous app 
 **Deleting the account** (`POST /me/delete`): renewal off first; then `409 PREMIUM_REMAINING` with `errors.until`; tell the student, send `endPremium: true`: the
 subscription ends in Stripe, and only then the account is deleted. An admin can delete it once the subscription has ended.
 
-Not yet: bank disputes and blocked accounts (rest of phase 5), price changes (phase 6), cancelling by an admin and refunds (phase 7).
+Not yet: price changes (phase 6), refunds (phase 7).
 
 ## Stats (average grade and activity)
 

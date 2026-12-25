@@ -32,6 +32,7 @@ export const subscriptionSchema = z.object({
     })
     .nullable()
     .meta({ description: 'Only with `payment_problem`' }),
+  disputed: z.boolean().meta({ description: 'The bank is deciding about a payment: renewal is off and cannot be switched on, and nothing can be bought, until then', example: false }),
   actions: z.object({
     cancel: z.boolean().meta({ description: 'Show "Turn renewal off"', example: true }),
     resume: z.boolean().meta({ description: 'Show "Turn renewal on"', example: false }),
@@ -89,8 +90,8 @@ const CARD = { type: 'card', brand: 'visa', last4: '4242', expiryMonth: 8, expir
 const PAGE = { id: '5f0c3a52-6c0e-4b51-9a5d-0c4a6f0e8a11', planId: 2, expiresAt: '2026-12-25T15:30:00.000Z' };
 export const CHECKOUT_EXAMPLES = {
   plans: { available: true, plans: [PLAN] },
-  subscription: { state: 'active', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: '2027-12-25T14:31:00.000Z', endsAt: null, payment: null, actions: { cancel: true, resume: false, changeCard: true } },
-  cancelled: { state: 'cancelling', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: null, endsAt: '2027-12-25T14:31:00.000Z', payment: null, actions: { cancel: false, resume: true, changeCard: true } },
+  subscription: { state: 'active', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: '2027-12-25T14:31:00.000Z', endsAt: null, payment: null, disputed: false, actions: { cancel: true, resume: false, changeCard: true } },
+  cancelled: { state: 'cancelling', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: null, endsAt: '2027-12-25T14:31:00.000Z', payment: null, disputed: false, actions: { cancel: false, resume: true, changeCard: true } },
   card: { card: CARD },
   cardPage: { url: 'https://checkout.stripe.com/c/setup/cs_test_...', expiresAt: '2026-12-25T15:30:00.000Z' },
   cardConfirmed: { updated: true, card: CARD },

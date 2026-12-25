@@ -3,6 +3,7 @@ import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../common/app-error';
 import { CatalogueSyncService, SyncBusyError } from './catalogue-sync.service';
+import { DisputeService } from './dispute.service';
 import { SubscriptionManageService } from './subscription-manage.service';
 import { SubscriptionSyncService } from './subscription-sync.service';
 import { StripeReader } from './stripe-reader';
@@ -19,6 +20,8 @@ const PURCHASE_EVENTS = new Set([
   'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted', 'customer.subscription.paused', 'customer.subscription.resumed',
   'invoice.paid', 'invoice.payment_failed',
 ]);
+/** A bank dispute: that one is read again (docs.stripe.com/api/events/types). */
+const DISPUTE_EVENTS = new Set(['charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed', 'charge.dispute.funds_withdrawn', 'charge.dispute.funds_reinstated']);
 
 interface StripeEvent { id: string; object: string; type: string; livemode: boolean; created: number; api_version: string | null; account?: string | null; data?: { object?: { id?: string } } }
 
@@ -39,12 +42,13 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
     private readonly catalogue: CatalogueSyncService,
     private readonly purchases: SubscriptionSyncService,
     private readonly manage: SubscriptionManageService,
+    private readonly disputes: DisputeService,
   ) {}
 
   onModuleInit() {
     this.timer = setInterval(() => void this.work(), SWEEP_MS);
     this.timer.unref?.();
-    this.checker = setInterval(() => void this.purchases.reconcile().catch((e: unknown) => this.logger.warn(`Regular check: ${(e as Error).message}`)), RECONCILE_MS);
+    this.checker = setInterval(() => void this.check(), RECONCILE_MS);
     this.checker.unref?.();
   }
 
@@ -52,6 +56,11 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer);
     if (this.checker) clearInterval(this.checker);
     await this.working;
+  }
+
+  /** For messages that never came, and for what Stripe did not answer. */
+  async check(): Promise<void> {
+    for (const work of [() => this.manage.retryRequested(), () => this.purchases.reconcile(), () => this.disputes.reconcile()]) await work().catch((e: unknown) => this.logger.warn(`Regular check: ${(e as Error).message}`));
   }
 
   async receive(body: unknown, signature: string | undefined): Promise<void> {
@@ -63,7 +72,7 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
     const event = parse(body);
     if (!event) throw new AppError(400, 'STRIPE_EVENT_INVALID');
     if (event.livemode !== (key.mode === 'live')) throw new AppError(400, 'STRIPE_WRONG_MODE');
-    const used = CATALOGUE_EVENTS.has(event.type) || (PURCHASE_EVENTS.has(event.type) && (await this.purchases.ready()));
+    const used = CATALOGUE_EVENTS.has(event.type) || (PURCHASE_EVENTS.has(event.type) && (await this.purchases.ready())) || (DISPUTE_EVENTS.has(event.type) && (await this.purchases.disputesReady()));
     const status = used && !event.account && event.data?.object?.id ? 'received' : 'ignored';
     await this.prisma.$executeRaw`
       INSERT INTO billing_events (stripe_event_id, livemode, type, object_id, api_version, stripe_created_at, status, processed_at)
@@ -102,10 +111,10 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
 
   private async readPurchases(): Promise<void> {
     const waiting = await this.prisma.$queryRaw<{ id: bigint; type: string; object_id: string }[]>`
-      SELECT id, type, object_id FROM billing_events WHERE status = 'received' AND type = ANY(${[...PURCHASE_EVENTS]}::text[]) ORDER BY id LIMIT 200`;
+      SELECT id, type, object_id FROM billing_events WHERE status = 'received' AND type = ANY(${[...PURCHASE_EVENTS, ...DISPUTE_EVENTS]}::text[]) ORDER BY id LIMIT 200`;
     for (const e of waiting) {
       try {
-        const result = e.type.startsWith('checkout.') ? this.payOrCard(e.type, e.object_id) : e.type.startsWith('invoice.') ? this.purchases.syncInvoice(e.object_id) : this.purchases.syncSubscription(e.object_id);
+        const result = e.type.startsWith('charge.dispute.') ? this.disputes.syncDispute(e.object_id) : e.type.startsWith('checkout.') ? this.payOrCard(e.type, e.object_id) : e.type.startsWith('invoice.') ? this.purchases.syncInvoice(e.object_id) : this.purchases.syncSubscription(e.object_id);
         await this.done([e.id], await result);
       } catch (error) {
         await this.retry([e.id], error as Error);

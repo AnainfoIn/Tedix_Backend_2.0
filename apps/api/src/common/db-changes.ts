@@ -67,6 +67,8 @@ const CHECKS: Record<string, string> = {
   stripePurchases: `SELECT to_regclass('billing_checkouts') IS NOT NULL AND to_regclass('billing_prices') IS NOT NULL AND to_regclass('premium_grants') IS NOT NULL AS ok`,
   // 033: billing_settings and the access phase and grace period of billing_subscriptions; needs 032. Buying needs it too
   paymentProblems: `SELECT to_regclass('billing_settings') IS NOT NULL AS ok`,
+  // 034: billing_disputes, and the renewals to switch off of billing_subscriptions; needs 033. Buying needs it too
+  disputes: `SELECT to_regclass('billing_disputes') IS NOT NULL AS ok`,
   // 028: shadows.display_pattern / display_line and session_shadow_displays: the Shadow a session shows (display only)
   shadowDisplay: `SELECT to_regclass('session_shadow_displays') IS NOT NULL AS ok`,
 };

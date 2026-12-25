@@ -25,6 +25,7 @@ const samples: Record<EmailName, { path: string; validFor: string; detail?: stri
   'premium-active': { path: '', validFor: '', detail: '19.00 EUR per year. It renews on 25 December 2027, until you turn renewal off.' },
   'premium-payment-failed': { path: '', validFor: '', detail: 'The renewal payment of 19.00 EUR did not go through. Your paid Premium stays open until 1 January 2028.' },
   'premium-payment-ended': { path: '', validFor: '', detail: 'The renewal payment of 19.00 EUR did not go through, and your paid Premium has ended.' },
+  'premium-dispute-ended': { path: '', validFor: '', detail: 'The bank returned the payment of 19.00 EUR, so the paid Premium of that payment has ended. Nothing more will be charged.' },
   'premium-renewal-off': { path: '', validFor: '', detail: 'What you paid for stays yours until 25 December 2027. Nothing more will be charged.' },
   'premium-renewal-on': { path: '', validFor: '', detail: 'The next charge is 19.00 EUR on 25 December 2027. Nothing was charged today.' },
   'account-deleted': { path: '', validFor: '' },

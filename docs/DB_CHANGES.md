@@ -49,6 +49,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 031 | Stripe catalogue: a copy of the Stripe products and prices, which prices are on sale, the readings, the inbox of Stripe messages (needs 030) | not applied yet | not applied yet |
 | 032 | Buying Premium: Stripe customers, payment pages, subscriptions, invoices, the list of test accounts (needs 030 and 031) | not applied yet | not applied yet |
 | 033 | Payment problems: why a subscription gives Premium now, the grace period after a refused renewal and its length (needs 032) | not applied yet | not applied yet |
+| 034 | Bank disputes, and renewals to switch off when an account is blocked (needs 033) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1774,7 +1775,7 @@ Six new columns on `billing_subscriptions` and one new table for a renewal that 
 - `grace_started_at`, `grace_until`, and when its two emails were sent.
 - `billing_settings`: one row, `grace_days` = 7; changed in Admin > Subscriptions > Settings.
 
-**The API works without it, except buying**, which stays closed: a refused renewal could not be told from one that waits.
+**The API works without it, except buying**, which stays closed (it needs 034 too): a refused renewal could not be told from one that waits.
 
 ```sh
 cd ~/Desktop/Tedix_Backend_2.0
@@ -1801,3 +1802,44 @@ No restart is needed. Undo: `down.sql`, only while no renewal was ever refused. 
 `check-before`, `up` without 032 (refused), `up` as a user without the rights (refused), `up`, `verify` without and with the grant, a second `up` (refused),
 `down`, `up` again, on a throwaway database with the Rails schema. `test/stripe-purchases.e2e-spec.ts`: a renewal that waits, one that is refused, late and
 wrong messages, a Stripe that does not answer, a changed setting. Not yet run against the real Stripe account, or on a copy of the Dev or prod data.
+
+## 034 Disputes and blocking
+
+One new table and three new columns on `billing_subscriptions` (phase 5; APP_API.md "Bank disputes" and "Blocked accounts"). **Needs 033.**
+**Additive**: no existing value changes, nobody's Premium changes, nothing is sent to Stripe.
+
+- `billing_disputes`: the disputes about payments of subscriptions, as last read from Stripe. No evidence, name or card.
+- `renewal_off_requested_at`, `renewal_off_requested_by`, `renewal_off_reason`: a renewal that Stripe still has to switch off.
+
+**The API works without it, except buying**, which stays closed.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/034-disputes-and-blocking
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-034-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | t | user; then four numbers
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the owner of billing_subscriptions)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): t | 3 | t; then the same four numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself:
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON billing_disputes TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE billing_disputes_id_seq TO tedix;
+```
+
+No restart is needed. Undo: `down.sql`, only while no dispute is recorded and no renewal waits to be switched off. Restart the API after an undo.
+
+### How it was tested
+
+`check-before`, `up` without 033 (refused), `up` as a user without the rights (refused), `up`, `verify` without and with the grants, a second `up` (refused),
+`down`, `up` again, on a throwaway database with the Rails schema. `test/stripe-purchases.e2e-spec.ts`: questions, disputes, won, lost, late wins, parts, older
+payments, missed messages, blocking with Stripe down. Not yet run against the real Stripe account, or on a copy of the Dev or prod data.

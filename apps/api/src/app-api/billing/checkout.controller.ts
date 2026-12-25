@@ -51,6 +51,7 @@ export class CheckoutController {
       [404, 'PLAN_NOT_AVAILABLE', 'Not on sale, or not for this account'],
       [409, 'SUBSCRIPTION_EXISTS', 'The student already has a subscription: show it'],
       [409, 'CHECKOUT_PROCESSING', 'A payment is on its way: wait for it'],
+      [409, 'PAYMENT_DISPUTED', 'The bank is deciding about an earlier payment'],
       [409, 'ALREADY_PREMIUM', 'Premium from 1,000 XP, a gift or a prize: tell the student, then send `confirmAlreadyPremium: true`'],
       [502, 'STRIPE_UNAVAILABLE', 'Stripe did not answer: nothing was charged, try again'],
       [503, 'CHECKOUT_NOT_AVAILABLE', 'Buying is switched off'],
@@ -92,7 +93,7 @@ export class CheckoutController {
   @HttpCode(200)
   @ApiOperation({ summary: 'Turn renewal on again', description: 'Until the paid period ends, at the price the student already has. Nothing is charged now. After the end, the student buys again.' })
   @ApiData(200, 'The subscription', subscriptionSchema, EX.subscription)
-  @ApiErrors([NONE, WAIT, [409, 'RESUME_NOT_POSSIBLE', 'It is over, or its end was set by Tedix'], DOWN], { validation: false, rateLimit: true })
+  @ApiErrors([NONE, WAIT, [409, 'RESUME_NOT_POSSIBLE', 'It is over, its end was set by Tedix, or a payment is disputed'], DOWN], { validation: false, rateLimit: true })
   async resume(@CurrentPrincipal() me: AppPrincipal) {
     return { data: await this.manage.resume(me.accountId) };
   }

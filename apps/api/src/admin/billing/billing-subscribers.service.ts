@@ -2,10 +2,12 @@ import { ConflictException, Inject, Injectable, NotFoundException, ServiceUnavai
 import { throwIfErrors } from '../../common/validation-error';
 import { AppEnv } from '../../config/env';
 import { APP_ENV } from '../../config/env.module';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { amountText } from '../../app-api/billing/catalogue.rules';
 import { SubscriptionSyncService } from '../../app-api/billing/subscription-sync.service';
-import { DEFAULT_GRACE_DAYS, MAX_GRACE_DAYS, OPEN_STATUSES, Review, REVIEW, stateOf } from '../../app-api/billing/subscription.rules';
+import { SubscriptionManageService } from '../../app-api/billing/subscription-manage.service';
+import { DEFAULT_GRACE_DAYS, disputeStage, isOpen, MAX_GRACE_DAYS, OPEN_STATUSES, Review, REVIEW, stateOf } from '../../app-api/billing/subscription.rules';
 import { recordAudit } from '../../app-api/entitlements/billing-audit';
 
 const PER_PAGE = 50;
@@ -16,6 +18,7 @@ export class BillingSubscribersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly sync: SubscriptionSyncService,
+    private readonly manage: SubscriptionManageService,
     @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
@@ -24,35 +27,58 @@ export class BillingSubscribersService {
     const page = Math.max(1, Math.min(100_000, Number.parseInt(query.page ?? '1', 10) || 1));
     const review = query.view === 'review';
     const livemode = this.sync.livemode();
+    const full = await this.sync.disputesReady();
+    // A blocked account that will be charged again: nobody can switch that off but an admin. With an end day the block may be over before.
+    const attention = full
+      ? Prisma.sql`(s.review_reason IS NOT NULL OR s.renewal_off_requested_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing_disputes d WHERE d.subscription_id = s.id AND d.status NOT IN ('won', 'lost', 'warning_closed'))
+          OR (s.status = ANY(${OPEN_STATUSES}::text[]) AND s.status <> 'incomplete' AND s.cancel_at IS NULL AND (a.status = 1 OR a.is_blacklisted IS TRUE)))`
+      : Prisma.sql`s.review_reason IS NOT NULL`;
+    const more = full
+      ? Prisma.sql`(s.renewal_off_requested_at IS NOT NULL) AS off_pending, (SELECT to_jsonb(d) FROM billing_disputes d WHERE d.subscription_id = s.id ORDER BY d.id DESC LIMIT 1) AS dispute`
+      : Prisma.sql`false AS off_pending, NULL::jsonb AS dispute`;
     const [items, [counts]] = await Promise.all([
-      this.prisma.$queryRaw<{ id: bigint; account_id: bigint; email: string; user_name: string | null; stripe_id: string; status: string; cancel_at: Date | null; review_reason: Review | null; activated_at: Date | null; started_at: Date | null; current_period_end: Date | null; ended_at: Date | null; product: string | null; unit_amount: bigint | null; currency: string | null; recurring_interval: string | null; interval_count: number | null; paid: bigint | null; invoices: bigint; access_phase: string | null; grace_until: Date | null }[]>`
-        SELECT to_jsonb(s) ->> 'access_phase' AS access_phase, (to_jsonb(s) ->> 'grace_until')::timestamptz AS grace_until, s.id, s.account_id, a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS user_name, s.stripe_id, s.status, s.cancel_at, s.review_reason, s.activated_at, s.started_at,
+      this.prisma.$queryRaw<{ id: bigint; account_id: bigint; email: string; user_name: string | null; stripe_id: string; status: string; cancel_at: Date | null; review_reason: Review | null; activated_at: Date | null; started_at: Date | null; current_period_end: Date | null; ended_at: Date | null; product: string | null; unit_amount: bigint | null; currency: string | null; recurring_interval: string | null; interval_count: number | null; paid: bigint | null; invoices: bigint; access_phase: string | null; grace_until: Date | null; blocked: boolean; off_pending: boolean; dispute: { status: string; reason: string | null; amount: number; currency: string; respond_by: string | null } | null }[]>`
+        SELECT ${more}, (a.status = 1 OR a.is_blacklisted IS TRUE OR a.suspend_until >= (now() AT TIME ZONE 'Asia/Kolkata')::date) IS TRUE AS blocked,
+               to_jsonb(s) ->> 'access_phase' AS access_phase, (to_jsonb(s) ->> 'grace_until')::timestamptz AS grace_until, s.id, s.account_id, a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS user_name, s.stripe_id, s.status, s.cancel_at, s.review_reason, s.activated_at, s.started_at,
                s.current_period_end, s.ended_at, b.name AS product, p.unit_amount, p.currency, p.recurring_interval, p.interval_count,
                (SELECT SUM(amount_paid)::bigint FROM billing_invoices WHERE subscription_id = s.id) AS paid, (SELECT COUNT(*) FROM billing_invoices WHERE subscription_id = s.id AND status = 'paid') AS invoices
         FROM billing_subscriptions s JOIN accounts a ON a.id = s.account_id LEFT JOIN billing_prices p ON p.id = s.price_id LEFT JOIN billing_products b ON b.id = p.product_id
-        WHERE s.livemode = ${livemode} AND (NOT ${review} OR s.review_reason IS NOT NULL) ORDER BY s.id DESC LIMIT ${PER_PAGE} OFFSET ${(page - 1) * PER_PAGE}`,
-      this.prisma.$queryRaw<{ total: bigint; review: bigint }[]>`SELECT COUNT(*) FILTER (WHERE NOT ${review} OR review_reason IS NOT NULL) AS total, COUNT(*) FILTER (WHERE review_reason IS NOT NULL) AS review FROM billing_subscriptions WHERE livemode = ${livemode}`,
+        WHERE s.livemode = ${livemode} AND (NOT ${review} OR ${attention}) ORDER BY s.id DESC LIMIT ${PER_PAGE} OFFSET ${(page - 1) * PER_PAGE}`,
+      this.prisma.$queryRaw<{ total: bigint; review: bigint }[]>`SELECT COUNT(*) FILTER (WHERE NOT ${review} OR ${attention}) AS total, COUNT(*) FILTER (WHERE ${attention}) AS review FROM billing_subscriptions s JOIN accounts a ON a.id = s.account_id WHERE s.livemode = ${livemode}`,
     ]);
     return {
       ready: true, total: Number(counts.total), needsAttention: Number(counts.review), page, perPage: PER_PAGE,
       items: items.map((r) => ({
         id: Number(r.id), accountId: Number(r.account_id), email: r.email, userName: r.user_name, stripeId: r.stripe_id, state: stateOf(r), stripeStatus: r.status, startedAt: r.started_at, periodEnd: r.current_period_end, cancelAt: r.cancel_at,
-        endedAt: r.ended_at, graceUntil: r.grace_until, review: r.review_reason ? { code: r.review_reason, text: REVIEW[r.review_reason] ?? r.review_reason } : null,
+        endedAt: r.ended_at, graceUntil: r.grace_until,
+        accountBlocked: r.blocked, renewalOffPending: r.off_pending, canTurnOff: full && isOpen(r.status) && r.status !== 'incomplete' && !r.cancel_at && !r.off_pending,
+        dispute: r.dispute ? { stage: disputeStage(r.dispute.status), reason: r.dispute.reason, amount: amountText(r.dispute.amount, r.dispute.currency), currency: r.dispute.currency.toUpperCase(), respondBy: r.dispute.respond_by } : null,
+        review: r.review_reason ? { code: r.review_reason, text: REVIEW[r.review_reason] ?? r.review_reason } : null,
         plan: r.product && r.currency ? { name: r.product, amount: amountText(Number(r.unit_amount), r.currency), currency: r.currency.toUpperCase(), interval: r.recurring_interval, intervalCount: r.interval_count } : null,
         paid: r.currency ? amountText(Number(r.paid ?? 0), r.currency) : null, paidInvoices: Number(r.invoices),
       })),
     };
   }
 
+  /** For a student who cannot do it: every renewal of the account goes off, the paid period stays. */
+  async turnRenewalOff(adminId: bigint, subscriptionId: bigint) {
+    if (!(await this.sync.disputesReady())) throw new ServiceUnavailableException('Database change 034 is not applied yet (docs/DB_CHANGES.md)');
+    const [s] = await this.prisma.$queryRaw<{ account_id: bigint; status: string; cancel_at: Date | null }[]>`SELECT account_id, status, cancel_at FROM billing_subscriptions WHERE id = ${subscriptionId} AND livemode = ${this.sync.livemode()}`;
+    if (!s) throw new NotFoundException('Subscription not found');
+    if (!isOpen(s.status) || s.status === 'incomplete' || s.cancel_at) throw new ConflictException('This subscription does not renew');
+    await this.prisma.$transaction((tx) => this.manage.requestOff(tx, s.account_id, adminId, 'admin'));
+    return { done: await this.manage.performRequested(s.account_id) };
+  }
+
   async settings() {
-    const ready = await this.sync.readyToSell();
+    const ready = await this.sync.settingsReady();
     const [s] = ready ? await this.prisma.$queryRaw<{ grace_days: number; updated_at: Date; by: string | null }[]>`SELECT s.grace_days, s.updated_at, u.email AS by FROM billing_settings s LEFT JOIN admin_users u ON u.id = s.updated_by` : [];
     return { ready, graceDays: s?.grace_days ?? DEFAULT_GRACE_DAYS, maxGraceDays: MAX_GRACE_DAYS, updatedAt: s?.by ? s.updated_at : null, updatedBy: s?.by ?? null, buyingEnabled: this.env.billing.checkoutEnabled };
   }
 
   /** For grace periods that start from now on. One that runs keeps the date the student was told. */
   async saveSettings(adminId: bigint, body: Record<string, unknown>) {
-    if (!(await this.sync.readyToSell())) throw new ServiceUnavailableException('Database change 033 is not applied yet (docs/DB_CHANGES.md)');
+    if (!(await this.sync.settingsReady())) throw new ServiceUnavailableException('Database change 033 is not applied yet (docs/DB_CHANGES.md)');
     const days = body.graceDays;
     throwIfErrors({ graceDays: typeof days === 'number' && Number.isInteger(days) && days >= 0 && days <= MAX_GRACE_DAYS ? [] : [`Enter a whole number of days, 0 to ${MAX_GRACE_DAYS}`] });
     await this.prisma.$transaction(async (tx) => {

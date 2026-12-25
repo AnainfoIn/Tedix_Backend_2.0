@@ -40,6 +40,29 @@ export const DEFAULT_GRACE_DAYS = 7;
 export const MAX_GRACE_DAYS = 30;
 export type AccessPhase = 'paid' | 'renewal_check' | 'grace';
 
+/** docs.stripe.com/api/disputes/object */
+export interface StripeDispute {
+  id: string; object: 'dispute'; status: string; livemode: boolean; amount: number; currency: string; reason: string | null; created: number; charge: string | { id: string }; payment_intent: string | { id: string } | null;
+  evidence_details: { due_by: number | null } | null;
+}
+
+/**
+ * Where a dispute stands. `question`: the bank asks, no money moved (warning_*). `open`: the money is held back while the bank decides, and for a
+ * status not known here. `lost`: it went back to the card's owner, also while an appeal runs. `won`: Tedix keeps it. `prevented`: settled before it
+ * became a dispute, mostly by giving the money back: an admin looks at it.
+ */
+export type DisputeStage = 'question' | 'open' | 'lost' | 'won' | 'prevented';
+export function disputeStage(status: string): DisputeStage {
+  if (status.startsWith('warning_')) return 'question';
+  if (status === 'lost' || status.startsWith('appeal_')) return 'lost';
+  return status === 'won' || status === 'prevented' ? status : 'open';
+}
+
+/** The payment of this invoice went back to the card's owner. A small difference is the exchange rate; a clearly smaller part is not the whole payment. */
+export function takesPaymentBack(d: { status: string; amount: number | bigint; currency: string }, invoice: { total: number | bigint; currency: string }): boolean {
+  return disputeStage(d.status) === 'lost' && (d.currency !== invoice.currency || Number(d.amount) * 10 >= Number(invoice.total) * 9);
+}
+
 /** Why an admin should look at a subscription. The first group gives no Premium by itself. */
 export const REVIEW = {
   not_from_tedix: 'Made directly in Stripe, not bought in Tedix',

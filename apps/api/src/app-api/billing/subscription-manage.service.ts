@@ -12,7 +12,7 @@ import { amountText, idOf } from './catalogue.rules';
 import { CheckoutService, stripeCall } from './checkout.service';
 import { StripeReader, StripeReadError } from './stripe-reader';
 import { StripeWriter } from './stripe-writer';
-import { cancelHow, cardOf, checkoutLocale, isOpen, OPEN_STATUSES, resumable, StripeCheckoutSession, StripeInvoice, StripePaymentMethod, StripeSubscription } from './subscription.rules';
+import { cancelHow, cardOf, checkoutLocale, disputeStage, isOpen, OPEN_STATUSES, resumable, StripeCheckoutSession, StripeInvoice, StripePaymentMethod, StripeSubscription } from './subscription.rules';
 import { SubscriptionSyncService } from './subscription-sync.service';
 
 type Tx = Prisma.TransactionClient;
@@ -23,6 +23,7 @@ const CARD_PAGE_HOURS = 24;
 interface OpenRow { id: bigint; stripe_id: string; status: string; price_id: bigint | null; audience: string | null; listed: boolean }
 type SetupSession = StripeCheckoutSession & { metadata: Record<string, string> | null; setup_intent: { status: string; payment_method: StripePaymentMethod | null } | string | null };
 type Changed = 'renewal_off' | 'renewal_on' | 'ended' | null;
+export type OffReason = 'account_blocked' | 'admin';
 
 /**
  * Living with a subscription: renewal off and on, the card, the invoices. The student never sends a subscription, customer or card: what is
@@ -57,23 +58,81 @@ export class SubscriptionManageService {
     const actor: AuditActor = { type: 'student', id: accountId };
     const changed = await stripeCall(() =>
       this.sync.exclusive(accountId, async (tx): Promise<Changed> => {
-        const open = await this.open(tx, accountId);
-        let result: Changed = null;
-        for (const row of open) {
-          const s = await this.read(row.stripe_id);
-          const how = cancelHow(s);
-          if (how === 'at_period_end') await this.writer.updateSubscription(s.id, { cancel_at_period_end: true }, randomUUID());
-          if (how === 'now') await this.writer.cancelSubscription(s.id);
-          const saved = await this.sync.save(tx, s.id, actor);
-          if (how === 'at_period_end') result = 'renewal_off';
-          else if (how === 'now' && saved.result === 'saved' && !isOpen(saved.status)) result ??= 'ended';
-        }
-        return result;
+        await this.open(tx, accountId);
+        return this.turnOff(tx, accountId, actor);
       }),
     );
     if (changed) await this.tell(accountId, changed);
     return this.checkout.subscription(accountId);
   }
+
+  /**
+   * Switches off the renewal of every open subscription, as `cancel` says. `endId`: this one ends now, its payment was taken back by the bank.
+   * The caller holds the account (exclusive).
+   */
+  async turnOff(tx: Tx, accountId: bigint, actor: AuditActor, endId: string | null = null): Promise<Changed> {
+    let result: Changed = null;
+    for (const row of (await this.openRows(tx, accountId)).filter((r) => r.status !== 'incomplete')) {
+      const s = await this.read(row.stripe_id);
+      const how = s.id === endId && isOpen(s.status) ? 'now' : cancelHow(s);
+      if (how === 'at_period_end') await this.writer.updateSubscription(s.id, { cancel_at_period_end: true }, randomUUID());
+      if (how === 'now') await this.writer.cancelSubscription(s.id);
+      const saved = await this.sync.save(tx, s.id, actor);
+      if (how === 'at_period_end') result = 'renewal_off';
+      else if (how === 'now' && saved.result === 'saved' && !isOpen(saved.status)) result ??= 'ended';
+    }
+    return result;
+  }
+
+  // ------------------------------------------------------------------ renewal off, asked by an admin
+
+  /** The subscription of this account that will be charged again; null: none. */
+  async renewalOf(accountId: bigint) {
+    if (!(await this.sync.disputesReady())) return null;
+    const [r] = await this.prisma.$queryRaw<{ name: string | null; amount: bigint | null; currency: string | null; interval: string | null; interval_count: number | null; period_end: Date | null }[]>`
+      SELECT b.name, p.unit_amount AS amount, p.currency, p.recurring_interval AS interval, p.interval_count, s.current_period_end AS period_end
+      FROM billing_subscriptions s LEFT JOIN billing_prices p ON p.id = s.price_id LEFT JOIN billing_products b ON b.id = p.product_id
+      WHERE s.account_id = ${accountId} AND s.livemode = ${this.sync.livemode()} AND s.status = ANY(${OPEN_STATUSES}::text[]) AND s.status <> 'incomplete' AND s.cancel_at IS NULL ORDER BY s.id DESC LIMIT 1`;
+    return r ? { plan: r.name, amount: r.currency ? amountText(Number(r.amount), r.currency) : null, currency: r.currency?.toUpperCase() ?? null, interval: r.interval, intervalCount: r.interval_count, periodEnd: r.period_end } : null;
+  }
+
+  /** Written down first, in the caller's transaction: when Stripe does not answer it is tried again until it is done (retryRequested). */
+  async requestOff(tx: Tx, accountId: bigint, adminId: bigint, reason: OffReason): Promise<void> {
+    await tx.$executeRaw`
+      UPDATE billing_subscriptions SET renewal_off_requested_at = now(), renewal_off_requested_by = ${adminId}, renewal_off_reason = ${reason}, updated_at = now()
+      WHERE account_id = ${accountId} AND livemode = ${this.sync.livemode()} AND status = ANY(${OPEN_STATUSES}::text[]) AND status <> 'incomplete' AND cancel_at IS NULL`;
+  }
+
+  /** An account that is unblocked before Stripe answered: nothing is switched off any more. One already off stays off. */
+  async withdrawRequest(tx: Tx, accountId: bigint): Promise<void> {
+    if (await this.sync.disputesReady()) await tx.$executeRaw`UPDATE billing_subscriptions SET renewal_off_requested_at = NULL, renewal_off_requested_by = NULL, renewal_off_reason = NULL WHERE account_id = ${accountId} AND renewal_off_reason = 'account_blocked'`;
+  }
+
+  /** false: Stripe did not answer; it is tried again by itself. */
+  async performRequested(accountId: bigint): Promise<boolean> {
+    try {
+      const done = await this.sync.exclusive(accountId, async (tx) => {
+        const [r] = await tx.$queryRaw<{ by: bigint; reason: OffReason }[]>`SELECT renewal_off_requested_by AS by, renewal_off_reason AS reason FROM billing_subscriptions WHERE account_id = ${accountId} AND renewal_off_requested_at IS NOT NULL ORDER BY id DESC LIMIT 1`;
+        if (!r) return null;
+        const changed = await this.turnOff(tx, accountId, { type: 'admin', id: r.by });
+        await tx.$executeRaw`UPDATE billing_subscriptions SET renewal_off_requested_at = NULL, renewal_off_requested_by = NULL, renewal_off_reason = NULL WHERE account_id = ${accountId}`;
+        return { changed, reason: r.reason };
+      });
+      if (done?.changed) await this.tell(accountId, done.changed, done.reason === 'account_blocked' ? 'Your account is blocked, so renewal was turned off.' : 'Tedix turned renewal off for you.');
+      return true;
+    } catch (e) {
+      this.logger.error(`Renewal of account ${accountId} is still on, tried again: ${(e as Error).message}`);
+      return false;
+    }
+  }
+
+  async retryRequested(): Promise<void> {
+    if (!this.stripe.key() || !(await this.sync.disputesReady())) return;
+    const rows = await this.prisma.$queryRaw<{ id: bigint }[]>`SELECT DISTINCT account_id AS id FROM billing_subscriptions WHERE renewal_off_requested_at IS NOT NULL AND livemode = ${this.sync.livemode()} LIMIT 50`;
+    for (const { id } of rows) await this.performRequested(id);
+  }
+
+  // ------------------------------------------------------------------ renewal on
 
   /** Renewal on again, at the price the student already has. Nothing is charged now. Only before the paid period ends. */
   async resume(accountId: bigint) {
@@ -90,7 +149,8 @@ export class SubscriptionManageService {
           return null;
         }
         // A test account taken off the list does not start a free plan again.
-        if (can === 'no' || (row.audience === 'test_accounts' && !row.listed)) {
+        // While the bank decides about a payment, and after it took one back, nothing more is charged to that card.
+        if (can === 'no' || (await this.isDisputed(tx, row.id)) || (row.audience === 'test_accounts' && !row.listed)) {
           await this.sync.save(tx, s.id, { type: 'system' });
           return new AppError(409, 'RESUME_NOT_POSSIBLE');
         }
@@ -291,8 +351,14 @@ export class SubscriptionManageService {
     return c?.stripe_id ?? null;
   }
 
-  /** What the student did, in writing. An email that fails is logged: the change itself is done. */
-  private async tell(accountId: bigint, what: Exclude<Changed, null>): Promise<void> {
+  private async isDisputed(tx: Tx, subscriptionId: bigint): Promise<boolean> {
+    if (!(await this.sync.disputesReady())) return false;
+    const rows = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM billing_disputes WHERE subscription_id = ${subscriptionId}`;
+    return rows.some((r) => ['open', 'lost', 'prevented'].includes(disputeStage(r.status)));
+  }
+
+  /** What was done, in writing, and `why` when it was not the student. An email that fails is logged: the change itself is done. */
+  async tell(accountId: bigint, what: Exclude<Changed, null>, why?: string): Promise<void> {
     try {
       const [r] = await this.prisma.$queryRaw<{ email: string; name: string | null; amount: bigint | null; currency: string | null; period_end: Date | null; cancel_at: Date | null }[]>`
         SELECT a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS name, p.unit_amount AS amount, p.currency, s.current_period_end AS period_end, s.cancel_at
@@ -304,7 +370,7 @@ export class SubscriptionManageService {
         ended: 'The new period was not paid, so your subscription has ended. Nothing more will be charged.',
         renewal_on: r.amount !== null && r.currency ? `The next charge is ${amountText(Number(r.amount), r.currency)} ${r.currency.toUpperCase()} on ${on(r.period_end)}. Nothing was charged today.` : `It renews on ${on(r.period_end)}. Nothing was charged today.`,
       }[what];
-      const sent = await this.mail.sendTemplate(r.email, what === 'renewal_on' ? 'premium-renewal-on' : 'premium-renewal-off', { name: r.name?.trim() || 'there', url: '', validFor: '', detail });
+      const sent = await this.mail.sendTemplate(r.email, what === 'renewal_on' ? 'premium-renewal-on' : 'premium-renewal-off', { name: r.name?.trim() || 'there', url: '', validFor: '', detail: why ? `${why} ${detail}` : detail });
       if (!sent) this.logger.warn(`Renewal email for account ${accountId} not sent`);
     } catch (e) {
       this.logger.error(`Renewal email for account ${accountId}: ${(e as Error).message}`);

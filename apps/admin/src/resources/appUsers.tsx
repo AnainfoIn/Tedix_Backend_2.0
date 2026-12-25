@@ -107,6 +107,7 @@ export function AppUserList() {
 
 // ------------------------------------------------------------------ actions
 
+interface Renewal { plan: string | null; amount: string | null; currency: string | null; periodEnd: string | null }
 type Action = 'suspend' | 'reactivate' | 'sign_out' | 'password_reset' | 'resend_verification' | 'delete';
 
 /** One confirmation dialog for every account action; the server answers with the user's updated page. */
@@ -116,6 +117,11 @@ function ActionDialog({ user, action, onClose }: { user: Rec; action: Action; on
   const today = dayIso();
   const [mode, setMode] = useState<'until' | 'indefinite'>('until');
   const [until, setUntil] = useState(dayIso(new Date(), 7));
+  const renews = action === 'suspend' ? (user.renewal as Renewal | null) : null;
+  // A short suspension that ends before the next charge: the renewal can stay. Otherwise a blocked student would be charged.
+  const endsBefore = mode === 'until' && !!until && !!renews?.periodEnd && until < renews.periodEnd.slice(0, 10);
+  const [chosen, setChosen] = useState<'off' | 'keep' | null>(null);
+  const renewal = chosen ?? (endsBefore ? 'keep' : 'off');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const who = <b>{user.userName || user.email}</b>;
@@ -176,13 +182,15 @@ function ActionDialog({ user, action, onClose }: { user: Rec; action: Action; on
   const run = async () => {
     setSaving(true);
     setError(null);
+    let warning: string | undefined;
     try {
       if (action === 'delete') await apiFetch(`/${RESOURCE}/${user.id}`, { method: 'DELETE' });
       else {
-        const body = action === 'suspend' ? JSON.stringify({ until: mode === 'until' ? until : null }) : undefined;
-        await apiFetch(`/${RESOURCE}/${user.id}/${action}`, { method: 'POST', body });
+        const body = action === 'suspend' ? JSON.stringify({ until: mode === 'until' ? until : null, ...(renews ? { renewal } : {}) }) : undefined;
+        const answer = await apiFetch<{ data?: { renewalWarning?: string } }>(`/${RESOURCE}/${user.id}/${action}`, { method: 'POST', body });
+        warning = answer?.data?.renewalWarning;
       }
-      notify(s.done, { type: 'success' });
+      notify(warning ?? s.done, { type: warning ? 'warning' : 'success', autoHideDuration: warning ? 12000 : undefined });
       refresh();
       onClose();
     } catch (e) {
@@ -214,6 +222,19 @@ function ActionDialog({ user, action, onClose }: { user: Rec; action: Action; on
             </Stack>
             <FormControlLabel value="indefinite" control={<Radio size="small" />} label="Until an admin reactivates the account" />
           </RadioGroup>
+        )}
+        {renews && (
+          <Box sx={{ mt: 2 }}>
+            <Typography variant="body2" sx={{ fontWeight: 600 }}>
+              This user has {renews.plan ?? 'a subscription'}{renews.amount ? ` (${renews.amount} ${renews.currency})` : ''}{renews.periodEnd ? `, next charge ${fmtDate(renews.periodEnd)}` : ''}
+            </Typography>
+            <Typography variant="body2" color="text.secondary">While suspended they cannot turn the renewal off themselves.</Typography>
+            <RadioGroup value={renewal} onChange={(e) => setChosen(e.target.value as 'off' | 'keep')}>
+              <FormControlLabel value="off" control={<Radio size="small" />} label="Turn renewal off: paid time stays, nothing more is charged" />
+              <FormControlLabel value="keep" control={<Radio size="small" />} label={`Keep renewal on: they are charged again${renews.periodEnd ? ` on ${fmtDate(renews.periodEnd)}` : ''}`} />
+            </RadioGroup>
+            <Typography variant="body2" color="text.secondary">Reactivating later does not turn it on again; the user can.</Typography>
+          </Box>
         )}
       </DialogContent>
       <DialogActions>

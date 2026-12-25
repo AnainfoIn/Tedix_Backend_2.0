@@ -1,7 +1,7 @@
 Hello, {{name}}!
 Renewal of your Premium is off
 
-You turned renewal off.
+This is your confirmation.
 
 {{detail}}
 

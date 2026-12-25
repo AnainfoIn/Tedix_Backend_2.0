@@ -10,6 +10,7 @@ export class FakeStripe {
   sessions: any[] = [];
   invoices: any[] = [];
   cards: any[] = [];
+  disputes: any[] = [];
   /** Every change of a subscription: [id, what was sent]. */
   changes: Array<[string, string]> = [];
   /** Purchases may write (StripeWriter); the catalogue may not. */
@@ -68,9 +69,10 @@ export class FakeStripe {
     if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
     if (this.fail && path.startsWith(this.fail.path) && (this.fail.skip = (this.fail.skip ?? 0) - 1) < 0) return this.answer({ error: { message: 'simulated' } }, this.fail.status);
     const expand = url.searchParams.getAll('expand[]');
-    const one = /^(customers|checkout\/sessions|invoices|subscriptions)\/([^/]+)$/.exec(path);
+    if (path.startsWith('charges/')) return this.answer({ id: path.slice(8), object: 'charge', payment_intent: path.slice(8).replace('ch_', 'pi_') });
+    const one = /^(customers|checkout\/sessions|invoices|subscriptions|disputes)\/([^/]+)$/.exec(path);
     if (one) {
-      const list = ({ customers: this.customers, 'checkout/sessions': this.sessions, invoices: this.invoices, subscriptions: this.subscriptions } as Record<string, any[]>)[one[1]];
+      const list = ({ customers: this.customers, 'checkout/sessions': this.sessions, invoices: this.invoices, subscriptions: this.subscriptions, disputes: this.disputes } as Record<string, any[]>)[one[1]];
       const o = list.find((x) => x.id === one[2]);
       if (!o) return this.answer({ error: { code: 'resource_missing', message: `No such ${one[1]}` } }, 404);
       const { all: _all, ...plain } = o;
@@ -94,7 +96,12 @@ export class FakeStripe {
     else if (resource === 'prices') rows = this.prices.filter((o) => listed(o) && String(o.active) === (active ?? 'true'));
     else if (resource === 'subscriptions') rows = this.subscriptions.filter((s) => (url.searchParams.get('status') === 'all' || s.status !== 'canceled') && (!url.searchParams.get('customer') || s.customer === url.searchParams.get('customer'))).map(({ all: _all, ...s }) => s);
     else if (resource === 'subscription_items') rows = this.subscriptions.find((s) => s.id === url.searchParams.get('subscription')).all;
-    else if (resource === 'checkout/sessions') {
+    else if (resource === 'disputes') rows = this.disputes.filter((d) => d.created >= Number(url.searchParams.get('created[gte]') ?? 0));
+    else if (resource === 'invoice_payments') {
+      const p = url.searchParams;
+      if (p.get('payment[type]') !== 'payment_intent' || p.get('status') !== 'paid') throw new Error('Not the documented question');
+      rows = this.invoices.filter((i) => i.status === 'paid' && `pi_${i.id}` === p.get('payment[payment_intent]')).map((i) => ({ id: `inpay_${i.id}`, object: 'invoice_payment', invoice: i.id, status: 'paid' }));
+    } else if (resource === 'checkout/sessions') {
       const p = url.searchParams;
       if (!p.get('customer')) throw new Error('Pages of every customer were asked for');
       rows = this.sessions.filter((s) => s.customer === p.get('customer') && (!p.get('status') || s.status === p.get('status')) && s.created >= Number(p.get('created[gte]') ?? 0));
@@ -231,6 +238,17 @@ export class FakeStripe {
     this.invoices.push(i);
     sub.latest_invoice = i.id;
     return i;
+  }
+
+  /** The card's owner disputes the payment of an invoice. The invoice stays "paid". `byCharge`: a dispute without a payment_intent. */
+  dispute(invoiceId: string, o: { status?: string; amount?: number; byCharge?: boolean; created?: number } = {}) {
+    const i = this.invoices.find((x) => x.id === invoiceId);
+    const d = {
+      id: `du_${++this.n}`, object: 'dispute', livemode: this.livemode, status: o.status ?? 'needs_response', amount: o.amount ?? i.total, currency: i.currency, reason: 'fraudulent', created: o.created ?? Math.floor(Date.now() / 1000), charge: `ch_${invoiceId}`,
+      payment_intent: o.byCharge ? null : `pi_${invoiceId}`, evidence_details: { due_by: Math.floor(Date.now() / 1000) + 14 * 86_400 }, evidence: { customer_name: 'SECRET' },
+    };
+    this.disputes.push(d);
+    return d;
   }
 
   /** The late money arrives. */

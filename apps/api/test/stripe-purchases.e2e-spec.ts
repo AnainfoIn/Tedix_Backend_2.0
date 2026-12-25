@@ -30,6 +30,7 @@ const describeDb = DB ? describe : describe.skip;
 const ROOT = join(__dirname, '..', '..', '..');
 const CHANGE = '032-stripe-purchases';
 const PROBLEMS = '033-payment-problems';
+const DISPUTES = '034-disputes-and-blocking';
 const DAY = 86_400;
 /** bcrypt of "secret123" */
 const HASH = '$2a$04$aEX3E3SpgSkH/LW7CJH.puiX6W7gGQNNJ0Z3i/qm49cfgsfih/mUO';
@@ -111,7 +112,7 @@ describeDb('Buying Premium (e2e)', () => {
     await x(`INSERT INTO bx_block_language_options_languages (id, name, language_code, emoji_flag, created_at, updated_at) VALUES (1, 'Romanian', 'ro', 'x', ${now}, ${now})`);
     const students: Array<[string, string, string]> = [
       ['ana', 'false', 'NULL'], ['bob', 'false', 'NULL'], ['tess', 'false', 'NULL'], ['legacy', 'true', 'NULL'], ['late', 'false', 'NULL'], ['lost', 'false', 'NULL'], ['cat', 'false', 'NULL'], ['odd', 'false', 'NULL'], ['dash', 'false', 'NULL'],
-      ['twice', 'false', 'NULL'], ['old', 'true', 'NULL'], ['mine', 'false', "'cus_mine'"], ['stolen', 'false', "'cus_other'"], ['race', 'false', 'NULL'], ['gone', 'false', 'NULL'], ['quiet', 'false', 'NULL'], ['down', 'false', 'NULL'], ['cut', 'false', 'NULL'], ['stay', 'false', 'NULL'], ['refused', 'false', 'NULL'], ['draft', 'false', 'NULL'], ['cards', 'false', 'NULL'], ['leaver', 'false', 'NULL'], ['pair', 'false', 'NULL'], ['zero', 'false', 'NULL'], ['waits', 'false', 'NULL'], ['grace', 'false', 'NULL'], ['fooled', 'false', 'NULL'], ['nograce', 'false', 'NULL'], ['mixed', 'true', 'NULL'], ['never', 'false', 'NULL'],
+      ['twice', 'false', 'NULL'], ['old', 'true', 'NULL'], ['mine', 'false', "'cus_mine'"], ['stolen', 'false', "'cus_other'"], ['race', 'false', 'NULL'], ['gone', 'false', 'NULL'], ['quiet', 'false', 'NULL'], ['down', 'false', 'NULL'], ['cut', 'false', 'NULL'], ['stay', 'false', 'NULL'], ['refused', 'false', 'NULL'], ['draft', 'false', 'NULL'], ['cards', 'false', 'NULL'], ['leaver', 'false', 'NULL'], ['pair', 'false', 'NULL'], ['zero', 'false', 'NULL'], ['waits', 'false', 'NULL'], ['grace', 'false', 'NULL'], ['fooled', 'false', 'NULL'], ['nograce', 'false', 'NULL'], ['mixed', 'true', 'NULL'], ['never', 'false', 'NULL'], ['asked', 'false', 'NULL'], ['won', 'false', 'NULL'], ['lost2', 'false', 'NULL'], ['part', 'false', 'NULL'], ['older', 'true', 'NULL'], ['missed', 'false', 'NULL'], ['blocked', 'false', 'NULL'], ['pause', 'false', 'NULL'], ['outage', 'false', 'NULL'], ['paying', 'false', 'NULL'], ['byadmin', 'false', 'NULL'],
     ];
     for (const [who, paid, customer] of students) {
       const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, payment_premium, stripe_id, created_at, updated_at)
@@ -168,7 +169,7 @@ describeDb('Buying Premium (e2e)', () => {
   it('before db change 032: nothing can be bought and nothing is sent to Stripe', async () => {
     expect(await data('ana', '/billing/plans')).toEqual({ available: false, plans: [] });
     expect((await start('ana', 1)).body.code).toBe('CHECKOUT_NOT_AVAILABLE');
-    expect(await subscription('ana')).toEqual({ state: 'none', plan: null, startedAt: null, renewsAt: null, endsAt: null, payment: null, actions: { cancel: false, resume: false, changeCard: false } });
+    expect(await subscription('ana')).toEqual({ state: 'none', plan: null, startedAt: null, renewsAt: null, endsAt: null, payment: null, disputed: false, actions: { cancel: false, resume: false, changeCard: false } });
     expect((await post('ana', '/me/subscription/cancel')).body.code).toBe('NO_SUBSCRIPTION');
     expect(await data('ana', '/me/subscription/invoices')).toEqual({ invoices: [] });
     expect((await admin('get', 'subscribers')).body.data).toMatchObject({ ready: false });
@@ -177,7 +178,7 @@ describeDb('Buying Premium (e2e)', () => {
     expect(stripe.writes).toEqual([]);
   });
 
-  it('db changes 032 and 033 change nobody, and only run once', async () => {
+  it('db changes 032 to 034 change nobody, and only run once', async () => {
     const before = await q('SELECT * FROM accounts ORDER BY id');
     await run('up.sql');
     await expect(run('up.sql')).rejects.toThrow(/already applied/);
@@ -189,6 +190,12 @@ describeDb('Buying Premium (e2e)', () => {
     expect((await admin('post', 'settings', { graceDays: 5 })).status).toBe(503);
     await run('up.sql', PROBLEMS);
     await expect(run('up.sql', PROBLEMS)).rejects.toThrow(/already applied/);
+    // The setting works; buying needs 034 too.
+    expect((await admin('get', 'settings')).body.data).toMatchObject({ ready: true, graceDays: 7 });
+    expect(await data('ana', '/billing/plans')).toEqual({ available: false, plans: [] });
+    expect((await message('charge.dispute.created', 'du_x')).status).toBe('ignored');
+    await run('up.sql', DISPUTES);
+    await expect(run('up.sql', DISPUTES)).rejects.toThrow(/already applied/);
     expect(await q('SELECT * FROM accounts ORDER BY id')).toEqual(before);
     expect(await data('ana', '/billing/plans')).toEqual({ available: true, plans: [] });
   });
@@ -806,6 +813,186 @@ describeDb('Buying Premium (e2e)', () => {
     expect((await admin('get', 'settings')).body.data).toMatchObject({ ready: true, graceDays: 7, maxGraceDays: 30, buyingEnabled: true });
     expect((await q(`SELECT before, after FROM billing_audit_log WHERE action = 'settings.changed' ORDER BY id LIMIT 1`))[0]).toEqual({ before: { graceDays: 7 }, after: { graceDays: 14 } });
     await expect(run('down.sql', PROBLEMS)).rejects.toThrow(/A grace period is recorded/);
+  });
+
+  // ------------------------------------------------------------------ phase 5: bank disputes
+
+  const row = async (who: string) => (await admin('get', 'subscribers')).body.data.items.find((i: any) => i.userName === who);
+  const attention = async () => (await admin('get', 'subscribers?view=review')).body.data.items.map((i: any) => i.userName);
+  const lastMail = (who: string) => mail.sent.filter((m) => m.to === `${who}@tedix.test`).at(-1)!;
+
+  it('a question of the bank changes nothing and is shown to the admin; a dispute switches renewal off, Premium stays while the bank decides', async () => {
+    const { sub } = await buy('asked');
+    const d = stripe.dispute(sub.latest_invoice, { status: 'warning_needs_response', byCharge: true });
+    expect((await message('charge.dispute.created', d.id)).status).toBe('processed');
+    expect(sub.cancel_at_period_end).toBe(false);
+    expect(await row('asked')).toMatchObject({ dispute: { stage: 'question', amount: '19.00', currency: 'EUR', reason: 'fraudulent' }, canTurnOff: true });
+    expect(await attention()).toContain('asked');
+
+    d.status = 'needs_response';
+    await message('charge.dispute.updated', d.id);
+    expect(sub).toMatchObject({ status: 'active', cancel_at_period_end: true });
+    expect(await premium('asked')).toMatchObject({ tier: 'paid' });
+    expect(await until('asked')).toBe(periodEnd(sub));
+    expect(await subscription('asked')).toMatchObject({ state: 'cancelling', disputed: true, actions: { resume: false } });
+    expect(lastMail('asked').text).toMatch(/being disputed with the bank, so renewal was turned off\. What you paid for stays yours until/);
+    expect((await post('asked', '/me/subscription/resume')).body.code).toBe('RESUME_NOT_POSSIBLE');
+    // The same again, and in another order: nothing more is sent.
+    const sent = [stripe.changes.length, offs('asked').length];
+    for (const type of ['charge.dispute.created', 'charge.dispute.funds_withdrawn', 'charge.dispute.updated']) await message(type, d.id);
+    expect([stripe.changes.length, offs('asked').length]).toEqual(sent);
+  });
+
+  it('won: the student can switch renewal on again, and Tedix does not switch it off a second time', async () => {
+    const { sub } = await buy('won');
+    const d = stripe.dispute(sub.latest_invoice);
+    await message('charge.dispute.created', d.id);
+    d.status = 'won';
+    await message('charge.dispute.closed', d.id);
+    expect(sub.cancel_at_period_end).toBe(true);
+    expect((await post('won', '/me/subscription/resume')).body.data).toMatchObject({ state: 'active', disputed: false });
+    await message('charge.dispute.funds_reinstated', d.id);
+    expect(sub.cancel_at_period_end).toBe(false);
+    expect(await attention()).not.toContain('won');
+  });
+
+  it('lost: the Premium of exactly that payment ends, once told; "invoice paid" does not open it again; a late win does', async () => {
+    const { sub } = await buy('lost2');
+    const d = stripe.dispute(sub.latest_invoice, { status: 'under_review' });
+    await message('charge.dispute.created', d.id);
+    // The message says "closed"; Stripe says that the bank still decides.
+    await message('charge.dispute.closed', d.id);
+    expect((await premium('lost2')).tier).toBe('paid');
+    // The exchange rate made it a little less.
+    Object.assign(d, { status: 'lost', amount: 1850 });
+    await message('charge.dispute.closed', d.id);
+    expect((await premium('lost2')).tier).toBe('freemium');
+    expect([sub.status, (await subscription('lost2')).state]).toEqual(['canceled', 'ended']);
+    expect(lastMail('lost2').text).toMatch(/The bank returned the payment of 19\.00 EUR, so the paid Premium of that payment has ended/);
+    const mails = mail.sent.length;
+    expect(stripe.invoices.find((i) => i.id === sub.latest_invoice).status).toBe('paid');
+    for (const [type, id] of [['invoice.paid', sub.latest_invoice], ['customer.subscription.updated', sub.id], ['charge.dispute.closed', d.id]]) await message(type, id);
+    expect([(await premium('lost2')).tier, mail.sent.length]).toEqual(['freemium', mails]);
+    // An appeal changes nothing yet; a late win gives the paid time back.
+    d.status = 'appeal_under_review';
+    await message('charge.dispute.updated', d.id);
+    expect((await premium('lost2')).tier).toBe('freemium');
+    d.status = 'won';
+    await message('charge.dispute.closed', d.id);
+    expect(await premium('lost2')).toMatchObject({ tier: 'paid', paid: { until: new Date(periodEnd(sub)).toISOString() } });
+  });
+
+  it('a part of the payment, an older payment, and Premium from elsewhere: only what was taken back ends', async () => {
+    const { sub } = await buy('part');
+    const p = stripe.dispute(sub.latest_invoice, { status: 'lost', amount: 500 });
+    await message('charge.dispute.created', p.id);
+    expect([(await premium('part')).tier, sub.status, sub.cancel_at_period_end]).toEqual(['paid', 'active', true]);
+
+    const m = await start('older', plan.premium, { confirmAlreadyPremium: true });
+    const old = stripe.pay(await sessionOf(m.body.data.id));
+    await status('older', m.body.data.id);
+    const firstInvoice = old.latest_invoice;
+    stripe.renew(old, true);
+    await message('invoice.paid', old.latest_invoice);
+    const o = stripe.dispute(firstInvoice, { status: 'lost' });
+    await message('charge.dispute.created', o.id);
+    expect(await premium('older')).toMatchObject({ tier: 'paid', paid: { sources: ['subscription', 'legacy'] } });
+    expect(old).toMatchObject({ status: 'active', cancel_at_period_end: true });
+    // The current payment too: the subscription ends, legacy Premium stays.
+    const c = stripe.dispute(old.latest_invoice, { status: 'lost' });
+    await message('charge.dispute.created', c.id);
+    expect(await premium('older')).toMatchObject({ tier: 'paid', paid: { sources: ['legacy'] } });
+  });
+
+  it('a dispute whose message never came is found; one that is not about our payments is ignored; Stripe down is tried again', async () => {
+    const { sub } = await buy('missed');
+    const d = stripe.dispute(sub.latest_invoice);
+    stripe.failWrites = true;
+    expect(await message('charge.dispute.created', d.id)).toMatchObject({ status: 'received' });
+    expect(sub.cancel_at_period_end).toBe(false);
+    expect(await q(`SELECT 1 FROM billing_disputes WHERE stripe_id = '${d.id}'`)).toEqual([]);
+    stripe.failWrites = false;
+    await x(`UPDATE billing_events SET status = 'failed' WHERE status = 'received'`);
+    await events.check();
+    expect(sub.cancel_at_period_end).toBe(true);
+
+    const stranger = stripe.buy('cus_stranger', 'price_premium', {});
+    expect((await message('charge.dispute.created', stripe.dispute(stranger.latest_invoice).id)).status).toBe('ignored');
+    // While the bank decides, nothing can be bought, also when the subscription is over.
+    Object.assign(sub, { status: 'canceled', ended_at: Math.floor(Date.now() / 1000) });
+    await message('customer.subscription.deleted', sub.id);
+    expect((await start('missed', plan.premium, { confirmAlreadyPremium: true })).body.code).toBe('PAYMENT_DISPUTED');
+    // No evidence, name or card is kept.
+    expect(JSON.stringify(await q('SELECT row_to_json(d)::text AS r FROM billing_disputes d'))).not.toMatch(/SECRET|https?:|@|pi_|ch_/);
+  });
+
+  // ------------------------------------------------------------------ phase 5: blocked accounts
+
+  const users = (method: 'get' | 'post', url: string, body: object = {}) => {
+    const r = http()[method](`/admin/api/app_users/${url}`).set('Authorization', `Bearer ${tokens.admin}`);
+    return method === 'post' ? r.send(body) : r;
+  };
+
+  it('blocking asks what happens to the renewal; off keeps the paid time; unblocking does not switch it on', async () => {
+    const { sub } = await buy('blocked');
+    expect((await users('get', `${ids.blocked}`)).body.data.renewal).toMatchObject({ plan: 'Premium', amount: '19.00', currency: 'EUR' });
+    const no = await users('post', `${ids.blocked}/suspend`, { until: null });
+    expect([no.status, Object.keys(no.body.errors)]).toEqual([422, ['renewal']]);
+    expect((await users('get', `${ids.blocked}`)).body.data.state).toBe('active');
+
+    const r = await users('post', `${ids.blocked}/suspend`, { until: null, renewal: 'off' });
+    expect(r.body.data).toMatchObject({ state: 'suspended', renewal: null });
+    expect(r.body.data.renewalWarning).toBeUndefined();
+    expect(sub).toMatchObject({ status: 'active', cancel_at_period_end: true });
+    expect(await grantEnd(sub)).toBe(periodEnd(sub));
+    expect(lastMail('blocked').text).toMatch(/Your account is blocked, so renewal was turned off\. What you paid for stays yours until/);
+    expect(await row('blocked')).toMatchObject({ accountBlocked: true, canTurnOff: false, state: 'cancelling' });
+    expect(await q(`SELECT actor_type, action FROM billing_audit_log WHERE account_id = ${ids.blocked} AND action LIKE 'account_blocked%'`)).toEqual([{ actor_type: 'admin', action: 'account_blocked.renewal_off' }]);
+
+    await users('post', `${ids.blocked}/reactivate`);
+    expect(sub.cancel_at_period_end).toBe(true);
+    tokens.blocked = (await http().post('/api/v1/auth/login').send({ email: 'blocked@tedix.test', password: 'secret123' })).body.data.accessToken;
+    expect((await post('blocked', '/me/subscription/resume')).body.data.state).toBe('active');
+  });
+
+  it('kept: nothing changes in Stripe, an admin can switch it off later; without a subscription nothing is asked', async () => {
+    const { sub } = await buy('pause');
+    expect((await users('post', `${ids.pause}/suspend`, { until: null, renewal: 'keep' })).status).toBe(200);
+    expect(sub.cancel_at_period_end).toBe(false);
+    expect(await attention()).toContain('pause');
+    const item = await row('pause');
+    expect((await admin('post', `subscribers/${item.id}/renewal-off`, {}, 'viewer')).status).toBe(403);
+    expect((await admin('post', `subscribers/${item.id}/renewal-off`)).body.data).toEqual({ done: true });
+    expect(sub.cancel_at_period_end).toBe(true);
+    expect(lastMail('pause').text).toMatch(/Tedix turned renewal off for you/);
+    expect((await admin('post', `subscribers/${item.id}/renewal-off`)).status).toBe(409);
+    expect((await admin('post', 'subscribers/999999/renewal-off')).status).toBe(404);
+    expect(await attention()).not.toContain('pause');
+    expect((await users('post', `${ids.byadmin}/suspend`, { until: null })).status).toBe(200);
+  });
+
+  it('Stripe down while blocking: blocked at once, and the renewal goes off as soon as Stripe answers', async () => {
+    const { sub } = await buy('outage');
+    stripe.failWrites = true;
+    const r = await users('post', `${ids.outage}/suspend`, { until: null, renewal: 'off' });
+    expect(r.body.data).toMatchObject({ state: 'suspended', renewalWarning: expect.stringMatching(/as soon as Stripe answers/) });
+    expect(sub.cancel_at_period_end).toBe(false);
+    expect(await row('outage')).toMatchObject({ renewalOffPending: true, canTurnOff: false });
+    expect(await attention()).toContain('outage');
+    await events.check();
+    expect(sub.cancel_at_period_end).toBe(false);
+    stripe.failWrites = false;
+    await events.check();
+    expect(sub.cancel_at_period_end).toBe(true);
+    expect(await row('outage')).toMatchObject({ renewalOffPending: false });
+    expect(offs('outage')).toEqual(['off']);
+  });
+
+  it('an open payment page of a blocked account is closed', async () => {
+    const page = (await start('paying', plan.premium)).body.data;
+    await users('post', `${ids.paying}/suspend`, { until: null });
+    expect(stripe.sessions.find((s) => s.form.client_reference_id === page.id).status).toBe('expired');
+    await expect(run('down.sql', DISPUTES)).rejects.toThrow(/nothing was changed/);
   });
 
   it('switched off: no plan and no page, while messages and Premium go on', async () => {

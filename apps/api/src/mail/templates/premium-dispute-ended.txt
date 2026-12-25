@@ -1,0 +1,8 @@
+Hello, {{name}}!
+Your paid Premium has ended
+
+{{detail}}
+
+Your progress stays. If the bank decides otherwise later, your Premium opens again.
+
+If you have a question, contact us at {{websiteLabel}}.
