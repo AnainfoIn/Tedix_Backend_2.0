@@ -57,6 +57,22 @@ export class BillingCatalogueController {
     return { data: await this.catalogue.takeOffSale(admin.id, parseId(id)) };
   }
 
+  @Post('prices/:id/archive')
+  @HttpCode(200)
+  @RequirePermission('manage', 'billing')
+  @ApiOperation({ summary: 'Archive a price IN STRIPE: { code | currentPassword }. Nobody new can buy it, anywhere; its subscribers keep it. 422: on sale, or Stripe refused (the default price of a product); 409: a price change needs it' })
+  async archive(@CurrentAdmin() admin: AuthenticatedAdmin, @Param('id') id: string, @Body() body: Record<string, unknown>) {
+    return { data: await this.catalogue.setArchived(admin.id, parseId(id), true, body ?? {}) };
+  }
+
+  @Post('prices/:id/activate')
+  @HttpCode(200)
+  @RequirePermission('manage', 'billing')
+  @ApiOperation({ summary: 'Make an archived price active again IN STRIPE: { code | currentPassword }. It does not go on sale by itself' })
+  async activate(@CurrentAdmin() admin: AuthenticatedAdmin, @Param('id') id: string, @Body() body: Record<string, unknown>) {
+    return { data: await this.catalogue.setArchived(admin.id, parseId(id), false, body ?? {}) };
+  }
+
   @Post('products/:id/seen')
   @HttpCode(200)
   @RequirePermission('manage', 'billing')

@@ -2,6 +2,7 @@ import { ConflictException, Injectable, NotFoundException, ServiceUnavailableExc
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { baseError, throwIfErrors } from '../../common/validation-error';
+import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
 import { amountText, compareWithPlan, CURRENCIES, factsOf, idOf, StripePrice, StripeProduct, Unsupported, UNSUPPORTED, unsupportedReasons } from '../../app-api/billing/catalogue.rules';
 import { CatalogueSyncService, SyncBusyError } from '../../app-api/billing/catalogue-sync.service';
@@ -23,7 +24,7 @@ interface PriceRow {
 interface PlanRow { id: bigint; name: string; price_cents: number | null; interval: number | null; active: boolean | null; stripe_price_id: string | null; stripe_product_id: string | null; subscriptions: bigint; open_subscriptions: bigint }
 interface RunRow { id: bigint; trigger: string; status: string; started_at: Date; finished_at: Date | null; stats: Record<string, unknown> | null; error: string | null; stale: boolean }
 
-/** Admin > Subscriptions > Products & prices (db change 031). The only thing written to Stripe is a new price (createPrice). */
+/** Admin > Subscriptions > Products & prices (db change 031). Written to Stripe: a new price (createPrice), and whether a price can be used for new purchases (setArchived). */
 @Injectable()
 export class BillingCatalogueService {
   constructor(
@@ -172,6 +173,32 @@ export class BillingCatalogueService {
       }),
     );
     return this.overview();
+  }
+
+  /**
+   * Archives a price in Stripe, or makes it active again. Subscribers keep an archived price. Not while it is on sale, and not while a price
+   * change needs it: a yes that is taken back returns to the old price.
+   */
+  async setArchived(adminId: bigint, id: bigint, archived: boolean, body: Record<string, unknown>) {
+    await this.assertReady();
+    await this.account.confirmIdentity(adminId, body);
+    await this.stripeCall(() =>
+      this.sync.exclusive(async (tx) => {
+        const row = await this.lockPrice(tx, id);
+        if (row.deleted_at || !row.in_catalogue) baseError('This price cannot be changed');
+        if (archived && row.status === 'published') baseError('This price is on sale. Take it off sale first.');
+        if (archived && (await hasDbChange(this.prisma, 'priceChanges'))) {
+          const [used] = await tx.$queryRaw<unknown[]>`
+            SELECT 1 FROM billing_price_changes c WHERE ${id} IN (c.from_price_id, c.to_price_id) AND (c.status = 'running'
+              OR EXISTS (SELECT 1 FROM billing_price_answers r WHERE r.change_id = c.id AND r.status = 'accepted' AND r.effective_at > now())) LIMIT 1`;
+          if (used) throw new ConflictException('A price change still needs this price. Archive it once that is over.');
+        }
+        await this.writer.setPriceActive(row.stripe_id, !archived, randomUUID());
+        await recordAudit(tx, { actor: { type: 'admin', id: adminId }, action: archived ? 'price.archived_in_stripe' : 'price.activated_in_stripe', target: { type: 'billing_price', id } });
+      }),
+    );
+    const read = await this.sync.sync({ type: 'admin', adminId }).then(() => true, () => false);
+    return { read, catalogue: await this.overview() };
   }
 
   /** The admin has looked at what changed in Stripe. */

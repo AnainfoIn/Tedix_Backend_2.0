@@ -121,6 +121,15 @@ export function matchesPrice(s: StripeSubscription, invoice: StripeInvoice | nul
   return null;
 }
 
+/** The first renewal of a subscription bought at `from`: the same day, or the last one of a shorter month (docs.stripe.com/billing/subscriptions/billing-cycle). */
+export function nextRenewal(from: Date, interval: string, count: number): Date {
+  const months = interval === 'year' ? 12 * count : count;
+  const first = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + months, 1, from.getUTCHours(), from.getUTCMinutes(), from.getUTCSeconds()));
+  const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  first.setUTCDate(Math.min(from.getUTCDate(), last));
+  return first;
+}
+
 /** What the student sees. */
 export const SUBSCRIPTION_STATES = ['none', 'processing', 'active', 'renewing', 'cancelling', 'payment_problem', 'checking', 'ended'] as const;
 export type SubscriptionState = (typeof SUBSCRIPTION_STATES)[number];

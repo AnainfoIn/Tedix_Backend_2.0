@@ -49,6 +49,10 @@ const TranslationPage = lazyPage(() => import('./translation/TranslationPage').t
 const LessonsPage = lazyPage(() => import('./lessons/LessonsPage').then((m) => m.LessonsPage));
 const CataloguePage = lazyPage(() => import('./billing/CataloguePage').then((m) => m.CataloguePage));
 const SubscribersPage = lazyPage(() => import('./billing/SubscribersPage').then((m) => m.SubscribersPage));
+const SubscriberPage = lazyPage(() => import('./billing/SubscriberPage').then((m) => m.SubscriberPage));
+const PremiumAccessPage = lazyPage(() => import('./billing/PremiumAccessPage').then((m) => m.PremiumAccessPage));
+const BillingHistoryPage = lazyPage(() => import('./billing/HistoryPage').then((m) => m.HistoryPage));
+const PreviousAppPage = lazyPage(() => import('./billing/PreviousAppPage').then((m) => m.PreviousAppPage));
 const PriceChangesPage = lazyPage(() => import('./billing/PriceChangesPage').then((m) => m.PriceChangesPage));
 const BillingSettingsPage = lazyPage(() => import('./billing/BillingSettingsPage').then((m) => m.BillingSettingsPage));
 const TestAccountsPage = lazyPage(() => import('./billing/TestAccountsPage').then((m) => m.TestAccountsPage));
@@ -136,6 +140,10 @@ export function App() {
         <Route path="/analytics/:page" element={<AnalyticsPage />} />
         <Route path="/billing/catalogue" element={<CataloguePage />} />
         <Route path="/billing/subscribers" element={<SubscribersPage />} />
+        <Route path="/billing/subscribers/:id" element={<SubscriberPage />} />
+        <Route path="/billing/premium" element={<PremiumAccessPage />} />
+        <Route path="/billing/history" element={<BillingHistoryPage />} />
+        <Route path="/billing/previous-app" element={<PreviousAppPage />} />
         <Route path="/billing/price-changes" element={<PriceChangesPage />} />
         <Route path="/billing/settings" element={<BillingSettingsPage />} />
         <Route path="/billing/test-accounts" element={<TestAccountsPage />} />

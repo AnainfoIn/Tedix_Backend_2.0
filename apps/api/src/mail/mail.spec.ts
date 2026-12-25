@@ -27,7 +27,7 @@ describe('email templates', () => {
     }
     if (name === 'email-changed') expect(email.text).toContain('n***w@example.com');
     const cids = email.attachments!.map((a) => a.cid).sort();
-    const hero = ['verify-email', 'premium-active'].includes(name) ? 'tedix-bear-wave' : 'tedix-bear-notes';
+    const hero = ['verify-email', 'premium-active', 'premium-gift'].includes(name) ? 'tedix-bear-wave' : 'tedix-bear-notes';
     expect(cids).toEqual(['tedix-instagram', 'tedix-logo', 'tedix-tiktok', hero].sort()); // no X: its link isn't set
     for (const a of email.attachments!) expect(a.content.subarray(1, 4).toString()).toBe('PNG');
   });

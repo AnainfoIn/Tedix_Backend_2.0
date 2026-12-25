@@ -138,6 +138,13 @@ export class FakeStripe {
       this.customers.push(c);
       return { body: c, status: 200 };
     }
+    if (path.startsWith('prices/')) {
+      const p = this.prices.find((x) => x.id === path.split('/')[1]);
+      if (!p || [...f.keys()].join() !== 'active') return refuse('Only active can be changed here');
+      if (this.products.some((x) => x.default_price === p.id) && f.get('active') === 'false') return refuse('This price cannot be archived because it is the default price of its product.');
+      p.active = f.get('active') === 'true';
+      return { body: p, status: 200 };
+    }
     if (path === 'prices') {
       const n = Number(f.get('unit_amount'));
       if (!Number.isInteger(n) || n <= 0 || !this.products.some((p) => p.id === f.get('product') && p.active)) return refuse('Invalid price');

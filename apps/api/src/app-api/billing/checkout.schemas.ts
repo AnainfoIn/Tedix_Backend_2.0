@@ -14,7 +14,7 @@ export const planSchema = z.object({
 });
 export const plansSchema = z.object({
   available: z.boolean().meta({ description: 'false: buying is switched off; show no plan', example: true }),
-  plans: z.array(planSchema),
+  plans: z.array(planSchema.extend({ renewsAt: z.string().meta({ format: 'date-time', description: 'The first renewal, if bought now: "Automatic renewal: ..."' }) })),
 });
 export const priceChangeSchema = z.object({
   id: z.number().int().meta({ description: 'Send it back with the answer', example: 31 }),
@@ -36,6 +36,7 @@ export const priceAnswerSchema = z.strictObject({
   currency: z.string().length(3).meta({ example: 'EUR' }),
 });
 export const subscriptionSchema = z.object({
+  previousApp: z.boolean().meta({ description: 'Bought in the previous app. Shown and cancelled the same way; `renewsAt` and `endsAt` are days, `plan` can be null, and the card and the invoices are not here', example: false }),
   state: z.enum(SUBSCRIPTION_STATES).meta({
     description: '`none`; `processing`: the first payment is on its way; `active`: it renews; `renewing`: the paid period is over and Stripe has not charged the renewal yet, Premium stays; `cancelling`: renewal is off, Premium until `endsAt`; `payment_problem`: the renewal was refused, see `payment`; `checking`: an admin is looking at it; `ended`',
     example: 'active',
@@ -109,9 +110,9 @@ const PLAN = { id: 2, name: 'Premium', description: null, amount: '19.00', curre
 const CARD = { type: 'card', brand: 'visa', last4: '4242', expiryMonth: 8, expiryYear: 2028, expired: false };
 const PAGE = { id: '5f0c3a52-6c0e-4b51-9a5d-0c4a6f0e8a11', planId: 2, expiresAt: '2026-12-25T15:30:00.000Z' };
 export const CHECKOUT_EXAMPLES = {
-  plans: { available: true, plans: [PLAN] },
-  subscription: { state: 'active', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: '2027-12-25T14:31:00.000Z', endsAt: null, payment: null, disputed: false, priceChange: null, actions: { cancel: true, resume: false, changeCard: true } },
-  cancelled: { state: 'cancelling', plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: null, endsAt: '2027-12-25T14:31:00.000Z', payment: null, disputed: false, priceChange: null, actions: { cancel: false, resume: true, changeCard: true } },
+  plans: { available: true, plans: [{ ...PLAN, renewsAt: '2027-12-25T14:31:00.000Z' }] },
+  subscription: { state: 'active', previousApp: false, plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: '2027-12-25T14:31:00.000Z', endsAt: null, payment: null, disputed: false, priceChange: null, actions: { cancel: true, resume: false, changeCard: true } },
+  cancelled: { state: 'cancelling', previousApp: false, plan: PLAN, startedAt: '2026-12-25T14:31:00.000Z', renewsAt: null, endsAt: '2027-12-25T14:31:00.000Z', payment: null, disputed: false, priceChange: null, actions: { cancel: false, resume: true, changeCard: true } },
   card: { card: CARD },
   cardPage: { url: 'https://checkout.stripe.com/c/setup/cs_test_...', expiresAt: '2026-12-25T15:30:00.000Z' },
   cardConfirmed: { updated: true, card: CARD },

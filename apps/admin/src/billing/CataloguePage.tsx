@@ -52,7 +52,7 @@ const subscriptionsText = (s: Price['subscriptions']) => {
 };
 const Code = ({ children }: { children: string }) => <Box component="code" sx={{ fontSize: 12, bgcolor: 'action.hover', px: 0.75, py: 0.25, borderRadius: 1, wordBreak: 'break-all' }}>{children}</Box>;
 
-/** Subscriptions > Products & prices: what exists in Stripe, and which prices the app sells. In Stripe only a new price is made here, never a change (db change 031). */
+/** Subscriptions > Products & prices: what exists in Stripe, and which prices the app sells. In Stripe a price can be made and archived from here, its amount never changed (db change 031). */
 export function CataloguePage() {
   const notify = useNotify();
   const [data, setData] = useState<Catalogue | null>(null);
@@ -60,6 +60,8 @@ export function CataloguePage() {
   const [busy, setBusy] = useState(false);
   const [publishing, setPublishing] = useState<{ product: Product; price: Price } | null>(null);
   const [copying, setCopying] = useState<{ product: Product; price: Price } | null>(null);
+
+  const [archiving, setArchiving] = useState<{ product: Product; price: Price } | null>(null);
 
   useEffect(() => {
     apiFetch<{ data: Catalogue }>('/billing/catalogue').then((r) => setData(r.data)).catch((e) => setError(errorText(e)));
@@ -104,7 +106,7 @@ export function CataloguePage() {
       {!stripe.configured && <Alert severity="warning" sx={{ mb: 2 }}><AlertTitle>Stripe is not connected</AlertTitle>The server has no usable STRIPE_SECRET_KEY.</Alert>}
       <Section
         title="Stripe"
-        subtitle="Products and prices are read from Stripe. “New amount” creates a price there; nothing that exists is ever changed."
+        subtitle="Products and prices are read from Stripe. “New amount” and “Archive” act in Stripe; an amount that exists is never changed."
         action={<Button variant="contained" startIcon={<SyncIcon />} disabled={busy || !data.ready || !stripe.configured} onClick={read}>{busy ? 'Reading…' : 'Read from Stripe'}</Button>}
       >
         {lastRun?.status === 'failed' && <Alert severity="error" sx={{ mb: 2 }}><AlertTitle>The last reading failed</AlertTitle>{lastRun.error}. The list below is the one from {fmtDateTime(lastRun.lastCompletedAt)}.</Alert>}
@@ -138,7 +140,7 @@ export function CataloguePage() {
           {!product.prices.length && <Muted>No prices.</Muted>}
           <Stack divider={<Divider />} spacing={2}>
             {product.prices.map((p) => (
-              <PriceRow key={p.id} p={p} busy={busy} onPublish={() => setPublishing({ product, price: p })} onNewAmount={product.active && !product.deleted ? () => setCopying({ product, price: p }) : undefined} onTakeOff={() => takeOff(p)} onSeen={() => act(`prices/${p.id}/seen`, 'Marked as seen')} />
+              <PriceRow key={p.id} p={p} busy={busy} onPublish={() => setPublishing({ product, price: p })} onNewAmount={product.active && !product.deleted ? () => setCopying({ product, price: p }) : undefined} onArchive={() => setArchiving({ product, price: p })} onTakeOff={() => takeOff(p)} onSeen={() => act(`prices/${p.id}/seen`, 'Marked as seen')} />
             ))}
           </Stack>
         </Section>
@@ -157,6 +159,7 @@ export function CataloguePage() {
         </Section>
       )}
       {copying && <NewAmountDialog {...copying} mode={stripe.mode} onClose={() => setCopying(null)} onDone={(c, read) => { setData(c); setCopying(null); notify(read ? 'Created in Stripe. It is not on sale yet.' : 'Created in Stripe. Press “Read from Stripe” to see it.', { type: 'success' }); }} />}
+      {archiving && <ArchiveDialog {...archiving} mode={stripe.mode} onClose={() => setArchiving(null)} onDone={(c, read) => { setData(c); setArchiving(null); notify(read ? 'Done in Stripe' : 'Done in Stripe. Press “Read from Stripe” to see it.', { type: 'success' }); }} />}
       {publishing && <PublishDialog {...publishing} mode={stripe.mode} onClose={() => setPublishing(null)} onDone={(c) => { setData(c); setPublishing(null); notify('On sale', { type: 'success' }); }} />}
     </Page>
   );
@@ -173,7 +176,7 @@ function Attention({ code, busy, onSeen }: { code: string; busy: boolean; onSeen
   return <Tooltip title="Click × when you have looked at it"><Chip size="small" color="warning" label={ATTENTION[code] ?? code} onDelete={busy ? undefined : onSeen} /></Tooltip>;
 }
 
-function PriceRow({ p, busy, onPublish, onNewAmount, onTakeOff, onSeen }: { p: Price; busy: boolean; onPublish: () => void; onNewAmount?: () => void; onTakeOff: () => void; onSeen: () => void }) {
+function PriceRow({ p, busy, onPublish, onNewAmount, onArchive, onTakeOff, onSeen }: { p: Price; busy: boolean; onPublish: () => void; onNewAmount?: () => void; onArchive: () => void; onTakeOff: () => void; onSeen: () => void }) {
   const details = [
     p.nickname && `Note: ${p.nickname}`, p.isDefault && 'Default price of the product', p.lookupKey && `Lookup key: ${p.lookupKey}`, p.otherCurrencies.length > 0 && `Also in ${p.otherCurrencies.join(', ').toUpperCase()}`,
     p.trialPeriodDays && `Trial of ${p.trialPeriodDays} days set in Stripe`, p.taxBehavior === 'exclusive' && 'Tax is added on top', p.taxBehavior === 'inclusive' && 'Tax included', p.createdAt && `Created ${fmtDate(p.createdAt)}`,
@@ -196,6 +199,7 @@ function PriceRow({ p, busy, onPublish, onNewAmount, onTakeOff, onSeen }: { p: P
         </Box>
         <Stack direction="row" spacing={1} alignItems="flex-start" sx={{ flexShrink: 0 }}>
           {onNewAmount && p.amount !== null && !!p.unitAmount && !p.unsupported.length && !p.deleted && <Button size="small" disabled={busy} onClick={onNewAmount}>New amount</Button>}
+          {p.status !== 'published' && !p.deleted && !p.inline && <Button size="small" color="inherit" disabled={busy} onClick={onArchive}>{p.active ? 'Archive' : 'Make active'}</Button>}
           {p.status === 'published' ? <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={onTakeOff}>Take off sale</Button> : p.canPublish && <Button size="small" variant="outlined" disabled={busy} onClick={onPublish}>Put on sale</Button>}
         </Stack>
       </Stack>
@@ -296,6 +300,47 @@ function NewAmountDialog({ product, price, mode, onClose, onDone }: { product: P
       <DialogActions>
         <Button onClick={onClose} disabled={busy}>Cancel</Button>
         <Button variant="contained" onClick={save} disabled={busy || !secret || !typed}>Create in Stripe</Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+/** Archiving stops new sales everywhere, the old app included. Subscribers keep the price. */
+function ArchiveDialog({ product, price, mode, onClose, onDone }: { product: Product; price: Price; mode: 'live' | 'test' | null; onClose: () => void; onDone: (c: Catalogue, read: boolean) => void }) {
+  const [twoFactor, setTwoFactor] = useState(!!getSession()?.admin.twoFactorEnabled);
+  const [secret, setSecret] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const { data } = await apiFetch<{ data: { read: boolean; catalogue: Catalogue } }>(`/billing/prices/${price.id}/${price.active ? 'archive' : 'activate'}`, { method: 'POST', body: JSON.stringify(twoFactor ? { code: secret } : { currentPassword: secret }) });
+      onDone(data.catalogue, data.read);
+    } catch (e) {
+      const errors = e instanceof ApiError ? (e.body as { errors?: Record<string, unknown> } | null)?.errors : undefined;
+      if (errors?.code) setTwoFactor(true);
+      if (errors?.currentPassword) setTwoFactor(false);
+      setSecret('');
+      setError(errorText(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
+      <DialogTitle>{price.active ? 'Archive in Stripe' : 'Make active in Stripe'}</DialogTitle>
+      <DialogContent>
+        <Typography variant="h6">{product.name}: {amountOf(price)} {period(price)}</Typography>
+        <Typography variant="body2" color="text.secondary">{mode === 'live' ? 'Live mode.' : 'Test mode.'} {price.active ? 'Nobody new can buy this price, in the old app either. Its subscribers keep it and go on paying it.' : 'It can be used again. It is not on sale in the app until you put it on sale.'}</Typography>
+        <TextField
+          fullWidth margin="normal" autoComplete={twoFactor ? 'one-time-code' : 'current-password'} type={twoFactor ? 'text' : 'password'} label={twoFactor ? 'Code from your authenticator app' : 'Your password'} value={secret}
+          onChange={(e) => setSecret(e.target.value)}
+        />
+        {error && <Alert severity="error">{error}</Alert>}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose} disabled={busy}>Cancel</Button>
+        <Button variant="contained" onClick={save} disabled={busy || !secret}>{price.active ? 'Archive' : 'Make active'}</Button>
       </DialogActions>
     </Dialog>
   );

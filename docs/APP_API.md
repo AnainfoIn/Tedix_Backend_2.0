@@ -583,6 +583,7 @@ and decisions in `billing_audit_log`.
 | `GET /admin/api/billing/catalogue` | The page: products, prices, reasons, numbers of subscriptions, the old plans |
 | `POST /admin/api/billing/catalogue/sync` | Read now |
 | `POST /admin/api/billing/prices/{id}/publish`, `/take-off-sale` | On sale, off sale (Tedix only) |
+| `POST /admin/api/billing/prices/{id}/archive`, `/activate` `{currentPassword \| code}` | **In Stripe**: archive a price, or make it active again. Its subscribers keep it. Refused while it is on sale or a price change needs it, and by Stripe for the default price of a product |
 | `POST /admin/api/billing/products/{id}/seen`, `/prices/{id}/seen` | Clear a "changed in Stripe" mark |
 
 The old Admin pages of plans and user subscriptions are read-only now, and for the Admin role only: creating or switching off a plan there changed
@@ -595,12 +596,17 @@ Off until `BILLING_CHECKOUT_ENABLED=true`, both Stripe settings are there and an
 
 | Call | What it does |
 | --- | --- |
-| `GET /billing/plans` | `available`, and the plans this student can buy: `id`, `name`, `amount`, `currency`, `interval`, `free`, `testAccountsOnly` |
+| `GET /billing/plans` | `available`, and the plans this student can buy: `id`, `name`, `amount`, `currency`, `interval`, `free`, `testAccountsOnly`, `renewsAt` (the first renewal, if bought now) |
 | `POST /me/subscription/checkout` `{planId, confirmAlreadyPremium?}` | A payment page: send the browser to `url`. Again: the same page while it is open (one hour). `409 SUBSCRIPTION_EXISTS`, `CHECKOUT_PROCESSING`, `PAYMENT_DISPUTED`, `ALREADY_PREMIUM` (tell the student, then `confirmAlreadyPremium: true`), `404 PLAN_NOT_AVAILABLE`, `502 STRIPE_UNAVAILABLE`, `503 CHECKOUT_NOT_AVAILABLE` |
 | `GET /me/subscription/checkout/{id}` | After the page: `status` `open`, `processing`, `completed`, `failed`, `expired`, `review` |
 | `GET /me/subscription` | `state` `none`, `processing`, `active`, `renewing`, `cancelling`, `payment_problem`, `checking`, `ended`; `plan`, `startedAt`, `renewsAt`, `endsAt`, `payment`, `disputed`, `priceChange` (a higher price that needs an answer), and `actions` (`cancel`, `resume`, `changeCard`: which buttons to show) |
 | `GET`, `POST /admin/api/billing/settings` `{graceDays}` | The days of the grace period |
-| `GET /admin/api/billing/subscribers` `?page&view=review` | Who bought what, and what needs attention (read-only) |
+| `GET /admin/api/billing/subscribers` `?page&view=review&search&state` | Who bought what, and what needs attention; `search`: email, user name, account number or Stripe id |
+| `GET /admin/api/billing/subscribers/{id}`; `POST .../read`, `.../checked`, `.../renewal-off` `{only?}` | One subscriber: invoices, disputes, what gives Premium, price questions, history. Read it from Stripe now; a second subscription was looked at; renewal off (`only`: not the other one) |
+| `POST /admin/api/billing/messages/retry` | Handle the failed messages of Stripe again |
+| `GET`, `POST /admin/api/billing/premium` `{account, until, reason, another?}`; `POST .../{id}/end` `{reason}` | Who has Paid Premium and why; give a gift (the student gets an email), end a gift or a prize. Never a subscription or `legacy` |
+| `GET /admin/api/billing/history` `?page&search&action` | The audit log: who changed what, before and after |
+| `GET /admin/api/billing/previous-app`; `POST .../compare` | The subscriptions of the previous app; compared with Stripe on request. Read only |
 | `GET`, `POST /admin/api/billing/test-accounts` `{account}`; `POST .../{accountId}/remove` | The accounts that see the prices for test accounts (ZeroTest) |
 
 **What opens Premium**: only what the server reads from Stripe with its own key: the subscription is active, its invoice is paid, and both are exactly the
@@ -665,7 +671,7 @@ A suspended student cannot sign in, so cannot switch a renewal off: **the admin 
 
 **What is written to Stripe**: `StripeWriter` can create a customer (email and account number only), open or close a payment page, and on a subscription
 switch the renewal, set the card, end it, or set another existing price from the next renewal on (only after the student's yes, or to take it back: "A higher
-price for subscribers"). It can create a price when an admin asks for it. It cannot change products, existing prices, amounts, periods, discounts, invoices or refunds.
+price for subscribers"). It can create a price, archive one and make it active again when an admin asks for it. It cannot change products, amounts, periods, discounts or invoices, and it cannot refund.
 
 **Two installations with one Stripe account** (Dev and a laptop): every purchase carries the host of `APP_WEB_URL`, and the others ignore it.
 
@@ -674,7 +680,7 @@ price for subscribers"). It can create a price when an admin asks for it. It can
 **In Stripe** (needs approval, one webhook address per mode): events `product.created`, `product.updated`, `product.deleted`, `price.created`, `price.updated`,
 `price.deleted`, `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`,
 `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`,
-`customer.subscription.resumed`, `invoice.paid`, `invoice.payment_failed`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`,
+`customer.subscription.resumed`, `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`, `invoice.finalization_failed`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`,
 `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`.
 
 ## Living with a subscription
@@ -692,12 +698,20 @@ the sign-in. Stripe is changed first, then read again and saved.
 | `GET /me/subscription/invoices`, `/{id}` | The student's invoices; `{id}` gives fresh links to the invoice and its PDF (never stored: they expire, and whoever has one can open it) |
 
 All answer `404 NO_SUBSCRIPTION` without an open subscription (the invoices: an empty list) and `502 STRIPE_UNAVAILABLE` when Stripe does not answer.
-They work also while buying is switched off. A subscription of the previous app is managed there.
+They work also while buying is switched off.
+
+**Subscriptions of the previous app** (`previous-app.service.ts`) keep their Premium and are shown in `GET /me/subscription` with `previousApp: true`. Only when
+Stripe confirms that the subscription belongs to the student's own customer:
+
+- `cancel` and `resume` switch its renewal in Stripe. The card and the invoices are not here (`409 PREVIOUS_APP_SUBSCRIPTION`).
+- After a paid renewal the old row gets the later `end_date`, and `auto_renewal` follows Stripe. **Never** an earlier end, another status, or
+  `payment_premium` switched off: the previous app goes on reading its own row as before.
+- While one runs, a second one cannot be bought here (`409 SUBSCRIPTION_EXISTS`).
 
 **Deleting the account** (`POST /me/delete`): renewal off first; then `409 PREMIUM_REMAINING` with `errors.until`; tell the student, send `endPremium: true`: the
 subscription ends in Stripe, and only then the account is deleted. An admin can delete it once the subscription has ended.
 
-Not yet: refunds (phase 7).
+Refunds are out of scope: they are made in the Stripe Dashboard. How to check all of this with the real Stripe: docs/STRIPE_TEST_MODE.md.
 
 ## A higher price for subscribers
 

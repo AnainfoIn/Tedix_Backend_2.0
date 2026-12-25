@@ -113,7 +113,7 @@ describeDb('Buying Premium (e2e)', () => {
     await x(`INSERT INTO bx_block_language_options_languages (id, name, language_code, emoji_flag, created_at, updated_at) VALUES (1, 'Romanian', 'ro', 'x', ${now}, ${now})`);
     const students: Array<[string, string, string]> = [
       ['ana', 'false', 'NULL'], ['bob', 'false', 'NULL'], ['tess', 'false', 'NULL'], ['legacy', 'true', 'NULL'], ['late', 'false', 'NULL'], ['lost', 'false', 'NULL'], ['cat', 'false', 'NULL'], ['odd', 'false', 'NULL'], ['dash', 'false', 'NULL'],
-      ['twice', 'false', 'NULL'], ['old', 'true', 'NULL'], ['mine', 'false', "'cus_mine'"], ['stolen', 'false', "'cus_other'"], ['race', 'false', 'NULL'], ['gone', 'false', 'NULL'], ['quiet', 'false', 'NULL'], ['down', 'false', 'NULL'], ['cut', 'false', 'NULL'], ['stay', 'false', 'NULL'], ['refused', 'false', 'NULL'], ['draft', 'false', 'NULL'], ['cards', 'false', 'NULL'], ['leaver', 'false', 'NULL'], ['pair', 'false', 'NULL'], ['zero', 'false', 'NULL'], ['waits', 'false', 'NULL'], ['grace', 'false', 'NULL'], ['fooled', 'false', 'NULL'], ['nograce', 'false', 'NULL'], ['mixed', 'true', 'NULL'], ['never', 'false', 'NULL'], ['asked', 'false', 'NULL'], ['won', 'false', 'NULL'], ['lost2', 'false', 'NULL'], ['part', 'false', 'NULL'], ['older', 'true', 'NULL'], ['missed', 'false', 'NULL'], ['blocked', 'false', 'NULL'], ['pause', 'false', 'NULL'], ['outage', 'false', 'NULL'], ['paying', 'false', 'NULL'], ['byadmin', 'false', 'NULL'], ['yes', 'false', 'NULL'], ['no', 'false', 'NULL'], ['silent', 'false', 'NULL'], ['minds', 'false', 'NULL'], ['pdown', 'false', 'NULL'], ['near', 'false', 'NULL'], ['pfight', 'false', 'NULL'], ['keep1', 'false', 'NULL'], ['keep2', 'false', 'NULL'], ['pstop', 'false', 'NULL'], ['pmail', 'false', 'NULL'], ['mutt', 'false', 'NULL'],
+      ['twice', 'false', 'NULL'], ['old', 'true', 'NULL'], ['mine', 'false', "'cus_mine'"], ['stolen', 'false', "'cus_other'"], ['race', 'false', 'NULL'], ['gone', 'false', 'NULL'], ['quiet', 'false', 'NULL'], ['down', 'false', 'NULL'], ['cut', 'false', 'NULL'], ['stay', 'false', 'NULL'], ['refused', 'false', 'NULL'], ['draft', 'false', 'NULL'], ['cards', 'false', 'NULL'], ['leaver', 'false', 'NULL'], ['pair', 'false', 'NULL'], ['zero', 'false', 'NULL'], ['waits', 'false', 'NULL'], ['grace', 'false', 'NULL'], ['fooled', 'false', 'NULL'], ['nograce', 'false', 'NULL'], ['mixed', 'true', 'NULL'], ['never', 'false', 'NULL'], ['asked', 'false', 'NULL'], ['won', 'false', 'NULL'], ['lost2', 'false', 'NULL'], ['part', 'false', 'NULL'], ['older', 'true', 'NULL'], ['missed', 'false', 'NULL'], ['blocked', 'false', 'NULL'], ['pause', 'false', 'NULL'], ['outage', 'false', 'NULL'], ['paying', 'false', 'NULL'], ['byadmin', 'false', 'NULL'], ['yes', 'false', 'NULL'], ['no', 'false', 'NULL'], ['silent', 'false', 'NULL'], ['minds', 'false', 'NULL'], ['pdown', 'false', 'NULL'], ['near', 'false', 'NULL'], ['pfight', 'false', 'NULL'], ['keep1', 'false', 'NULL'], ['keep2', 'false', 'NULL'], ['pstop', 'false', 'NULL'], ['pmail', 'false', 'NULL'], ['mutt', 'false', 'NULL'], ['rails', 'true', "'cus_rails'"], ['rgift', 'true', "'cus_rgift'"], ['rfake', 'true', "'cus_rfake'"], ['gifted', 'false', 'NULL'], ['pair2', 'false', 'NULL'],
     ];
     for (const [who, paid, customer] of students) {
       const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, payment_premium, stripe_id, created_at, updated_at)
@@ -162,7 +162,7 @@ describeDb('Buying Premium (e2e)', () => {
     stripe.failWrites = false;
     stripe.sessionAmount = null;
     // The only things ever written to Stripe (customers/<id>: a deleted account's email is cleared).
-    for (const w of stripe.writes) expect(w).toMatch(/^(POST (customers(\/cus_\d+)?|checkout\/sessions|prices|checkout\/sessions\/cs_test_\d+\/expire|subscriptions\/sub_\d+)|DELETE subscriptions\/sub_\d+)$/);
+    for (const w of stripe.writes) expect(w).toMatch(/^(POST (customers(\/cus_\d+)?|checkout\/sessions|prices|prices\/price_\w+|checkout\/sessions\/cs_test_\d+\/expire|subscriptions\/sub_\d+)|DELETE subscriptions\/sub_\d+)$/);
     // Never an amount, a period or a discount; a price only as a whole, without charging anything now.
     for (const [, sent] of stripe.changes) expect(decodeURIComponent(sent)).toMatch(/^(cancel_at_period_end=(true|false)|default_payment_method=pm_\d+|DELETE|items\[0\]\[id\]=si_sub_\d+&items\[0\]\[price\]=price_\w+&items\[0\]\[quantity\]=1&proration_behavior=none(&cancel_at_period_end=false)?)$/);
   });
@@ -170,7 +170,7 @@ describeDb('Buying Premium (e2e)', () => {
   it('before db change 032: nothing can be bought and nothing is sent to Stripe', async () => {
     expect(await data('ana', '/billing/plans')).toEqual({ available: false, plans: [] });
     expect((await start('ana', 1)).body.code).toBe('CHECKOUT_NOT_AVAILABLE');
-    expect(await subscription('ana')).toEqual({ state: 'none', plan: null, startedAt: null, renewsAt: null, endsAt: null, payment: null, disputed: false, priceChange: null, actions: { cancel: false, resume: false, changeCard: false } });
+    expect(await subscription('ana')).toEqual({ state: 'none', plan: null, startedAt: null, renewsAt: null, endsAt: null, payment: null, disputed: false, previousApp: false, priceChange: null, actions: { cancel: false, resume: false, changeCard: false } });
     expect((await post('ana', '/me/subscription/cancel')).body.code).toBe('NO_SUBSCRIPTION');
     expect(await data('ana', '/me/subscription/invoices')).toEqual({ invoices: [] });
     expect((await admin('get', 'subscribers')).body.data).toMatchObject({ ready: false });
@@ -212,7 +212,7 @@ describeDb('Buying Premium (e2e)', () => {
       expect(r.status).toBe(200);
     }
     const PREMIUM = { id: plan.premium, name: 'Premium', description: null, amount: '19.00', currency: 'EUR', interval: 'year', intervalCount: 1, free: false, testAccountsOnly: false };
-    expect((await data('tess', '/billing/plans')).plans).toEqual([PREMIUM]);
+    expect((await data('tess', '/billing/plans')).plans).toMatchObject([PREMIUM]);
     expect((await start('tess', plan.zero)).body.code).toBe('PLAN_NOT_AVAILABLE');
 
     expect((await admin('post', 'test-accounts', { account: 'nobody' })).body.errors).toHaveProperty('account');
@@ -221,7 +221,7 @@ describeDb('Buying Premium (e2e)', () => {
     expect((await admin('post', 'test-accounts', { account: ' TESS@tedix.test ' })).body.data.items).toMatchObject([{ accountId: ids.tess, userName: 'tess', addedBy: 'admin@tedix.test', hasTestSubscription: false }]);
     expect((await admin('post', 'test-accounts', { account: 'tess' })).status).toBe(409);
     expect((await data('tess', '/billing/plans')).plans).toMatchObject([PREMIUM, { id: plan.zero, name: 'ZeroTest', amount: '0.00', free: true, testAccountsOnly: true }]);
-    expect((await data('ana', '/billing/plans')).plans).toEqual([PREMIUM]);
+    expect((await data('ana', '/billing/plans')).plans).toMatchObject([PREMIUM]);
     expect(stripe.writes).toEqual([]);
   });
 
@@ -1306,6 +1306,200 @@ describeDb('Buying Premium (e2e)', () => {
     expect((await subscription('keep1')).plan.amount).toBe('19.00');
     // Nothing of a card, a link or a key is kept with the answers.
     expect(JSON.stringify(await q('SELECT row_to_json(r)::text AS r FROM billing_price_answers r'))).not.toMatch(/SECRET|https?:|@|cus_|pm_/);
+  });
+
+  // ------------------------------------------------------------------ subscriptions of the previous (Rails) app
+
+  const sellInRails = async (who: string, o: { customer?: string; days?: number; stripeId?: string } = {}) => {
+    const s = stripe.buy(o.customer ?? `cus_${who}`, 'price_premium', {});
+    const end = new Date(Date.now() + (o.days ?? 300) * DAY * 1000);
+    Object.assign(s.items.data[0], { current_period_end: Math.floor(end.getTime() / 1000), current_period_start: Math.floor(end.getTime() / 1000) - 365 * DAY });
+    await x(`INSERT INTO bx_block_stripe_integration_subscriptions (plan_id, account_id, active, auto_renewal, stripe_id, status, start_date, end_date, created_at, updated_at)
+      VALUES (8, ${ids[who]}, true, true, '${o.stripeId ?? s.id}', 'active', CURRENT_DATE, '${end.toISOString().slice(0, 10)}', ${now}, ${now})`);
+    return s;
+  };
+  const railsRow = async (who: string) => (await q(`SELECT status, auto_renewal, end_date::text AS end_date FROM bx_block_stripe_integration_subscriptions WHERE account_id = ${ids[who]} ORDER BY id DESC LIMIT 1`))[0];
+  const paidFlag = async (who: string) => (await q(`SELECT payment_premium AS p FROM accounts WHERE id = ${ids[who]}`))[0].p;
+
+  it('a Rails subscriber: sees it, keeps Premium, cannot buy a second one, and can switch the renewal off and on', async () => {
+    await x(`INSERT INTO bx_block_stripe_integration_plans (id, name, price_cents, interval, interval_count, active, stripe_price_id, stripe_product_id, created_at, updated_at) VALUES (8, 'Premium', 19, 1, 1, true, 'price_premium', 'prod_premium', ${now}, ${now}) ON CONFLICT (id) DO UPDATE SET stripe_price_id = 'price_premium'`);
+    stripe.prices.find((p) => p.id === 'price_premium').active = true;
+    const s = await sellInRails('rails');
+    const seen = await subscription('rails');
+    expect(seen).toMatchObject({ state: 'active', previousApp: true, plan: { name: 'Premium', amount: '19.00' }, actions: { cancel: true, resume: false, changeCard: false } });
+    expect(seen.renewsAt.slice(0, 10)).toBe((await railsRow('rails')).end_date);
+    expect((await start('rails', plan.p25, { confirmAlreadyPremium: true })).body.code).toBe('SUBSCRIPTION_EXISTS');
+
+    const end = (await railsRow('rails')).end_date;
+    expect((await post('rails', '/me/subscription/cancel')).body.data).toMatchObject({ state: 'cancelling', previousApp: true, actions: { cancel: false, resume: true } });
+    expect(s.cancel_at_period_end).toBe(true);
+    expect(await railsRow('rails')).toEqual({ status: 'active', auto_renewal: false, end_date: end });
+    expect(await premium('rails')).toMatchObject({ tier: 'paid' });
+    expect(lastMail('rails').text).toMatch(/What you paid for stays yours until .*Nothing more will be charged/);
+    const mails = mail.sent.length;
+    await post('rails', '/me/subscription/cancel');
+    expect(mail.sent.length).toBe(mails);
+    expect((await post('rails', '/me/subscription/resume')).body.data.state).toBe('active');
+    expect([s.cancel_at_period_end, (await railsRow('rails')).auto_renewal]).toEqual([false, true]);
+  });
+
+  it('a Rails subscription that is not in this Stripe account, or of another customer, is never changed', async () => {
+    const foreign = await sellInRails('rfake', { customer: 'cus_stranger' });
+    expect((await subscription('rfake')).state).toBe('active');
+    for (const what of ['cancel', 'resume']) expect((await post('rfake', `/me/subscription/${what}`)).body.code).toBe('PREVIOUS_APP_SUBSCRIPTION');
+    await message('customer.subscription.updated', foreign.id);
+    expect(foreign.cancel_at_period_end).toBe(false);
+    expect((await railsRow('rfake')).auto_renewal).toBe(true);
+    expect(await premium('rfake')).toMatchObject({ tier: 'paid' });
+  });
+
+  it('Rails switched off: a renewal is confirmed with Stripe and moves the end later, never earlier; nothing ever takes the Premium away', async () => {
+    const s = await sellInRails('rgift', { days: 0 });
+    // With a gift the account is counted from its records, so a missed renewal would end Premium.
+    expect((await admin('post', 'premium', { account: 'rgift@tedix.test', until: new Date(Date.now() + 2 * DAY * 1000).toISOString().slice(0, 10), reason: 'Test gift' })).status).toBe(200);
+    const before = (await railsRow('rgift')).end_date;
+    stripe.renewalWaits(s);
+    await message('customer.subscription.updated', s.id);
+    expect((await railsRow('rgift')).end_date).toBe(before);
+    stripe.settle(s);
+    await message('invoice.paid', s.latest_invoice);
+    const later = (await railsRow('rgift')).end_date;
+    expect(later).toBe(new Date(periodEnd(s)).toISOString().slice(0, 10));
+    expect(later > before).toBe(true);
+    // A message that never came: found by the regular check.
+    await x(`UPDATE bx_block_stripe_integration_subscriptions SET end_date = CURRENT_DATE - 1 WHERE account_id = ${ids.rgift}`);
+    await events.check();
+    expect((await railsRow('rgift')).end_date).toBe(later);
+    expect(await premium('rgift')).toMatchObject({ tier: 'paid', paid: { sources: ['subscription', 'gift'] } });
+
+    // Over in Stripe: no longer renews, but the end, the status and the Premium of the student stay as Rails leaves them.
+    const r = stripe.subscriptions.find((i) => i.customer === 'cus_rails');
+    const end = (await railsRow('rails')).end_date;
+    Object.assign(r, { status: 'canceled', ended_at: 1 });
+    await message('customer.subscription.deleted', r.id);
+    expect(await railsRow('rails')).toEqual({ status: 'active', auto_renewal: false, end_date: end });
+    await x(`UPDATE bx_block_stripe_integration_subscriptions SET end_date = CURRENT_DATE - 5 WHERE account_id = ${ids.rails}`);
+    await events.check();
+    await app.get(PremiumGrantsService).syncDue();
+    expect([await paidFlag('rails'), (await premium('rails')).tier]).toEqual([true, 'paid']);
+  });
+
+  it('Admin compares them with Stripe: it shows what is different and corrects nothing', async () => {
+    const rows = await q('SELECT * FROM bx_block_stripe_integration_subscriptions ORDER BY id');
+    const writes = stripe.writes.length;
+    const r = (await admin('post', 'previous-app/compare')).body.data;
+    const of = (who: string) => r.items.find((i: any) => i.userName === who);
+    expect(of('rgift')).toMatchObject({ premium: true, problems: [], stripe: { status: 'active', amount: '19.00' } });
+    expect(of('rails').problems[0]).toMatch(/Stripe says "canceled"/);
+    expect(of('rfake').problems[0]).toMatch(/Not found in this Stripe account/);
+    expect(r.mode).toBe('test');
+    expect([stripe.writes.length, await q('SELECT * FROM bx_block_stripe_integration_subscriptions ORDER BY id')]).toEqual([writes, rows]);
+    expect((await admin('get', 'previous-app')).body.data.items.length).toBe(r.items.length);
+    // Premium from before only: a purchase or a gift here also sets payment_premium.
+    const [{ n }] = await q<{ n: bigint }>(`SELECT COUNT(*) AS n FROM accounts a WHERE payment_premium AND status IS DISTINCT FROM 2 AND EXISTS (SELECT 1 FROM premium_grants g WHERE g.account_id = a.id AND g.source = 'subscription' AND g.ended_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM premium_grants g WHERE g.account_id = a.id AND g.source = 'legacy')`);
+    const [{ all }] = await q<{ all: bigint }>('SELECT COUNT(*) AS all FROM accounts WHERE payment_premium AND status IS DISTINCT FROM 2');
+    expect(Number(n)).toBeGreaterThan(0);
+    expect(r.legacyPremium).toBeLessThanOrEqual(Number(all) - Number(n));
+    for (const url of ['previous-app', 'premium', 'history']) expect((await admin('get', url, {}, 'viewer')).status).toBe(403);
+  });
+
+  // ------------------------------------------------------------------ the rest of Admin
+
+  it('gifts: given with a reason and an end, told to the student, ended by an admin; a subscription and legacy Premium are not touched', async () => {
+    const day = (n: number) => new Date(Date.now() + n * DAY * 1000).toISOString().slice(0, 10);
+    const ok = { account: 'gifted', until: day(30), reason: 'Winner of the school day' };
+    for (const bad of [{ account: 'nobody' }, { account: '' }, { until: day(-2) }, { until: '2027-02-31' }, { until: 'soon' }, { until: undefined }, { until: '2099-01-01' }, { reason: 'x' }]) expect([bad, (await admin('post', 'premium', { ...ok, ...bad })).status]).toEqual([bad, 422]);
+    expect((await admin('post', 'premium', ok, 'viewer')).status).toBe(403);
+    expect((await admin('post', 'premium', ok)).status).toBe(200);
+    expect(await premium('gifted')).toMatchObject({ tier: 'paid', paid: { sources: ['gift'], until: `${day(30)}T23:59:59.000Z` } });
+    expect(lastMail('gifted').text).toMatch(/a gift from Tedix\. You pay nothing and nothing renews/);
+    expect((await admin('post', 'premium', ok)).status).toBe(409);
+    const items = (await admin('get', 'premium?search=gifted')).body.data.items;
+    expect(items).toMatchObject([{ userName: 'gifted', source: 'gift', state: 'active', canEnd: true, reason: ok.reason }]);
+    expect((await admin('post', `premium/${items[0].id}/end`, {})).status).toBe(422);
+    expect((await admin('post', `premium/${items[0].id}/end`, { reason: 'Given by mistake' })).status).toBe(200);
+    expect((await premium('gifted')).tier).toBe('freemium');
+    expect((await admin('post', `premium/${items[0].id}/end`, { reason: 'Given by mistake' })).status).toBe(409);
+    for (const source of ['subscription', 'legacy']) {
+      const [g] = (await admin('get', `premium?source=${source}`)).body.data.items;
+      expect([source, g.source, g.canEnd, (await admin('post', `premium/${g.id}/end`, { reason: 'Not allowed' })).status]).toEqual([source, source, false, 409]);
+    }
+    expect((await admin('post', 'premium/999999/end', { reason: 'Nothing there' })).status).toBe(404);
+  });
+
+  it('one subscriber: everything about it, search and filter, read again from Stripe, and the history', async () => {
+    const list = async (query: string) => (await admin('get', `subscribers?${query}`)).body.data.items.map((i: any) => i.userName);
+    expect(await list('search=pstop')).toEqual(['pstop']);
+    expect(await list(`search=${subs.yes.id}`)).toEqual(['yes']);
+    expect(await list('search=%25')).toEqual([]);
+    expect(await list('state=constructor')).toEqual(await list(''));
+    expect(await list('state=payment_problem&search=yes')).toEqual([]);
+    const id = (await admin('get', 'subscribers?search=yes@')).body.data.items[0].id;
+    const one = (await admin('get', `subscribers/${id}`)).body.data;
+    expect(one).toMatchObject({ subscription: { userName: 'yes', plan: { amount: '25.00' } }, premium: { tier: 'paid', sources: [{ source: 'subscription', active: true }] }, priceQuestions: [{ status: 'accepted', newAmount: '25.00' }] });
+    expect(one.invoices.map((i: any) => i.amount)).toEqual(['25.00', '19.00']);
+    expect(one.history.map((h: any) => h.action)).toEqual(expect.arrayContaining(['price_change.accepted', 'checkout.opened']));
+    expect(JSON.stringify(one)).not.toMatch(/SECRET|https?:|4242/);
+    expect((await admin('get', 'subscribers/999999')).status).toBe(404);
+    expect((await admin('post', `subscribers/${id}/read`, {}, 'viewer')).status).toBe(403);
+    expect((await admin('post', `subscribers/${id}/read`)).status).toBe(200);
+    stripe.fail = { path: 'subscriptions', status: 500 };
+    expect((await admin('post', `subscribers/${id}/read`)).status).toBe(422);
+    stripe.fail = null;
+    const history = (await admin('get', 'history?search=yes@&action=price_change')).body.data;
+    expect(history.items.map((h: any) => h.action)).toEqual(['price_change.applied', 'price_change.accepted', 'price_change.asked']);
+    expect(history.items[1]).toMatchObject({ by: 'student', email: 'yes@tedix.test' });
+  });
+
+  it('two subscriptions by mistake: the admin stops exactly one, and marks it as looked at', async () => {
+    await admin('post', `prices/${plan.p25}/publish`, { audience: 'everyone', currentPassword: 'secret123', seen: { unitAmount: 2500, currency: 'eur', interval: 'year', intervalCount: 1 } });
+    const r = await start('pair2', plan.p25);
+    const first = stripe.pay(await sessionOf(r.body.data.id));
+    await status('pair2', r.body.data.id);
+    const second = stripe.buy(first.customer, 'price_25', first.metadata);
+    await message('customer.subscription.created', second.id);
+    const rows = (await admin('get', 'subscribers?search=pair2')).body.data.items;
+    const dup = rows.find((i: any) => i.stripeId === second.id);
+    expect(dup.review.code).toBe('duplicate');
+    expect((await admin('post', `subscribers/${dup.id}/renewal-off`, { only: true })).body.data).toEqual({ done: true });
+    expect([first.cancel_at_period_end, second.cancel_at_period_end]).toEqual([false, true]);
+    expect((await admin('post', `subscribers/${dup.id}/checked`)).status).toBe(200);
+    await message('customer.subscription.updated', second.id);
+    expect(await attention()).not.toContain('pair2');
+    expect((await admin('post', `subscribers/${rows.find((i: any) => i.stripeId === first.id).id}/checked`)).status).toBe(409);
+  });
+
+  it('archiving a price in Stripe: only off sale and when no price change needs it; its subscribers keep it', async () => {
+    const pw = { currentPassword: 'secret123' };
+    expect((await admin('post', `prices/${plan.p25}/archive`, pw)).status).toBe(422);
+    expect((await admin('post', `prices/${plan.premium}/archive`, pw)).status).toBe(409);
+    const month = (await admin('get', 'catalogue')).body.data.products.flatMap((p: any) => p.prices).find((p: any) => p.stripeId === 'price_month');
+    expect((await admin('post', `prices/${month.id}/archive`, {})).status).toBe(422);
+    expect((await admin('post', `prices/${month.id}/archive`, pw, 'viewer')).status).toBe(403);
+    expect((await admin('post', `prices/${month.id}/archive`, pw)).status).toBe(200);
+    expect(stripe.prices.find((p) => p.id === 'price_month').active).toBe(false);
+    expect((await admin('post', `prices/${month.id}/activate`, pw)).body.data.catalogue.products.flatMap((p: any) => p.prices).find((p: any) => p.id === month.id)).toMatchObject({ active: true, status: expect.not.stringMatching('published') });
+  });
+
+  it('messages that failed are handled again when the admin asks; the bank asking to confirm a renewal is a payment problem', async () => {
+    const s = subs.yes;
+    stripe.renewalWaits(s);
+    stripe.refuse(s);
+    await message('invoice.payment_action_required', s.latest_invoice);
+    expect(await subscription('yes')).toMatchObject({ state: 'payment_problem', payment: { invoiceId: expect.any(Number) } });
+    stripe.settle(s);
+    await message('invoice.paid', s.latest_invoice, 'evt_late');
+    await x(`UPDATE billing_events SET status = 'failed' WHERE stripe_event_id = 'evt_late'`);
+    expect((await admin('get', 'subscribers')).body.data.failedMessages).toBeGreaterThan(0);
+    expect((await admin('post', 'messages/retry', {}, 'viewer')).status).toBe(403);
+    expect((await admin('post', 'messages/retry')).body.data.left).toBe(0);
+    expect((await admin('get', 'subscribers')).body.data.failedMessages).toBe(0);
+  });
+
+  it('the plan says when it would renew first', async () => {
+    const [p] = (await data('mutt', '/billing/plans')).plans;
+    expect(new Date(p.renewsAt).getTime() - Date.now()).toBeGreaterThan(364 * DAY * 1000);
   });
 
   it('switched off: no plan and no page, while messages and Premium go on', async () => {

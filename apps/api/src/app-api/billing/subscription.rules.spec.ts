@@ -1,4 +1,4 @@
-import { accessOf, cancelHow, cardOf, checkoutLocale, disputeStage, matchesPrice, RENEWAL_CHECK_MS, RENEWAL_WAIT_MS, resumable, stateOf, StripeInvoice, StripeSubscription, takesPaymentBack } from './subscription.rules';
+import { accessOf, cancelHow, cardOf, checkoutLocale, disputeStage, matchesPrice, nextRenewal, RENEWAL_CHECK_MS, RENEWAL_WAIT_MS, resumable, stateOf, StripeInvoice, StripeSubscription, takesPaymentBack } from './subscription.rules';
 import { encodeForm, StripeWriter } from './stripe-writer';
 import { PRICE } from './catalogue.rules.fixture';
 
@@ -113,6 +113,13 @@ describe('renewal off and on', () => {
   });
 });
 
+describe('the first renewal', () => {
+  it('is the same day, or the last one of a shorter month', () => {
+    const of = (from: string, i: string, n = 1) => nextRenewal(new Date(from), i, n).toISOString();
+    expect([of('2027-01-31T10:00:00Z', 'month'), of('2028-02-29T10:00:00Z', 'year'), of('2026-12-24T21:06:00Z', 'month'), of('2026-11-30T00:00:00Z', 'month', 3)]).toEqual(['2027-02-28T10:00:00.000Z', '2029-02-28T10:00:00.000Z', '2027-01-24T21:06:00.000Z', '2027-02-28T00:00:00.000Z']);
+  });
+});
+
 describe('bank disputes', () => {
   it('knows every state of docs.stripe.com/api/disputes/object, and treats a new one as open', () => {
     const stages = { warning_needs_response: 'question', warning_under_review: 'question', warning_closed: 'question', needs_response: 'open', under_review: 'open', appeal_needs_response: 'lost', appeal_under_review: 'lost', lost: 'lost', won: 'won', prevented: 'prevented', something_new: 'open' };
@@ -146,6 +153,7 @@ describe('StripeWriter', () => {
     for (const change of [{ items: [] }, { cancel_at_period_end: true, proration_behavior: 'none' }, { cancel_at: 1 }, {}]) await expect(writer.updateSubscription('sub_1', change as never, 'k')).rejects.toThrow('Not an allowed change');
     await expect(writer.updateSubscription('../prices/price_1', { cancel_at_period_end: true }, 'k')).rejects.toThrow('Not an allowed change');
     for (const change of [{ itemId: 'si_1', priceId: 'prod_1' }, { itemId: '', priceId: 'price_1' }, { itemId: 'si_1&x=1', priceId: 'price_1' }]) await expect(writer.setPrice('sub_1', change, 'k')).rejects.toThrow('Not an allowed change');
+    await expect(writer.setPriceActive('price_1/x', false, 'k')).rejects.toThrow('Not a price');
     await expect(writer.cancelSubscription('sub_1/x')).rejects.toThrow('Not a subscription');
     expect(calls).toBe(0);
   });

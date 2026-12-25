@@ -1,5 +1,5 @@
 import { ConflictException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { throwIfErrors } from '../../common/validation-error';
+import { baseError, throwIfErrors } from '../../common/validation-error';
 import { AppEnv } from '../../config/env';
 import { APP_ENV } from '../../config/env.module';
 import { Prisma } from '@prisma/client';
@@ -8,9 +8,19 @@ import { amountText } from '../../app-api/billing/catalogue.rules';
 import { SubscriptionSyncService } from '../../app-api/billing/subscription-sync.service';
 import { SubscriptionManageService } from '../../app-api/billing/subscription-manage.service';
 import { DEFAULT_GRACE_DAYS, disputeStage, isOpen, MAX_GRACE_DAYS, OPEN_STATUSES, Review, REVIEW, stateOf } from '../../app-api/billing/subscription.rules';
+import { StripeEventsService } from '../../app-api/billing/stripe-events.service';
+import { StripeReadError } from '../../app-api/billing/stripe-reader';
 import { recordAudit } from '../../app-api/entitlements/billing-audit';
+import { BillingPremiumService } from './billing-premium.service';
 
 const PER_PAGE = 50;
+/** The filter of the page, as subscription.rules.ts says it (stateOf). */
+const STATE_SQL: Record<string, Prisma.Sql> = {
+  active: Prisma.sql`(s.status = 'active' AND s.cancel_at IS NULL AND s.activated_at IS NOT NULL)`,
+  cancelling: Prisma.sql`(s.status = 'active' AND s.cancel_at IS NOT NULL)`,
+  payment_problem: Prisma.sql`s.status IN ('past_due', 'unpaid', 'paused')`,
+  ended: Prisma.sql`s.status IN ('canceled', 'incomplete_expired')`,
+};
 
 /** Admin > Subscriptions: who bought what (read-only) and the list of test accounts (db change 032). */
 @Injectable()
@@ -19,11 +29,13 @@ export class BillingSubscribersService {
     private readonly prisma: PrismaService,
     private readonly sync: SubscriptionSyncService,
     private readonly manage: SubscriptionManageService,
+    private readonly premium: BillingPremiumService,
+    private readonly events: StripeEventsService,
     @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
-  async subscribers(query: { page?: string; view?: string }) {
-    if (!(await this.sync.ready())) return { ready: false, total: 0, needsAttention: 0, page: 1, perPage: PER_PAGE, items: [] };
+  async subscribers(query: { page?: string; view?: string; search?: string; state?: string; id?: bigint }) {
+    if (!(await this.sync.ready())) return { ready: false, failedMessages: 0, total: 0, needsAttention: 0, page: 1, perPage: PER_PAGE, items: [] };
     const page = Math.max(1, Math.min(100_000, Number.parseInt(query.page ?? '1', 10) || 1));
     const review = query.view === 'review';
     const livemode = this.sync.livemode();
@@ -33,6 +45,12 @@ export class BillingSubscribersService {
       ? Prisma.sql`(s.review_reason IS NOT NULL OR s.renewal_off_requested_at IS NOT NULL OR EXISTS (SELECT 1 FROM billing_disputes d WHERE d.subscription_id = s.id AND d.status NOT IN ('won', 'lost', 'warning_closed'))
           OR (s.status = ANY(${OPEN_STATUSES}::text[]) AND s.status <> 'incomplete' AND s.cancel_at IS NULL AND (a.status = 1 OR a.is_blacklisted IS TRUE)))`
       : Prisma.sql`s.review_reason IS NOT NULL`;
+    const raw = (query.search ?? '').trim().slice(0, 100);
+    const text = raw.replace(/[\\%_]/g, '\\$&');
+    const state = Object.hasOwn(STATE_SQL, query.state ?? '') ? STATE_SQL[query.state!] : Prisma.sql`true`;
+    const found = query.id
+      ? Prisma.sql`s.id = ${query.id}`
+      : Prisma.sql`${state} AND (${text} = '' OR a.email ILIKE ${`%${text}%`} OR s.stripe_id = ${raw} OR a.id::text = ${text} OR EXISTS (SELECT 1 FROM bx_block_profile_profiles p WHERE p.account_id = a.id AND p.user_name ILIKE ${`%${text}%`}))`;
     const more = full
       ? Prisma.sql`(s.renewal_off_requested_at IS NOT NULL) AS off_pending, (SELECT to_jsonb(d) FROM billing_disputes d WHERE d.subscription_id = s.id ORDER BY d.id DESC LIMIT 1) AS dispute`
       : Prisma.sql`false AS off_pending, NULL::jsonb AS dispute`;
@@ -43,11 +61,11 @@ export class BillingSubscribersService {
                s.current_period_end, s.ended_at, b.name AS product, p.unit_amount, p.currency, p.recurring_interval, p.interval_count,
                (SELECT SUM(amount_paid)::bigint FROM billing_invoices WHERE subscription_id = s.id) AS paid, (SELECT COUNT(*) FROM billing_invoices WHERE subscription_id = s.id AND status = 'paid') AS invoices
         FROM billing_subscriptions s JOIN accounts a ON a.id = s.account_id LEFT JOIN billing_prices p ON p.id = s.price_id LEFT JOIN billing_products b ON b.id = p.product_id
-        WHERE s.livemode = ${livemode} AND (NOT ${review} OR ${attention}) ORDER BY s.id DESC LIMIT ${PER_PAGE} OFFSET ${(page - 1) * PER_PAGE}`,
-      this.prisma.$queryRaw<{ total: bigint; review: bigint }[]>`SELECT COUNT(*) FILTER (WHERE NOT ${review} OR ${attention}) AS total, COUNT(*) FILTER (WHERE ${attention}) AS review FROM billing_subscriptions s JOIN accounts a ON a.id = s.account_id WHERE s.livemode = ${livemode}`,
+        WHERE s.livemode = ${livemode} AND (NOT ${review} OR ${attention}) AND ${found} ORDER BY s.id DESC LIMIT ${PER_PAGE} OFFSET ${(page - 1) * PER_PAGE}`,
+      this.prisma.$queryRaw<{ total: bigint; review: bigint; failed: bigint }[]>`SELECT (SELECT COUNT(*) FROM billing_events WHERE status = 'failed' AND livemode = ${livemode}) AS failed, COUNT(*) FILTER (WHERE (NOT ${review} OR ${attention}) AND ${found}) AS total, COUNT(*) FILTER (WHERE ${attention}) AS review FROM billing_subscriptions s JOIN accounts a ON a.id = s.account_id WHERE s.livemode = ${livemode}`,
     ]);
     return {
-      ready: true, total: Number(counts.total), needsAttention: Number(counts.review), page, perPage: PER_PAGE,
+      ready: true, failedMessages: Number(counts.failed), total: Number(counts.total), needsAttention: Number(counts.review), page, perPage: PER_PAGE,
       items: items.map((r) => ({
         id: Number(r.id), accountId: Number(r.account_id), email: r.email, userName: r.user_name, stripeId: r.stripe_id, state: stateOf(r), stripeStatus: r.status, startedAt: r.started_at, periodEnd: r.current_period_end, cancelAt: r.cancel_at,
         endedAt: r.ended_at, graceUntil: r.grace_until,
@@ -60,12 +78,89 @@ export class BillingSubscribersService {
     };
   }
 
+  /** One subscriber: the subscription, its invoices and disputes, every source of Premium, the price questions and what happened. */
+  async subscriber(id: bigint) {
+    await this.assertReady();
+    const list = await this.subscribers({ id });
+    const item = (list as { items: { id: number; accountId: number }[] }).items[0];
+    if (!item) throw new NotFoundException('Subscription not found');
+    const accountId = BigInt(item.accountId);
+    const [full, asked] = [await this.sync.disputesReady(), await this.sync.priceChangesReady()];
+    const [invoices, disputes, questions, history, others, entitlement] = await Promise.all([
+      this.prisma.$queryRaw<{ id: bigint; number: string | null; stripe_id: string; status: string; currency: string; total: bigint; billing_reason: string | null; stripe_created_at: Date; paid_at: Date | null }[]>`
+        SELECT id, number, stripe_id, status, currency, total, billing_reason, stripe_created_at, paid_at FROM billing_invoices WHERE subscription_id = ${id} ORDER BY stripe_created_at DESC, id DESC LIMIT 50`,
+      full ? this.prisma.$queryRaw<{ stripe_id: string; status: string; reason: string | null; amount: bigint; currency: string; respond_by: Date | null; opened_at: Date }[]>`
+        SELECT stripe_id, status, reason, amount, currency, respond_by, opened_at FROM billing_disputes WHERE subscription_id = ${id} ORDER BY id DESC` : [],
+      asked ? this.sync.priceAnswers(this.prisma, id) : [],
+      this.premium.history({ accountId, page: 1 }),
+      this.prisma.$queryRaw<{ id: bigint; status: string }[]>`SELECT id, status FROM billing_subscriptions WHERE account_id = ${accountId} AND id <> ${id} AND livemode = ${this.sync.livemode()} ORDER BY id DESC LIMIT 20`,
+      this.premium.ofAccount(accountId),
+    ]);
+    return {
+      subscription: item,
+      invoices: invoices.map((i) => ({ id: Number(i.id), number: i.number, stripeId: i.stripe_id, status: i.status, amount: amountText(Number(i.total), i.currency), currency: i.currency.toUpperCase(), renewal: i.billing_reason === 'subscription_cycle', date: i.stripe_created_at, paidAt: i.paid_at })),
+      disputes: disputes.map((d) => ({ stripeId: d.stripe_id, stage: disputeStage(d.status), reason: d.reason, amount: amountText(Number(d.amount), d.currency), currency: d.currency.toUpperCase(), respondBy: d.respond_by, openedAt: d.opened_at })),
+      priceQuestions: questions.map((r) => ({ id: Number(r.id), status: r.status, currentAmount: amountText(Number(r.old_amount), r.currency), newAmount: amountText(Number(r.new_amount), r.currency), currency: r.currency.toUpperCase(), renewalAt: r.effective_at })),
+      premium: entitlement,
+      otherSubscriptions: others.map((o) => ({ id: Number(o.id), status: o.status })),
+      history: history.items,
+    };
+  }
+
+  /** Reads this subscription from Stripe now, as a message about it would. */
+  async readNow(id: bigint) {
+    const s = await this.one(id);
+    try {
+      await this.sync.syncSubscription(s.stripe_id);
+    } catch (e) {
+      if (e instanceof StripeReadError) baseError(e.message);
+      throw e;
+    }
+    return this.subscriber(id);
+  }
+
+  /** The admin decided which of two subscriptions stays: this one is no longer marked. */
+  async markChecked(adminId: bigint, id: bigint) {
+    const s = await this.one(id);
+    await this.prisma.$transaction(async (tx) => {
+      if (!(await tx.$executeRaw`UPDATE billing_subscriptions SET review_reason = NULL, updated_at = now() WHERE id = ${id} AND review_reason = 'duplicate'`)) throw new ConflictException('Only a second subscription can be marked as checked. Anything else has to be put right first.');
+      await recordAudit(tx, { actor: { type: 'admin', id: adminId }, action: 'subscription.checked', accountId: s.account_id, target: { type: 'billing_subscription', id }, before: { review: 'duplicate' }, after: { review: null } });
+    });
+    return this.subscriber(id);
+  }
+
+  /** Messages of Stripe that failed every time: handled again now. */
+  async retryMessages(adminId: bigint) {
+    await this.assertReady();
+    const n = await this.prisma.$executeRaw`UPDATE billing_events SET status = 'received', attempts = 0, last_error = NULL WHERE status = 'failed' AND livemode = ${this.sync.livemode()}`;
+    if (n) await this.prisma.$transaction((tx) => recordAudit(tx, { actor: { type: 'admin', id: adminId }, action: 'messages.retried', target: { type: 'billing_events', id: 'failed' }, after: { count: n } }));
+    await this.events.work();
+    const [left] = await this.prisma.$queryRaw<{ n: bigint }[]>`SELECT COUNT(*) AS n FROM billing_events WHERE status IN ('failed', 'received') AND livemode = ${this.sync.livemode()}`;
+    return { retried: n, left: Number(left.n) };
+  }
+
+  private async one(id: bigint): Promise<{ account_id: bigint; stripe_id: string }> {
+    await this.assertReady();
+    const [s] = await this.prisma.$queryRaw<{ account_id: bigint; stripe_id: string }[]>`SELECT account_id, stripe_id FROM billing_subscriptions WHERE id = ${id} AND livemode = ${this.sync.livemode()}`;
+    if (!s) throw new NotFoundException('Subscription not found');
+    return s;
+  }
+
   /** For a student who cannot do it: every renewal of the account goes off, the paid period stays. */
-  async turnRenewalOff(adminId: bigint, subscriptionId: bigint) {
+  async turnRenewalOff(adminId: bigint, subscriptionId: bigint, only = false) {
     if (!(await this.sync.disputesReady())) throw new ServiceUnavailableException('Database change 034 is not applied yet (docs/DB_CHANGES.md)');
     const [s] = await this.prisma.$queryRaw<{ account_id: bigint; status: string; cancel_at: Date | null }[]>`SELECT account_id, status, cancel_at FROM billing_subscriptions WHERE id = ${subscriptionId} AND livemode = ${this.sync.livemode()}`;
     if (!s) throw new NotFoundException('Subscription not found');
     if (!isOpen(s.status) || s.status === 'incomplete' || s.cancel_at) throw new ConflictException('This subscription does not renew');
+    if (only) {
+      try {
+        await this.manage.turnOffOne(s.account_id, adminId, subscriptionId);
+      } catch (e) {
+        if (e instanceof StripeReadError) baseError(e.message);
+        throw e;
+      }
+      return { done: true };
+    }
     await this.prisma.$transaction((tx) => this.manage.requestOff(tx, s.account_id, adminId, 'admin'));
     return { done: await this.manage.performRequested(s.account_id) };
   }

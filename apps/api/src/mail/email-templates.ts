@@ -88,6 +88,12 @@ export const EMAILS = {
     preheader: 'The bank returned the payment.',
     buttonLabel: '',
   },
+  'premium-gift': {
+    kind: 'notice',
+    subject: 'A gift: Tedix Premium',
+    preheader: 'Tedix Premium is open for you.',
+    buttonLabel: '',
+  },
   'premium-price-change': {
     kind: 'link',
     subject: 'A new price for your Tedix Premium: your answer is needed',

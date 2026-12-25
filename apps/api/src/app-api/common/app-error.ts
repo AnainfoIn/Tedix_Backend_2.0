@@ -18,6 +18,7 @@ export const ERROR_CODES = {
   PRICE_ANSWER_NEEDED: 'This subscription only renews at the new price: accept it first',
   PRICE_CHANGE_CLOSED: 'This price change can no longer be answered',
   PRICE_CHANGE_DIFFERENT: 'The price is not the one that was shown: read the subscription again',
+  PREVIOUS_APP_SUBSCRIPTION: 'This subscription is from the previous app and cannot be changed here: contact Tedix',
   NO_SUBSCRIPTION: 'This account has no open subscription',
   RESUME_NOT_POSSIBLE: 'Renewal cannot be switched on again for this subscription',
   PREMIUM_REMAINING: 'Paid Premium time is left: confirm that it ends with the account',

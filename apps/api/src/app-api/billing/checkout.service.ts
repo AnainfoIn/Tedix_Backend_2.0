@@ -10,10 +10,11 @@ import { recordAudit } from '../entitlements/billing-audit';
 import { EntitlementsService, OLD_SUBSCRIPTION } from '../entitlements/entitlements.service';
 import { amountText, idOf } from './catalogue.rules';
 import { answerView, needsAnswer } from './price-change.rules';
+import { PreviousAppService } from './previous-app.service';
 import { StripeReader, StripeReadError } from './stripe-reader';
 import { webhookSecret } from './stripe-signature';
 import { StripeWriter } from './stripe-writer';
-import { checkoutLocale, disputeStage, isOpen, OPEN_STATUSES, stateOf, StripeCheckoutSession, StripeSubscription } from './subscription.rules';
+import { checkoutLocale, disputeStage, isOpen, nextRenewal, OPEN_STATUSES, stateOf, StripeCheckoutSession, StripeSubscription } from './subscription.rules';
 import { CheckoutRow, SubscriptionSyncService } from './subscription-sync.service';
 
 type Tx = Prisma.TransactionClient;
@@ -38,6 +39,7 @@ export class CheckoutService {
     private readonly sync: SubscriptionSyncService,
     private readonly entitlements: EntitlementsService,
     private readonly rate: RateLimiterService,
+    private readonly previous: PreviousAppService,
     @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
@@ -49,7 +51,7 @@ export class CheckoutService {
   async plans(accountId: bigint) {
     const available = await this.available();
     const plans = available ? await this.visiblePlans(this.prisma, accountId) : [];
-    return { available, plans: plans.map(planAnswer) };
+    return { available, plans: plans.map((p) => ({ ...planAnswer(p), renewsAt: nextRenewal(new Date(), p.recurring_interval, p.interval_count).toISOString() })) };
   }
 
   async subscription(accountId: bigint) {
@@ -61,6 +63,10 @@ export class CheckoutService {
       FROM billing_subscriptions s LEFT JOIN billing_prices p ON p.id = s.price_id LEFT JOIN billing_products b ON b.id = p.product_id
       WHERE s.account_id = ${accountId} AND s.livemode = ${this.sync.livemode()} AND s.status <> 'incomplete_expired'
       ORDER BY s.status = ANY(${OPEN_STATUSES}::text[]) DESC, s.id DESC LIMIT 1`;
+    if (!r || !isOpen(r.status)) {
+      const old = await this.previousApp(accountId);
+      if (old) return old;
+    }
     if (!r) return NO_SUBSCRIPTION;
     const state = stateOf(r);
     const disputed = await this.disputeOpen(this.prisma, accountId);
@@ -68,6 +74,7 @@ export class CheckoutService {
     const iso = (d: Date | null) => d?.toISOString() ?? null;
     return {
       state,
+      previousApp: false,
       plan: r.price_id === null ? null : planAnswer(r),
       startedAt: iso(r.started_at),
       renewsAt: state === 'active' ? iso(r.current_period_end) : null,
@@ -77,6 +84,21 @@ export class CheckoutService {
       priceChange: question && answerView(question),
       // What the app shows a button for. The server decides again when it is pressed.
       actions: { cancel: isOpen(r.status) && r.status !== 'incomplete' && !r.cancel_at, resume: state === 'cancelling' && !disputed && !needsAnswer(question), changeCard: isOpen(r.status) && r.status !== 'incomplete' && Number(r.unit_amount ?? 1) > 0 },
+    };
+  }
+
+  /** Bought in the previous app and running: its price as Stripe has it, when the catalogue knows it. The card is not managed here. */
+  private async previousApp(accountId: bigint) {
+    const old = await this.previous.running(accountId);
+    if (!old) return null;
+    const [p] = await this.prisma.$queryRaw<PlanRow[]>`
+      SELECT p.id, p.stripe_id, b.name, b.description, p.unit_amount, p.currency, p.recurring_interval, p.interval_count, p.audience FROM billing_prices p JOIN billing_products b ON b.id = p.product_id
+      WHERE p.stripe_id = ${old.price} AND p.livemode = ${this.sync.livemode()} AND p.unit_amount IS NOT NULL AND cardinality(p.unsupported) = 0`;
+    const renews = old.auto_renewal !== false;
+    const end = old.end_date?.toISOString() ?? null;
+    return {
+      state: renews ? ('active' as const) : ('cancelling' as const), previousApp: true, plan: p ? planAnswer(p) : null, startedAt: old.created_at.toISOString(), renewsAt: renews ? end : null, endsAt: renews ? null : end,
+      payment: null, disputed: false, priceChange: null, actions: { cancel: renews, resume: !renews, changeCard: false },
     };
   }
 
@@ -265,7 +287,7 @@ export async function stripeCall<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-const NO_SUBSCRIPTION = { state: 'none' as const, plan: null, startedAt: null, renewsAt: null, endsAt: null, payment: null, disputed: false, priceChange: null, actions: { cancel: false, resume: false, changeCard: false } };
+const NO_SUBSCRIPTION = { state: 'none' as const, previousApp: false, plan: null, startedAt: null, renewsAt: null, endsAt: null, payment: null, disputed: false, priceChange: null, actions: { cancel: false, resume: false, changeCard: false } };
 
 const planAnswer = (p: PlanRow) => ({
   id: Number(p.id), name: p.name, description: p.description, amount: amountText(Number(p.unit_amount), p.currency)!, currency: p.currency.toUpperCase(), interval: p.recurring_interval, intervalCount: p.interval_count,

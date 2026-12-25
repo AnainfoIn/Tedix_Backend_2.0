@@ -10,6 +10,7 @@ import { RATE_RULES, RateLimiterService } from '../common/rate-limiter.service';
 import { AuditActor } from '../entitlements/billing-audit';
 import { amountText, idOf } from './catalogue.rules';
 import { CheckoutService, stripeCall } from './checkout.service';
+import { PreviousAppService } from './previous-app.service';
 import { needsAnswer } from './price-change.rules';
 import { StripeReader, StripeReadError } from './stripe-reader';
 import { StripeWriter } from './stripe-writer';
@@ -43,6 +44,7 @@ export class SubscriptionManageService {
     private readonly checkout: CheckoutService,
     private readonly rate: RateLimiterService,
     private readonly mail: MailService,
+    private readonly previous: PreviousAppService,
     @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
@@ -56,6 +58,10 @@ export class SubscriptionManageService {
   async cancel(accountId: bigint) {
     await this.ready();
     this.rate.hit([[RATE_RULES.subscriptionPerAccount, String(accountId)]]);
+    if (await this.previous.running(accountId)) {
+      await stripeCall(() => this.previous.setRenewal(accountId, false));
+      return this.checkout.subscription(accountId);
+    }
     const actor: AuditActor = { type: 'student', id: accountId };
     const changed = await stripeCall(() =>
       this.sync.exclusive(accountId, async (tx): Promise<Changed> => {
@@ -69,11 +75,11 @@ export class SubscriptionManageService {
 
   /**
    * Switches off the renewal of every open subscription, as `cancel` says. `endId`: this one ends now, its payment was taken back by the bank.
-   * The caller holds the account (exclusive).
+   * `onlyId`: only this one (two by mistake, and an admin chose). The caller holds the account (exclusive).
    */
-  async turnOff(tx: Tx, accountId: bigint, actor: AuditActor, endId: string | null = null): Promise<Changed> {
+  async turnOff(tx: Tx, accountId: bigint, actor: AuditActor, endId: string | null = null, onlyId: bigint | null = null): Promise<Changed> {
     let result: Changed = null;
-    for (const row of (await this.openRows(tx, accountId)).filter((r) => r.status !== 'incomplete')) {
+    for (const row of (await this.openRows(tx, accountId)).filter((r) => r.status !== 'incomplete' && (onlyId === null || r.id === onlyId))) {
       const s = await this.read(row.stripe_id);
       const how = s.id === endId && isOpen(s.status) ? 'now' : cancelHow(s);
       if (how === 'at_period_end') await this.writer.updateSubscription(s.id, { cancel_at_period_end: true }, randomUUID());
@@ -106,6 +112,12 @@ export class SubscriptionManageService {
     await tx.$executeRaw`
       UPDATE billing_subscriptions SET renewal_off_requested_at = now(), renewal_off_requested_by = ${adminId}, renewal_off_reason = ${reason}, updated_at = now()
       WHERE account_id = ${accountId} AND livemode = ${this.sync.livemode()} AND status = ANY(${OPEN_STATUSES}::text[]) AND status <> 'incomplete' AND cancel_at IS NULL`;
+  }
+
+  /** Two at once by mistake: only this one stops renewing. */
+  async turnOffOne(accountId: bigint, adminId: bigint, subscriptionId: bigint): Promise<void> {
+    const changed = await this.sync.exclusive(accountId, (tx) => this.turnOff(tx, accountId, { type: 'admin', id: adminId }, null, subscriptionId));
+    if (changed) this.logger.log(`Renewal of subscription ${subscriptionId} turned off by an admin: ${changed}`);
   }
 
   /** An account that is unblocked before Stripe answered: nothing is switched off any more. One already off stays off. */
@@ -146,6 +158,10 @@ export class SubscriptionManageService {
   async resume(accountId: bigint) {
     await this.ready();
     this.rate.hit([[RATE_RULES.subscriptionPerAccount, String(accountId)]]);
+    if (await this.previous.running(accountId)) {
+      await stripeCall(() => this.previous.setRenewal(accountId, true));
+      return this.checkout.subscription(accountId);
+    }
     const changed = await stripeCall(() =>
       this.sync.exclusive(accountId, async (tx): Promise<Changed | AppError> => {
         // With two, only the one the student sees: the other one was the mistake.

@@ -49,6 +49,12 @@ export class StripeWriter {
     await this.send('POST', `subscriptions/${id}`, { items: [{ id: change.itemId, price: change.priceId, quantity: 1 }], proration_behavior: 'none', ...(change.renews ? { cancel_at_period_end: false } : {}) }, idempotencyKey);
   }
 
+  /** Can a price be used for new purchases. Its subscribers keep it (docs.stripe.com/products-prices/manage-prices#archive-price). Nothing else of a price is ever changed. */
+  async setPriceActive(id: string, active: boolean, idempotencyKey: string): Promise<void> {
+    if (!/^(price|plan)_\w{1,250}$/.test(id)) throw new Error('Not a price');
+    await this.send('POST', `prices/${id}`, { active }, idempotencyKey);
+  }
+
   /** Ends a subscription now: nothing more is charged, and nothing is given back (docs.stripe.com/api/subscriptions/cancel). Already over: done. */
   async cancelSubscription(id: string): Promise<void> {
     if (!SUBSCRIPTION.test(id)) throw new Error('Not a subscription');

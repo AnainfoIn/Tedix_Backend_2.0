@@ -124,7 +124,9 @@ export class AccountDeletionService {
     let ending = false;
     if (tables.has('bx_block_stripe_integration_subscriptions')) {
       const [sub] = await tx.$queryRaw<{ n: number }[]>`
-        SELECT COUNT(*)::int AS n FROM bx_block_stripe_integration_subscriptions WHERE account_id = ${accountId} AND status IN ('active', 'pending')`;
+        SELECT COUNT(*)::int AS n FROM bx_block_stripe_integration_subscriptions WHERE account_id = ${accountId} AND status IN ('active', 'pending')
+          -- The previous app leaves the status at 'active' for ever: over is over once the renewal is off and the end has passed.
+          AND NOT (auto_renewal IS FALSE AND end_date < CURRENT_DATE)`;
       if (sub.n) {
         throw new AppError(409, 'SUBSCRIPTION_ACTIVE', by === 'admin'
           ? 'This user has an active subscription. Cancel it first, then delete the account.'

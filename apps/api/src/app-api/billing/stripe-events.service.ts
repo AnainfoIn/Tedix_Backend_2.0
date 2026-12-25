@@ -4,6 +4,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../common/app-error';
 import { CatalogueSyncService, SyncBusyError } from './catalogue-sync.service';
 import { DisputeService } from './dispute.service';
+import { PreviousAppService } from './previous-app.service';
 import { PriceChangeService } from './price-change.service';
 import { SubscriptionManageService } from './subscription-manage.service';
 import { SubscriptionSyncService } from './subscription-sync.service';
@@ -19,10 +20,13 @@ const CATALOGUE_EVENTS = new Set(['product.created', 'product.updated', 'product
 const PURCHASE_EVENTS = new Set([
   'checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.async_payment_failed', 'checkout.session.expired',
   'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted', 'customer.subscription.paused', 'customer.subscription.resumed',
-  'invoice.paid', 'invoice.payment_failed',
+  // payment_action_required: the bank wants the student to confirm a renewal; finalization_failed: Stripe could not finish the invoice.
+  'invoice.paid', 'invoice.payment_failed', 'invoice.payment_action_required', 'invoice.finalization_failed',
 ]);
 /** A bank dispute: that one is read again (docs.stripe.com/api/events/types). */
 const DISPUTE_EVENTS = new Set(['charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed', 'charge.dispute.funds_withdrawn', 'charge.dispute.funds_reinstated']);
+/** What the webhook address in Stripe has to send. */
+export const USED_EVENTS = [...CATALOGUE_EVENTS, ...PURCHASE_EVENTS, ...DISPUTE_EVENTS];
 
 interface StripeEvent { id: string; object: string; type: string; livemode: boolean; created: number; api_version: string | null; account?: string | null; data?: { object?: { id?: string } } }
 
@@ -45,6 +49,7 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
     private readonly manage: SubscriptionManageService,
     private readonly disputes: DisputeService,
     private readonly priceChanges: PriceChangeService,
+    private readonly previous: PreviousAppService,
   ) {}
 
   onModuleInit() {
@@ -62,7 +67,7 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
 
   /** For messages that never came, and for what Stripe did not answer. */
   async check(): Promise<void> {
-    for (const work of [() => this.manage.retryRequested(), () => this.purchases.reconcile(), () => this.disputes.reconcile(), () => this.priceChanges.work()]) await work().catch((e: unknown) => this.logger.warn(`Regular check: ${(e as Error).message}`));
+    for (const work of [() => this.manage.retryRequested(), () => this.purchases.reconcile(), () => this.disputes.reconcile(), () => this.priceChanges.work(), () => this.previous.reconcile()]) await work().catch((e: unknown) => this.logger.warn(`Regular check: ${(e as Error).message}`));
   }
 
   async receive(body: unknown, signature: string | undefined): Promise<void> {
@@ -117,7 +122,11 @@ export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
     for (const e of waiting) {
       try {
         const result = e.type.startsWith('charge.dispute.') ? this.disputes.syncDispute(e.object_id) : e.type.startsWith('checkout.') ? this.payOrCard(e.type, e.object_id) : e.type.startsWith('invoice.') ? this.purchases.syncInvoice(e.object_id) : this.purchases.syncSubscription(e.object_id);
-        await this.done([e.id], await result);
+        let done = await result;
+        // Not one of this app: perhaps one of the previous app.
+        if (done === 'ignored' && e.type.startsWith('invoice.')) done = await this.previous.syncByInvoice(e.object_id);
+        if (done === 'ignored' && e.type.startsWith('customer.subscription.')) done = await this.previous.syncByStripeId(e.object_id);
+        await this.done([e.id], done);
       } catch (error) {
         await this.retry([e.id], error as Error);
       }
