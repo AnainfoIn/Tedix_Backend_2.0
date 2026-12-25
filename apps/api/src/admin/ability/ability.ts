@@ -3,7 +3,7 @@
  *
  * - role "admin"     → manage everything
  * - role "sub_admin" → manage a few resources, read a few more
- * - any other role   → read-only access to everything
+ * - any other role   → read-only access to everything, except billing (ADMIN_ONLY)
  *
  * Resource keys are the admin API resource names (e.g. "roles", "admin_users").
  * Keys for resources that are not migrated yet are listed so the rules stay in one place.
@@ -31,6 +31,9 @@ export const SUB_ADMIN_READ = new Set([
 /** Pages every signed-in admin can open. */
 export const ALWAYS_ALLOWED = new Set(['dashboard']);
 
+/** Money: only the Admin role, not even to read. */
+export const ADMIN_ONLY = new Set(['billing', 'subscription_plans', 'user_subscriptions']);
+
 export type AdminRoleKind = 'admin' | 'sub_admin' | 'read_only';
 
 export function roleKind(roleName: string | null | undefined): AdminRoleKind {
@@ -42,6 +45,7 @@ export function roleKind(roleName: string | null | undefined): AdminRoleKind {
 
 export function can(roleName: string | null | undefined, action: AdminAction, resource: string): boolean {
   if (ALWAYS_ALLOWED.has(resource)) return true;
+  if (ADMIN_ONLY.has(resource)) return roleKind(roleName) === 'admin';
   switch (roleKind(roleName)) {
     case 'admin':
       return true;

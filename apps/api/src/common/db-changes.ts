@@ -61,6 +61,8 @@ const CHECKS: Record<string, string> = {
   bananaRewards: `SELECT to_regclass('banana_rewards') IS NOT NULL AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'avatar_accessories' AND column_name = 'overlay_x') AS ok`,
   // 030: premium_grants and billing_audit_log: why and until when a student has Paid Premium
   premiumGrants: `SELECT to_regclass('premium_grants') IS NOT NULL AS ok`,
+  // 031: billing_products, billing_prices, billing_sync_runs, billing_events: the Stripe catalogue and Stripe's messages; needs 030
+  stripeCatalogue: `SELECT to_regclass('billing_prices') IS NOT NULL AND to_regclass('billing_audit_log') IS NOT NULL AS ok`,
   // 028: shadows.display_pattern / display_line and session_shadow_displays: the Shadow a session shows (display only)
   shadowDisplay: `SELECT to_regclass('session_shadow_displays') IS NOT NULL AS ok`,
 };

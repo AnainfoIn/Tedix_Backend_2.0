@@ -46,6 +46,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 028 | Shadow display: `shadows.display_pattern` / `display_line` and `session_shadow_displays` (the Shadow a session shows) | not applied yet | not applied yet |
 | 029 | XP history index: a student's XP by date (one index, nothing else) | not applied yet | not applied yet |
 | 030 | Premium grants: why and until when a student has Paid Premium, and the billing audit log | not applied yet | not applied yet |
+| 031 | Stripe catalogue: a copy of the Stripe products and prices, which prices are on sale, the readings, the inbox of Stripe messages (needs 030) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1671,3 +1672,48 @@ No restart is needed. Undo: `down.sql`, only while no grant is recorded (it refu
 again, on a throwaway database with the Rails schema. `test/premium.e2e-spec.ts`: every account identical before and after, the same
 answers of the API, legacy Premium kept after a subscription ends, grants that start and run out, the same subscription confirmed five
 times at once, the audit log. `test/campaign-arena.e2e-spec.ts`: both arenas with grants. Not yet run on a copy of the Dev or prod data.
+
+## 031 Stripe catalogue
+
+Four new tables for Admin > Subscriptions > Products & prices and for Stripe's messages (phase 2; APP_API.md "Stripe"). **Needs 030.**
+**Additive**: no existing table or row changes; the old plan and subscription tables are only read; Rails does not see the new tables.
+
+- `billing_products`, `billing_prices`: the products and prices as last read from Stripe (active, archived, deleted and inline), and Tedix's
+  own decision about each price: `review`, `published`, `off_sale`. The database itself refuses to publish a price that is archived,
+  deleted, inline or of a kind Tedix cannot sell, a free price for everyone, and two prices of one product for the same period.
+- `billing_sync_runs`: every reading of the catalogue. `billing_events`: Stripe's messages, each once, without their contents.
+
+**Nothing is written to Stripe, and applying it reads nothing from Stripe**: the first reading starts when an admin presses "Read from Stripe".
+**The API works without it**: the page says that the change is missing, and Stripe's messages are answered 503 (Stripe sends them again).
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/031-stripe-catalogue
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-031-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | t | user; then the number of old plans and old subscriptions
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as another user than the API's: then also the GRANTs below)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): t | 4 | t; then the same two numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself (no DELETE on purpose):
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON billing_products, billing_prices, billing_sync_runs, billing_events TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE billing_products_id_seq, billing_prices_id_seq, billing_sync_runs_id_seq, billing_events_id_seq TO tedix;
+```
+
+No restart is needed. Undo: `down.sql`, only while no price was ever published (it refuses otherwise). Restart the API after an undo.
+
+### How it was tested
+
+`check-before`, `up` without 030 (refused), `up` as a user without the rights (refused), `up`, `verify` without and with the grants, a second
+`up` (refused), `down`, `up` again, on a throwaway database with the Rails schema. `test/stripe-catalogue.e2e-spec.ts`: a simulated Stripe that
+answers as its documentation says and fails the test on any request that is not a GET; after every test, all accounts, grants, old plans and
+old subscriptions are identical. Not yet run against the real Stripe account, or on a copy of the Dev or prod data.

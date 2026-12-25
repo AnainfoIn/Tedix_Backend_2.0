@@ -25,6 +25,8 @@ start days, the streak and the daily goal, admin date filters, analytics. Times 
 | `MAIL_REDIRECT_ALL_TO` | local only: every email goes to this inbox (ignored when `NODE_ENV=production`) |
 | `TRUST_PROXY` | behind nginx: `1`, so rate limits see the real client IP |
 | `GOOGLE_CLIENT_ID` | Google sign-in: the OAuth **Web** client ID of the web app (`…apps.googleusercontent.com`; not a secret, no client secret needed). Without it the Google endpoints answer 503. In Google Cloud Console, the client's "Authorized JavaScript origins" must list the web app address |
+| `STRIPE_SECRET_KEY` | The Stripe key of one account, Test or Live (`sk_...`, or better a restricted `rk_...`). Never sent to a browser or the app. For the catalogue it needs only **read** on Products, Prices and Subscriptions |
+| `STRIPE_WEBHOOK_SECRET` | The signing secret (`whsec_...`) of the webhook address `/api/v1/webhooks/stripe`. Without it that address answers 503 and the catalogue is updated once a day or by hand |
 | DB change 007 | `content_versions`, `lesson_session_items` ([DB_CHANGES.md](DB_CHANGES.md)); without it the Lesson answers 503 `NEEDS_DB_CHANGE` |
 | DB change 006 | `app_auth_tokens` ([DB_CHANGES.md](DB_CHANGES.md)); without it the auth endpoints answer 503 `NEEDS_DB_CHANGE`. The API's database user needs `REFERENCES` on `accounts` to apply it (see the 006 steps) |
 
@@ -541,6 +543,47 @@ Learning and Paid Premium give **the same**. Premium changes two things only; **
 - A competition entered with Premium or a free entry stays playable, all 3 attempts, when Premium ends.
 - A Shadow counts as soon as it is in the Collection (`account_shadows`); there is no separate claim for a Shadow.
 - Only `PremiumGrantsService` gives and ends Paid Premium, always with a row in `billing_audit_log`. No endpoint does it yet (phase 1).
+
+## Stripe (products, prices, messages)
+
+DB change 031. Code: `src/app-api/billing/`, `src/admin/billing/`; Admin > Subscriptions > Products & prices (the Admin role only). **Stripe is only
+read**: `StripeReader` can send GET requests only, to products, prices, subscriptions and subscription items, always with the same API version
+(`STRIPE_API_VERSION`). No id is written in the code: the products and prices are the ones of the account of `STRIPE_SECRET_KEY`.
+
+**What is read** (docs.stripe.com/api, checked on 2026-12-25):
+
+| Stripe says | So Tedix |
+| --- | --- |
+| The price list answers active prices only; `active=false` lists the inactive ones | reads both lists, for prices and for products |
+| Inline prices (`price_data`) are in no list | finds them on the subscriptions and through the old plans, and reads each by its id. An inline price used only for a one-time payment stays unknown |
+| At most 100 objects a page, the next page from the last id (`starting_after`) while `has_more` | reads to the end; a page that fails or does not move forward stops the reading and nothing is saved |
+| Subscriptions are listed without the cancelled ones unless `status=all` | asks for all; keeps only the **number** per price and state, no customer or subscription id |
+| `currency_options` is answered only when asked for | asks for it |
+
+An object can move from one list to the other during the reading: whatever is missing is asked for by its id, and counts as deleted only when
+Stripe says it does not exist. When none of the known prices exists any more, the key is of another account: nothing is changed.
+
+**What Tedix can sell**: a price in the catalogue, active, recurring by month or year, `per_unit`, `licensed`, with a whole `unit_amount`, in one
+currency of `CURRENCIES` (EUR, RON, USD, GBP, HUF, PLN, CHF, CZK), free or at least Stripe's smallest charge. Every other price is shown with **all** its reasons:
+`inline`, `one_time`, `metered`, `tiered`, `customer_chooses`, `transform_quantity`, `no_whole_amount`, `several_currencies`, `interval`, `currency`, `below_minimum`.
+
+**What appears in the app**: nothing by itself. A price is `review` until an admin puts it on sale (password or 2FA code; the amount is read from Stripe
+again and must be the one shown on the page). One price per product and period. A free price: test accounts only. A price that is archived or
+deleted in Stripe, or whose product is, goes off sale by itself and never comes back by itself. Subscribers are never touched.
+
+**When**: "Read from Stripe" in Admin, once a day after that, and within moments of a message about a product or price. All in `billing_sync_runs`; changes
+and decisions in `billing_audit_log`.
+
+| Call | What it does |
+| --- | --- |
+| `POST /api/v1/webhooks/stripe` | Stripe only. Checks the signature over the exact bytes (5 minutes at most) and the mode, saves the message once, answers `200 { received: true }`, then reads from Stripe. `product.*` and `price.*` are used; others are saved as `ignored`. Needs a **snapshot** destination |
+| `GET /admin/api/billing/catalogue` | The page: products, prices, reasons, numbers of subscriptions, the old plans |
+| `POST /admin/api/billing/catalogue/sync` | Read now |
+| `POST /admin/api/billing/prices/{id}/publish`, `/take-off-sale` | On sale, off sale (Tedix only) |
+| `POST /admin/api/billing/products/{id}/seen`, `/prices/{id}/seen` | Clear a "changed in Stripe" mark |
+
+The old Admin pages of plans and user subscriptions are read-only now, and for the Admin role only: creating or switching off a plan there changed
+the real product and price in Stripe.
 
 ## Stats (average grade and activity)
 

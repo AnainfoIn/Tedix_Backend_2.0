@@ -10,8 +10,9 @@ export const SUBSCRIPTION: ResourceDef[] = [
     group: 'Subscription',
     priority: 1,
     permission: 'subscription_plans',
-    // Plans are never deleted: they are deactivated (the Stripe price is switched off).
-    actions: ['create', 'edit'],
+    // Read-only: prices are managed in Subscriptions > Products & prices. Creating, renaming or switching off a plan here used to change
+    // the real product and price in Stripe.
+    actions: [],
     search: ['name'],
     representation: 'name',
     fields: [

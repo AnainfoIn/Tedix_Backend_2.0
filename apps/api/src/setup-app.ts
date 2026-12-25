@@ -1,9 +1,11 @@
 import { INestApplication } from '@nestjs/common';
+import { raw } from 'express';
 import helmet from 'helmet';
 import { serveAdminPanel } from './admin-static';
 import { enableBigIntJson } from './common/bigint-json';
 import { loadEnv } from './config/env';
 import { MissingTableFilter } from './common/missing-table.filter';
+import { STRIPE_WEBHOOK_PATH } from './app-api/billing/stripe-webhook.controller';
 import { AppPathAwareFilter } from './app-api/common/app-exception.filter';
 
 /** Shared by main.ts and the e2e tests so both run the same middleware. */
@@ -29,6 +31,8 @@ export function setupApp(app: INestApplication, options: { serveAdmin?: boolean 
       },
     }),
   );
+  // Stripe signs the exact bytes it sends: this one path keeps them. Before Nest's JSON parser, which then leaves the body alone.
+  app.use(STRIPE_WEBHOOK_PATH, raw({ type: () => true, limit: '1mb' }));
   app.enableCors({
     origin: env.corsOrigins.length ? env.corsOrigins : false,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],

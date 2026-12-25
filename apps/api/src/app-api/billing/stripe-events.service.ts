@@ -1,0 +1,106 @@
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { hasDbChange } from '../../common/db-changes';
+import { PrismaService } from '../../prisma/prisma.service';
+import { AppError } from '../common/app-error';
+import { CatalogueSyncService, SyncBusyError } from './catalogue-sync.service';
+import { StripeReader } from './stripe-reader';
+import { validStripeSignature } from './stripe-signature';
+
+const SWEEP_MS = 60_000;
+const MAX_ATTEMPTS = 10;
+/** The messages acted on today: the catalogue is read again. The others are saved as ignored. */
+const CATALOGUE_EVENTS = new Set(['product.created', 'product.updated', 'product.deleted', 'price.created', 'price.updated', 'price.deleted']);
+
+interface StripeEvent { id: string; object: string; type: string; livemode: boolean; created: number; api_version: string | null; account?: string | null; data?: { object?: { id?: string } } }
+
+/**
+ * The inbox of Stripe's messages (db change 031). A message is only a signal: it is checked (signature, mode), saved once, answered at
+ * once, and what it is about is then read from Stripe. Messages can come late, twice or in any order, and change nothing by themselves.
+ */
+@Injectable()
+export class StripeEventsService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger('StripeEvents');
+  private timer?: NodeJS.Timeout;
+  private working?: Promise<void>;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly stripe: StripeReader,
+    private readonly catalogue: CatalogueSyncService,
+  ) {}
+
+  onModuleInit() {
+    this.timer = setInterval(() => void this.work(), SWEEP_MS);
+    this.timer.unref?.();
+  }
+
+  async onModuleDestroy() {
+    if (this.timer) clearInterval(this.timer);
+    await this.working;
+  }
+
+  /** The signing secret of the webhook address (whsec_...), not a key. */
+  static secret(): string | null {
+    return process.env.STRIPE_WEBHOOK_SECRET?.trim() || null;
+  }
+
+  async receive(body: unknown, signature: string | undefined): Promise<void> {
+    const secret = StripeEventsService.secret();
+    const key = this.stripe.key();
+    // 503: Stripe sends the message again later.
+    if (!secret || !key || !(await hasDbChange(this.prisma, 'stripeCatalogue'))) throw new AppError(503, 'STRIPE_NOT_CONFIGURED');
+    if (!Buffer.isBuffer(body) || !validStripeSignature(body, signature, secret)) throw new AppError(400, 'STRIPE_SIGNATURE_INVALID');
+    const event = parse(body);
+    if (!event) throw new AppError(400, 'STRIPE_EVENT_INVALID');
+    if (event.livemode !== (key.mode === 'live')) throw new AppError(400, 'STRIPE_WRONG_MODE');
+    const status = CATALOGUE_EVENTS.has(event.type) && !event.account ? 'received' : 'ignored';
+    await this.prisma.$executeRaw`
+      INSERT INTO billing_events (stripe_event_id, livemode, type, object_id, api_version, stripe_created_at, status, processed_at)
+      VALUES (${event.id}, ${event.livemode}, ${event.type.slice(0, 100)}, ${event.data?.object?.id?.slice(0, 255) ?? null}, ${event.api_version?.slice(0, 40) ?? null}, ${new Date(event.created * 1000)},
+              ${status}, CASE WHEN ${status} = 'ignored' THEN now() END)
+      ON CONFLICT (stripe_event_id) DO NOTHING`;
+    if (status === 'received') void this.work();
+  }
+
+  /** Handles what is waiting. One reading of the catalogue answers every message received before it started. */
+  work(): Promise<void> {
+    this.working ??= this.process()
+      .catch((e: unknown) => this.logger.error(`Stripe messages: ${(e as Error).message}`))
+      .finally(() => {
+        this.working = undefined;
+      });
+    return this.working;
+  }
+
+  private async process(): Promise<void> {
+    if (!this.stripe.key() || !(await hasDbChange(this.prisma, 'stripeCatalogue'))) return;
+    for (;;) {
+      const waiting = await this.prisma.$queryRaw<{ id: bigint }[]>`SELECT id FROM billing_events WHERE status = 'received' ORDER BY id LIMIT 500`;
+      if (!waiting.length) return;
+      const ids = waiting.map((w) => w.id);
+      try {
+        await this.catalogue.sync({ type: 'webhook' });
+        await this.prisma.$executeRaw`UPDATE billing_events SET status = 'processed', processed_at = now(), attempts = attempts + 1, last_error = NULL WHERE id = ANY(${ids}::bigint[]) AND status = 'received'`;
+      } catch (e) {
+        // Somebody else is reading: not a failed try. The next round, a minute later, takes them.
+        if (e instanceof SyncBusyError) return;
+        const message = (e as Error).message.slice(0, 500);
+        await this.prisma.$executeRaw`
+          UPDATE billing_events SET attempts = attempts + 1, last_error = ${message}, status = CASE WHEN attempts + 1 >= ${MAX_ATTEMPTS}::int THEN 'failed' ELSE 'received' END
+          WHERE id = ANY(${ids}::bigint[]) AND status = 'received'`;
+        return;
+      }
+    }
+  }
+}
+
+/** A snapshot event ("object": "event"). The thin format is another kind of webhook address and is refused. */
+function parse(body: Buffer): StripeEvent | null {
+  try {
+    const e = JSON.parse(body.toString('utf8')) as StripeEvent;
+    const ok = e?.object === 'event' && /^evt_\w{1,250}$/.test(e.id) && typeof e.type === 'string' && typeof e.livemode === 'boolean' && Number.isFinite(e.created);
+    return ok ? e : null;
+  } catch {
+    return null;
+  }
+}

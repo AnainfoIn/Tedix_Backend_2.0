@@ -47,6 +47,7 @@ const ReviewPage = lazyPage(() => import('./workspace/ReviewPage').then((m) => m
 const MicroLessonSearch = lazyPage(() => import('./curriculum/MicroLessonSearch').then((m) => m.MicroLessonSearch));
 const TranslationPage = lazyPage(() => import('./translation/TranslationPage').then((m) => m.TranslationPage));
 const LessonsPage = lazyPage(() => import('./lessons/LessonsPage').then((m) => m.LessonsPage));
+const CataloguePage = lazyPage(() => import('./billing/CataloguePage').then((m) => m.CataloguePage));
 const AccountPage = lazyPage(() => import('./resources/account').then((m) => m.AccountPage));
 const CampaignCreate = lazyPage(() => import('./resources/leadership/campaigns').then((m) => m.CampaignCreate));
 const CampaignEdit = lazyPage(() => import('./resources/leadership/campaigns').then((m) => m.CampaignEdit));
@@ -129,6 +130,7 @@ export function App() {
         <Route path="/translation" element={<TranslationPage />} />
         <Route path="/micro-lessons" element={<MicroLessonSearch />} />
         <Route path="/analytics/:page" element={<AnalyticsPage />} />
+        <Route path="/billing/catalogue" element={<CataloguePage />} />
         <Route path="/account" element={<AccountPage />} />
       </CustomRoutes>
       {LEVEL_ORDER.map((key) => (
