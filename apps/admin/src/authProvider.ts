@@ -1,4 +1,5 @@
 import { AuthProvider } from 'react-admin';
+import { ADMIN_ONLY } from '../../api/src/admin/ability/ability';
 import { RESOURCES } from '../../api/src/admin/records/defs';
 import { apiFetch, getSession, saveSession, Session } from './api';
 
@@ -18,6 +19,7 @@ export function canAccess(session: Session | null, action: string, panelResource
   const resource = PERMISSION_KEY[panelResource] ?? panelResource;
   const p = session.admin.permissions;
   if (resource === 'dashboard' || p.manageAll) return true;
+  if (ADMIN_ONLY.has(resource)) return false;
   if (p.manage.includes(resource)) return true;
   if (!READ_ACTIONS.has(action)) return false;
   return p.readAll || p.read.includes(resource);

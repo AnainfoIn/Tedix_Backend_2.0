@@ -59,6 +59,21 @@ const CHECKS: Record<string, string> = {
   competitionPrizeClaim: `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'tip_competition_reward_allocations' AND column_name = 'credited_at') AS ok`,
   // 027: avatar_accessories and banana_rewards: Banana Rewards (accessories won after Lessons)
   bananaRewards: `SELECT to_regclass('banana_rewards') IS NOT NULL AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'avatar_accessories' AND column_name = 'overlay_x') AS ok`,
+  // 030: premium_grants and billing_audit_log: why and until when a student has Paid Premium
+  premiumGrants: `SELECT to_regclass('premium_grants') IS NOT NULL AS ok`,
+  // 031: billing_products, billing_prices, billing_sync_runs, billing_events: the Stripe catalogue and Stripe's messages; needs 030
+  stripeCatalogue: `SELECT to_regclass('billing_prices') IS NOT NULL AND to_regclass('billing_audit_log') IS NOT NULL AS ok`,
+  // 032: billing_customers, billing_checkouts, billing_subscriptions, billing_invoices, billing_test_accounts: buying; needs 030 and 031
+  stripePurchases: `SELECT to_regclass('billing_checkouts') IS NOT NULL AND to_regclass('billing_prices') IS NOT NULL AND to_regclass('premium_grants') IS NOT NULL AS ok`,
+  // 033: billing_settings and the access phase and grace period of billing_subscriptions; needs 032. Buying needs it too
+  paymentProblems: `SELECT to_regclass('billing_settings') IS NOT NULL AS ok`,
+  // 034: billing_disputes, and the renewals to switch off of billing_subscriptions; needs 033. Buying needs it too
+  disputes: `SELECT to_regclass('billing_disputes') IS NOT NULL AS ok`,
+  // 035: billing_price_changes and billing_price_answers: a higher price for subscribers, with their consent; needs 034
+  priceChanges: `SELECT to_regclass('billing_price_answers') IS NOT NULL AS ok`,
+  // 036: no billing_test_accounts and no billing_prices.audience: every price on sale is for every student, free ones too; needs 032
+  plansForEveryone: `SELECT to_regclass('billing_prices') IS NOT NULL AND to_regclass('billing_test_accounts') IS NULL
+    AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'billing_prices' AND column_name = 'audience') AS ok`,
   // 028: shadows.display_pattern / display_line and session_shadow_displays: the Shadow a session shows (display only)
   shadowDisplay: `SELECT to_regclass('session_shadow_displays') IS NOT NULL AS ok`,
 };

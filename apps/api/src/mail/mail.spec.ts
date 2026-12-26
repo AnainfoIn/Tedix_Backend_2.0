@@ -18,7 +18,8 @@ describe('email templates', () => {
       expect(email.html).toContain('href="https://app.tedix.eu/EmailLogin?token=ev_abc"');
       expect(email.html).toContain(`>${EMAILS[name].buttonLabel}</a>`);
       expect(email.text).toContain('https://app.tedix.eu/EmailLogin?token=ev_abc');
-      expect(email.text).toContain('24 hours');
+      // The question about a price does not expire with its link: the text says until when.
+      if (!name.startsWith('premium-price')) expect(email.text).toContain('24 hours');
     } else {
       // A notice has no button and no link with a token.
       expect(email.html).not.toContain('token=ev_abc');
@@ -26,7 +27,7 @@ describe('email templates', () => {
     }
     if (name === 'email-changed') expect(email.text).toContain('n***w@example.com');
     const cids = email.attachments!.map((a) => a.cid).sort();
-    const hero = name === 'verify-email' ? 'tedix-bear-wave' : 'tedix-bear-notes';
+    const hero = ['verify-email', 'premium-active', 'premium-gift'].includes(name) ? 'tedix-bear-wave' : 'tedix-bear-notes';
     expect(cids).toEqual(['tedix-instagram', 'tedix-logo', 'tedix-tiktok', hero].sort()); // no X: its link isn't set
     for (const a of email.attachments!) expect(a.content.subarray(1, 4).toString()).toBe('PNG');
   });

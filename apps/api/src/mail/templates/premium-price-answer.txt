@@ -1,0 +1,6 @@
+Hello, {{name}}!
+We saved your answer
+
+{{detail}}
+
+You can see your subscription in your Tedix account at {{websiteLabel}}. If this wasn’t you, contact us there.

@@ -24,6 +24,7 @@ import {
 } from '../common/competition-run';
 import { exerciseState, progressOf, sessionFields } from '../common/exercise-session';
 import { formatTime, planSlots, rngOf } from '../common/question-plan';
+import { EntitlementsService } from '../entitlements/entitlements.service';
 import { ContentVersionsService } from '../lesson/content-versions.service';
 import { ExerciseContent, loadExercisesByIds } from '../lesson/exercise-content';
 import { correctAnswerOf } from '../lesson/grading';
@@ -214,6 +215,7 @@ export class CampaignArenaService {
     private readonly sponsors: SponsorsService,
     private readonly results: CampaignResultsService,
     private readonly claims: PrizeClaimService,
+    private readonly entitlements: EntitlementsService,
     @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
@@ -236,16 +238,15 @@ export class CampaignArenaService {
   // ------------------------------------------------------------------ entry
 
   /**
-   * The student's entry state for the arena: the profile (first name, last name, city, school), Premium (Paid, or Learning:
-   * 1000 XP), free entries (Periodic) and Shadows (Special). Every Shadow the student unlocked counts, as Rails (profile
+   * The student's entry state for the arena: the profile (first name, last name, city, school), Premium (EntitlementsService),
+   * free entries (Periodic) and Shadows (Special). Every Shadow the student unlocked counts, as Rails (profile
    * `shadows_unlocked`: account.shadows.count). account_shadows.active is not "unlocked": it is the old app's "activated"
    * power, false on every Shadow a claim gives.
    */
   async access(kind: ArenaKind, accountId: bigint, db: Db = this.prisma) {
     const arena = ARENAS[kind];
     const [a] = await db.$queryRaw<Row[]>`
-      SELECT COALESCE(a.payment_premium, false) AS paid, COALESCE(a.total_xp, 0)::int AS total_xp,
-        COALESCE(a.freemium_arena_attempts_count, 0)::int AS free_used,
+      SELECT COALESCE(a.freemium_arena_attempts_count, 0)::int AS free_used,
         (SELECT COUNT(*)::int FROM account_shadows sh WHERE sh.account_id = a.id) AS shadows,
         COALESCE(NULLIF(btrim(p.first_name), ''), NULLIF(btrim(a.first_name), '')) IS NOT NULL AS has_first_name,
         COALESCE(NULLIF(btrim(p.last_name), ''), NULLIF(btrim(a.last_name), '')) IS NOT NULL AS has_last_name,
@@ -257,7 +258,7 @@ export class CampaignArenaService {
     if (!a) throw new AppError(401, 'SESSION_REVOKED');
     const has: Record<ProfileField, boolean> = { firstName: !!a.has_first_name, lastName: !!a.has_last_name, city: !!a.has_city, school: !!a.has_school };
     return accessOf(arena, {
-      paymentPremium: !!a.paid, totalXp: a.total_xp, shadows: a.shadows, freeEntriesUsed: a.free_used,
+      entitlement: await this.entitlements.of(accountId, db), shadows: a.shadows, freeEntriesUsed: a.free_used,
       profileMissing: PROFILE_FIELDS.filter((f) => !has[f]),
     });
   }

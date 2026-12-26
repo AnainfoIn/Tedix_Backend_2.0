@@ -15,17 +15,27 @@ const brand = {
   websiteUrl: (process.env.APP_WEB_URL || DEFAULT_APP_WEB_URL).replace(/\/+$/, ''),
   social: { tiktok: 'https://www.tiktok.com/', x: 'https://x.com/', instagram: 'https://www.instagram.com/' },
 };
-const samples: Record<EmailName, { path: string; validFor: string }> = {
+const samples: Record<EmailName, { path: string; validFor: string; detail?: string }> = {
   'verify-email': { path: '/EmailLogin?token=ev_preview', validFor: '24 hours' },
   'reset-password': { path: '/CreateNewPassword?token=pr_preview', validFor: '30 minutes' },
   'confirm-email-change': { path: '/ConfirmEmailChange?token=ec_preview', validFor: '24 hours' },
   'parent-consent': { path: '/ParentConsent?token=pc_preview', validFor: '14 days' },
   'email-changed': { path: '', validFor: '' },
   'password-changed': { path: '', validFor: '' },
+  'premium-active': { path: '', validFor: '', detail: '19.00 EUR per year. It renews on 25 December 2027, until you turn renewal off.' },
+  'premium-payment-failed': { path: '', validFor: '', detail: 'The renewal payment of 19.00 EUR did not go through. Your paid Premium stays open until 1 January 2028.' },
+  'premium-payment-ended': { path: '', validFor: '', detail: 'The renewal payment of 19.00 EUR did not go through, and your paid Premium has ended.' },
+  'premium-dispute-ended': { path: '', validFor: '', detail: 'The bank returned the payment of 19.00 EUR, so the paid Premium of that payment has ended. Nothing more will be charged.' },
+  'premium-gift': { path: '', validFor: '', detail: 'Premium is open for you until 25 March 2027, a gift from Tedix. You pay nothing and nothing renews.' },
+  'premium-price-change': { path: '/Subscription', validFor: '', detail: 'Today you pay 19.00 EUR per year for Premium. From 25 December 2027 the price is 25.00 EUR per year. You pay it only if you accept it, by 24 December 2027. Without your answer your Premium is not renewed and nothing is charged: it stays open until 25 December 2027.' },
+  'premium-price-reminder': { path: '/Subscription', validFor: '', detail: 'Today you pay 19.00 EUR per year for Premium. From 25 December 2027 the price is 25.00 EUR per year. You pay it only if you accept it, by 24 December 2027. Without your answer your Premium is not renewed and nothing is charged: it stays open until 25 December 2027.' },
+  'premium-price-answer': { path: '', validFor: '', detail: 'You accepted the new price: 25.00 EUR per year from 25 December 2027. Nothing was charged today. You can change your mind until then.' },
+  'premium-renewal-off': { path: '', validFor: '', detail: 'What you paid for stays yours until 25 December 2027. Nothing more will be charged.' },
+  'premium-renewal-on': { path: '', validFor: '', detail: 'The next charge is 19.00 EUR on 25 December 2027. Nothing was charged today.' },
   'account-deleted': { path: '', validFor: '' },
 };
 for (const name of Object.keys(EMAILS) as EmailName[]) {
-  const email = renderEmail(name, { name: 'Maria', url: brand.websiteUrl + samples[name].path, validFor: samples[name].validFor, detail: 'n***w@example.com' }, brand);
+  const email = renderEmail(name, { name: 'Maria', url: brand.websiteUrl + samples[name].path, validFor: samples[name].validFor, detail: samples[name].detail ?? 'n***w@example.com' }, brand);
   let html = email.html;
   for (const a of email.attachments ?? []) html = html.split(`cid:${a.cid}`).join(`data:${a.contentType};base64,${a.content.toString('base64')}`);
   writeFileSync(join(dir, `${name}.html`), html);

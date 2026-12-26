@@ -25,6 +25,10 @@ start days, the streak and the daily goal, admin date filters, analytics. Times 
 | `MAIL_REDIRECT_ALL_TO` | local only: every email goes to this inbox (ignored when `NODE_ENV=production`) |
 | `TRUST_PROXY` | behind nginx: `1`, so rate limits see the real client IP |
 | `GOOGLE_CLIENT_ID` | Google sign-in: the OAuth **Web** client ID of the web app (`…apps.googleusercontent.com`; not a secret, no client secret needed). Without it the Google endpoints answer 503. In Google Cloud Console, the client's "Authorized JavaScript origins" must list the web app address |
+| `STRIPE_SECRET_KEY` | The Stripe key of one account, Test or Live (`sk_...`, or better a restricted `rk_...`). Never sent to a browser or the app. For the catalogue it needs only **read** on Products, Prices and Subscriptions; for buying also **read** on Invoices, Payment Methods, Setup Intents, Charges and Disputes and **write** on Customers, Checkout Sessions, Subscriptions and (only for "New amount" in Admin) Prices |
+| `STRIPE_WEBHOOK_SECRET` | The signing secret (`whsec_...`) of the webhook address `/api/v1/webhooks/stripe`. Without it that address answers 503 and the catalogue is updated once a day or by hand; buying stays closed |
+| `BILLING_CHECKOUT_ENABLED` | `true` opens buying ("Buying Premium"). **Off when it is not set.** Switched off again, nobody can buy, and existing subscriptions go on |
+| `APP_CHECKOUT_PATH` | the page of the web app Stripe sends the student back to; `/Subscription` when not set |
 | DB change 007 | `content_versions`, `lesson_session_items` ([DB_CHANGES.md](DB_CHANGES.md)); without it the Lesson answers 503 `NEEDS_DB_CHANGE` |
 | DB change 006 | `app_auth_tokens` ([DB_CHANGES.md](DB_CHANGES.md)); without it the auth endpoints answer 503 `NEEDS_DB_CHANGE`. The API's database user needs `REFERENCES` on `accounts` to apply it (see the 006 steps) |
 
@@ -513,6 +517,244 @@ Profile > Collection: the Shadows album (one page per Shield) and the Shields ("
 - **Record**: the student's `account_shields` row: `shield_id`, `xp_multiplier` (saved at the activation, so editing the Shield never
   changes a running boost), `activated_at`, `active_until`, `active`.
 
+## Premium (Freemium, Learning Premium, Paid Premium)
+
+"App - Subscription" in Swagger; code: `src/app-api/entitlements/`. One place decides what a student has, and every flow asks it.
+
+| | How | Ends |
+| --- | --- | --- |
+| Freemium | by default | |
+| Learning Premium | 1,000 XP or more now (`accounts.total_xp`) | when the XP falls below 1,000 (the inactivity penalty) |
+| Paid Premium | a subscription, a gift or a prize (`premium_grants`, DB change 030), or `payment_premium` from before the grants (`legacy`) | with the last grant that counts; `legacy` never |
+
+Learning and Paid Premium give **the same**. Premium changes two things only; **everything else is unlimited for everybody**:
+
+| | Freemium | Learning or Paid Premium |
+| --- | --- | --- |
+| Periodic Arena | 3 competitions in all, 3 attempts each | every competition, 3 attempts each |
+| Special Arena | closed, whatever the Shadows | open with 5 Shadows |
+
+| Call | What it does |
+| --- | --- |
+| `GET /me/premium` | `tier` (`freemium`, `learning`, `paid`; `paid` when both), `premium`, `learning` (`active`, `xp`, `xpNeeded`), `paid` (`active`, `sources`, `until`), and what it opens: `periodicArena` (`unlimited`, `freeCompetitions`, `attemptsPerCompetition`), `specialArena` (`unlocked`, `shadows`, `shadowsNeeded`). Guests: `403 ACCOUNT_REQUIRED` |
+| `GET /me` | `premium`: `active` and `tier` |
+
+- The app never sends whether a student has Premium. The server reads it again, in the same transaction, when a competition starts.
+- Premium ends on time even when no job runs: the grants' dates are compared with the database's clock at every read. A job brings
+  `accounts.payment_premium` (analytics, notifications, lists) up to date every minute.
+- A competition entered with Premium or a free entry stays playable, all 3 attempts, when Premium ends.
+- A Shadow counts as soon as it is in the Collection (`account_shadows`); there is no separate claim for a Shadow.
+- Only `PremiumGrantsService` gives and ends Paid Premium, always with a row in `billing_audit_log`.
+- A subscription of the previous app that still runs also counts, until it ends there: the two systems never take each other's Premium away.
+
+## Stripe (products, prices, messages)
+
+DB change 031. Code: `src/app-api/billing/`, `src/admin/billing/`; Admin > Subscriptions > Products & prices (the Admin role only). **The catalogue only
+reads Stripe**: `StripeReader` can send GET requests only, to a fixed list of addresses, always with the same API version
+(`STRIPE_API_VERSION`). No id is written in the code: the products and prices are the ones of the account of `STRIPE_SECRET_KEY`.
+
+**What is read** (docs.stripe.com/api, checked on 2026-12-25):
+
+| Stripe says | So Tedix |
+| --- | --- |
+| The price list answers active prices only; `active=false` lists the inactive ones | reads both lists, for prices and for products |
+| Inline prices (`price_data`) are in no list | finds them on the subscriptions and through the old plans, and reads each by its id. An inline price used only for a one-time payment stays unknown |
+| At most 100 objects a page, the next page from the last id (`starting_after`) while `has_more` | reads to the end; a page that fails or does not move forward stops the reading and nothing is saved |
+| Subscriptions are listed without the cancelled ones unless `status=all` | asks for all; keeps only the **number** per price and state, no customer or subscription id |
+| `currency_options` is answered only when asked for | asks for it |
+
+An object can move from one list to the other during the reading: whatever is missing is asked for by its id, and counts as deleted only when
+Stripe says it does not exist. When none of the known prices exists any more, the key is of another account: nothing is changed.
+
+**What Tedix can sell**: a price in the catalogue, active, recurring by month or year, `per_unit`, `licensed`, with a whole `unit_amount`, in one
+currency of `CURRENCIES` (EUR, RON, USD, GBP, HUF, PLN, CHF, CZK), free or at least Stripe's smallest charge. Every other price is shown with **all** its reasons:
+`inline`, `one_time`, `metered`, `tiered`, `customer_chooses`, `transform_quantity`, `no_whole_amount`, `several_currencies`, `interval`, `currency`, `below_minimum`.
+
+**What appears in the app**: nothing by itself. A price is `review` until an admin puts it on sale (password or 2FA code; the amount is read from Stripe
+again and must be the one shown on the page). One price per product and period. What is on sale is for every student, a free price too (036; before it a free price
+answers 503). A price that is archived or
+deleted in Stripe, or whose product is, goes off sale by itself and never comes back by itself. Subscribers are never touched.
+
+**When**: "Read from Stripe" in Admin, once a day after that, and within moments of a message about a product or price. All in `billing_sync_runs`; changes
+and decisions in `billing_audit_log`.
+
+| Call | What it does |
+| --- | --- |
+| `POST /api/v1/webhooks/stripe` | Stripe only. Checks the signature over the exact bytes (5 minutes at most) and the mode, saves the message once, answers `200 { received: true }`, then reads from Stripe. `product.*` and `price.*` are used here, payments in "Buying Premium"; others are saved as `ignored`. Needs a **snapshot** destination |
+| `GET /admin/api/billing/catalogue` | The page: products, prices, reasons, numbers of subscriptions, the old plans |
+| `POST /admin/api/billing/catalogue/sync` | Read now |
+| `POST /admin/api/billing/prices/{id}/publish`, `/take-off-sale` | On sale, off sale (Tedix only) |
+| `POST /admin/api/billing/prices/{id}/archive`, `/activate` `{currentPassword \| code}` | **In Stripe**: archive a price, or make it active again. Its subscribers keep it. Refused while it is on sale or a price change needs it, and by Stripe for the default price of a product |
+| `POST /admin/api/billing/products/{id}/seen`, `/prices/{id}/seen` | Clear a "changed in Stripe" mark |
+
+The old Admin pages of plans and user subscriptions are read-only now, and for the Admin role only: creating or switching off a plan there changed
+the real product and price in Stripe.
+
+## Buying Premium
+
+DB change 032. Code: `src/app-api/billing/`; "App - Subscription" in Swagger. The student pays on **Stripe's own page** (Checkout): Tedix never sees the card.
+Off until `BILLING_CHECKOUT_ENABLED=true`, both Stripe settings are there and an admin has put a price on sale.
+
+| Call | What it does |
+| --- | --- |
+| `GET /billing/plans` | `available`, and the plans this student can buy: `id`, `name`, `amount`, `currency`, `interval`, `free`, `renewsAt` (the first renewal, if bought now) |
+| `POST /me/subscription/checkout` `{planId, confirmAlreadyPremium?}` | A payment page: send the browser to `url`. Again: the same page while it is open (one hour). `409 SUBSCRIPTION_EXISTS`, `CHECKOUT_PROCESSING`, `PAYMENT_DISPUTED`, `ALREADY_PREMIUM` (tell the student, then `confirmAlreadyPremium: true`), `404 PLAN_NOT_AVAILABLE`, `502 STRIPE_UNAVAILABLE`, `503 CHECKOUT_NOT_AVAILABLE` |
+| `GET /me/subscription/checkout/{id}` | After the page: `status` `open`, `processing`, `completed`, `failed`, `expired`, `review` |
+| `GET /me/subscription` | `state` `none`, `processing`, `active`, `renewing`, `cancelling`, `payment_problem`, `checking`, `ended`; `plan`, `startedAt`, `renewsAt`, `endsAt`, `payment`, `disputed`, `priceChange` (a higher price that needs an answer), and `actions` (`cancel`, `resume`, `changeCard`: which buttons to show) |
+| `GET`, `POST /admin/api/billing/settings` `{graceDays}` | The days of the grace period |
+| `GET /admin/api/billing/subscribers` `?page&view=review&search&state` | Who bought what, and what needs attention; `search`: email, user name, account number or Stripe id |
+| `GET /admin/api/billing/subscribers/{id}`; `POST .../read`, `.../checked`, `.../renewal-off` `{only?}` | One subscriber: invoices, disputes, what gives Premium, price questions, history. Read it from Stripe now; a second subscription was looked at; renewal off (`only`: not the other one) |
+| `POST /admin/api/billing/messages/retry` | Handle the failed messages of Stripe again |
+| `GET`, `POST /admin/api/billing/premium` `{account, until, reason, another?}`; `POST .../{id}/end` `{reason}` | Who has Paid Premium and why; give a gift (the student gets an email), end a gift or a prize. Never a subscription or `legacy` |
+| `GET /admin/api/billing/history` `?page&search&action` | The audit log: who changed what, before and after |
+| `GET /admin/api/billing/previous-app`; `POST .../compare` | The subscriptions of the previous app; compared with Stripe on request. Read only |
+
+**What opens Premium**: only what the server reads from Stripe with its own key: the subscription is active, its invoice is paid, and both are exactly the
+price the student chose. Coming back from the page, or a message by itself, opens nothing. The server reads when a message comes, when the app asks after
+the page, and every 5 minutes for pages without an answer. Reading twice, late or in another order gives the same result, and one email.
+
+| In Stripe | Premium |
+| --- | --- |
+| Active and paid | until the end of the period (see "Around a renewal") |
+| Renewal switched off | until the end of the paid period |
+| Cancelled at once | until the end of the period already paid |
+| First payment on its way | nothing yet |
+| Renewal not charged yet, or refused | see "Around a renewal" |
+| Unpaid after every try, paused, never paid | ends now. Premium from elsewhere (a gift, `legacy`, 1,000 XP) stays |
+| Another price or amount, a discount, or made directly in Stripe | none; the student sees `checking`, Admin > Subscribers says why |
+
+### Around a renewal: three different things
+
+Each needs an **answer of Stripe** about the subscription and its invoice. A message, or a message that did not come, opens and extends nothing: it only makes the
+server ask. When Stripe does not answer, nothing is given.
+
+| `access_phase` | Stripe says | Premium |
+| --- | --- | --- |
+| `paid` | `active`, the invoice is paid | to the end of the paid period. When it renews, one hour more: the time to ask Stripe what happened to the renewal |
+| `renewal_check` | `active`, and the invoice of the renewal is not charged yet (`draft` or `open`) | 72 hours from the renewal date at most. **Not a grace period**: nothing was refused, no email. Usually an hour; Stripe waits up to 72 when a webhook address of the account does not answer `invoice.created` (docs.stripe.com/billing/subscriptions/webhooks) |
+| `grace` | `past_due`: the renewal was refused | the days set in Admin > Subscriptions > Settings (7 by default, 0 to 30), from the **first** refusal. Later tries and later invoices do not start it again; only a payment does |
+
+- The regular check (every 5 minutes) asks as soon as a period is over, then every hour while the renewal is not settled.
+- A subscription that was never paid gets neither. Paid time is never shortened. Stripe's `unpaid`, `canceled` and `paused` end it, also inside the grace period:
+  Stripe's own retry time (Billing > Revenue recovery) should not be shorter than the grace days.
+- The end of a grace period is fixed when it starts: a new setting never changes a date a student was told. Emails: when it starts and when it has ended, once.
+- `GET /me/subscription`: `renewing`, and `payment_problem` with `payment.premiumUntil` and `payment.invoiceId` (its page: `GET /me/subscription/invoices/{id}`).
+  Show these dates, not `paid.until` of `GET /me/premium`.
+- Buying needs DB changes 032, 033 and 034.
+
+### Bank disputes
+
+DB change 034. Code: `dispute.service.ts`. Tedix only **reads** disputes; they are answered in Stripe. The way from a dispute to its subscription is the one of
+docs.stripe.com/billing/subscriptions/webhooks (payment, invoice, subscription). A message only makes the server read the dispute.
+
+| Stripe says | Tedix |
+| --- | --- |
+| `warning_*`: a question of the bank, no money moved | shown in Admin > Subscribers > Needs attention. Nothing else |
+| `needs_response`, `under_review` | renewal off, once (Stripe would go on charging). Paid Premium stays while the bank decides. The student gets an email, cannot switch renewal on or buy (`409 PAYMENT_DISPUTED`) until then |
+| `lost` (also while an appeal runs) | the bank gave the money back: the Premium of **exactly that payment** ends, the subscription ends in Stripe, one email. Stripe still calls the invoice "paid", so the dispute is what counts. A clearly smaller amount than the invoice (under 90%), or an older payment: only the renewal goes |
+| `won`, also late | the paid time counts again. Renewal stays off until the student switches it on |
+| `prevented` | settled early, mostly by a refund: renewal off, an admin looks at it |
+
+Gifts, prizes, `legacy` and Learning Premium are never touched. Missed messages: open disputes are read daily, and Stripe's list of the last 30 days every 6 hours.
+
+### Blocked accounts
+
+A suspended student cannot sign in, so cannot switch a renewal off: **the admin decides it when suspending** (`POST /admin/api/app_users/{id}/suspend`
+`{until, renewal: "off" | "keep"}`; `renewal` is required when `GET /admin/api/app_users/{id}` shows one).
+
+- `off`: as when the student does it. Paid time stays, a period that is not paid ends now, an email says why. The suspension never waits for Stripe: when
+  Stripe does not answer, the wish is saved and tried again every 5 minutes.
+- `keep`: nothing changes in Stripe. Suspended without an end day and still renewing: under "Needs attention".
+- An open payment page is closed. Reactivating does not switch renewal on again; the student can.
+- Any time: `POST /admin/api/billing/subscribers/{id}/renewal-off` (Subscribers > "Turn renewal off").
+
+
+**What is written to Stripe**: `StripeWriter` can create a customer (email and account number only), open or close a payment page, and on a subscription
+switch the renewal, set the card, end it, or set another existing price from the next renewal on (only after the student's yes, or to take it back: "A higher
+price for subscribers"). It can create a price, archive one and make it active again when an admin asks for it. It cannot change products, amounts, periods, discounts or invoices, and it cannot refund.
+
+**Two installations with one Stripe account** (Dev and a laptop): every purchase carries the host of `APP_WEB_URL`, and the others ignore it.
+
+**An account** whose subscription renews, or with a payment page that can still be paid, cannot be deleted (`409 SUBSCRIPTION_ACTIVE`). See "Living with a subscription".
+
+**In Stripe** (needs approval, one webhook address per mode): events `product.created`, `product.updated`, `product.deleted`, `price.created`, `price.updated`,
+`price.deleted`, `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`,
+`customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.subscription.paused`,
+`customer.subscription.resumed`, `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`, `invoice.finalization_failed`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`,
+`charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`.
+
+## Living with a subscription
+
+No further DB change. Code: `subscription-manage.service.ts`. The student never sends a subscription, customer, card or Stripe id: everything is found from
+the sign-in. Stripe is changed first, then read again and saved.
+
+| Call | What it does |
+| --- | --- |
+| `POST /me/subscription/cancel` | Renewal off. Premium until the end of the paid period, nothing more is charged. A period that is **not paid** (a refused renewal, or an invoice waiting to be charged) ends now: switching off only the next renewal would let Stripe charge this one. With two subscriptions by mistake, both. Again: nothing changes. An email confirms it |
+| `POST /me/subscription/resume` | Renewal on again, before the paid period ends, at the same price; nothing is charged now. `409 RESUME_NOT_POSSIBLE` when the end was set in Stripe; `409 PRICE_ANSWER_NEEDED` when it only renews at a new price |
+| `GET /me/subscription/card` | Type, brand, last 4 digits, expiry. Read from Stripe each time, not stored |
+| `POST /me/subscription/card` | Stripe's page for another card (one hour); returns with `?card=success` or `?card=cancelled` |
+| `POST /me/subscription/card/confirm` | After `success`: the new card is charged from now on. Also done by Stripe's message when the student never comes back |
+| `GET /me/subscription/invoices`, `/{id}` | The student's invoices; `{id}` gives fresh links to the invoice and its PDF (never stored: they expire, and whoever has one can open it) |
+
+All answer `404 NO_SUBSCRIPTION` without an open subscription (the invoices: an empty list) and `502 STRIPE_UNAVAILABLE` when Stripe does not answer.
+They work also while buying is switched off.
+
+**Subscriptions of the previous app** (`previous-app.service.ts`) keep their Premium and are shown in `GET /me/subscription` with `previousApp: true`. Only when
+Stripe confirms that the subscription belongs to the student's own customer:
+
+- `cancel` and `resume` switch its renewal in Stripe. The card and the invoices are not here (`409 PREVIOUS_APP_SUBSCRIPTION`).
+- After a paid renewal the old row gets the later `end_date`, and `auto_renewal` follows Stripe. **Never** an earlier end, another status, or
+  `payment_premium` switched off: the previous app goes on reading its own row as before.
+- While one runs, a second one cannot be bought here (`409 SUBSCRIPTION_EXISTS`).
+
+**Deleting the account** (`POST /me/delete`): renewal off first; then `409 PREMIUM_REMAINING` with `errors.until`; tell the student, send `endPremium: true`: the
+subscription ends in Stripe, and only then the account is deleted. An admin can delete it once the subscription has ended.
+
+Refunds are out of scope: they are made in the Stripe Dashboard. How to check all of this with the real Stripe: docs/STRIPE_TEST_MODE.md.
+
+## A higher price for subscribers
+
+DB change 035. Code: `price-change.service.ts`, `price-change.rules.ts`; Admin > Subscriptions > Price changes. **Nobody pays more without a saved yes** to
+exactly that amount, from exactly that renewal. Silence is not a yes. New students simply pay the price on sale.
+
+1. The admin makes the new price: Products & prices > "New amount" (`POST /admin/api/billing/prices/{id}/new-amount` `{amount, currentPassword | code}`) creates
+   a price in Stripe like the old one, with another amount; an existing price is never changed. The key needs to write Prices. Then the admin takes the old price off sale, puts the new one on sale for every student, and starts the change: `POST /admin/api/billing/price-changes`
+   `{fromPriceId, toPriceId, noticeDays, noAnswer, seen, currentPassword | code}`. Same product, currency, period and tax setting; only higher. Nothing changes in Stripe.
+2. Each subscriber gets an email `noticeDays` (30 to 90) to `noticeDays` + 7 days before the renewal, and `priceChange` in `GET /me/subscription`. Reminders 14 and
+   3 days before. A renewal that is nearer when the change starts, or a notice that could not be sent in time: the old price once more, asked before the next one.
+3. The student answers in the app. The email only links to the page: opening it answers nothing.
+
+| Answer | `noAnswer: end` | `noAnswer: keep` |
+| --- | --- | --- |
+| Yes | the new price from the renewal | the new price from the renewal |
+| No | renewal off, nothing charged, Premium until the paid period ends | the old price stays |
+| None, 24 hours before the renewal | as a no | as a no |
+
+| Call | What it does |
+| --- | --- |
+| `GET /me/subscription` | `priceChange`: `state` `asked`, `accepted`, `declined`, `no_answer`; both amounts, `from`, `answerBy`, `withoutAnswer`, `text` (as in the email), `statement` (what is agreed to), `pending`, `actions` |
+| `POST /me/subscription/price-change/accept` | `{id, newAmount, currency}` as they were shown. Nothing is charged now. Also switches the renewal on |
+| `POST /me/subscription/price-change/decline` | The same body. Also takes a yes back, until the renewal |
+
+Errors: `409 PRICE_CHANGE_DIFFERENT` (another amount than the one asked), `409 PRICE_CHANGE_CLOSED`, `409 RESUME_NOT_POSSIBLE` (a disputed payment), `404 NOT_FOUND`.
+
+**In Stripe** the item of the subscription gets the new price with `proration_behavior: none`. With the same period Stripe charges nothing now, keeps the
+renewal date and bills the new amount at the next renewal (docs.stripe.com/api/subscriptions/update, docs.stripe.com/billing/subscriptions/prorations#disable-prorations).
+No subscription schedule is used: with one attached, Stripe wants every other change (renewal off, the card) made on the schedule.
+
+**When something fails, the student pays the old price or nothing:**
+
+- The answer is saved first, then Stripe is asked. Stripe down: `pending: true`, tried again every 5 minutes. When the renewal comes first, it costs the old price.
+- A yes taken back while the old price is archived in Stripe: the renewal goes off.
+- A price in Stripe without a yes (set in the Dashboard): under "Needs attention", and its payment does not extend Premium by itself.
+- Suspended, disputed, not paid, or already not renewing: not asked.
+
+**The proof**: `billing_price_answers` keeps the text sent, when, the answer, when, and the sentence agreed to; a yes and a no are also in `billing_audit_log`, which
+cannot be changed. The emails are in English. **Before the first use a lawyer must confirm** the notice period, the texts, their language, what happens without an answer, and who agrees for a student under 18.
+
+**Stopping** a change (`POST .../price-changes/{id}/stop`): nobody else is asked, who has not answered keeps the old price, a yes already given stays.
+
 ## Stats (average grade and activity)
 
 Profile > Collection > Stats ("App - Stats" in Swagger; code: `src/app-api/stats/`). Read only, counted from the student's sessions and
@@ -810,8 +1052,7 @@ Rules:
 
 - **Profile.** Both arenas need the **first name, last name, city and school** in the profile, checked for every new attempt
   (`403 PROFILE_REQUIRED`, `errors.missing`).
-- **Entry.** **Premium** is the **Paid Premium** (`payment_premium`) or the **Learning Premium** (`total_xp` 1000 or more,
-  as Rails sets `learning_premium`); both count the same. Periodic Arena: **3 free competitions per account for life**
+- **Entry.** **Premium** is the **Paid** or the **Learning Premium** (see "Premium"); both count the same. Periodic Arena: **3 free competitions per account for life**
   (`accounts.freemium_arena_attempts_count`, as Rails; one per campaign entered, taken with attempt 1, whatever the attempts),
   then Premium; a Premium student never uses a free entry. Special Arena: Premium **and 5 unlocked Shadows** (every unlocked
   Shadow counts, whichever flow gave it; the 50 XP given instead of one do not), **no free entry**. Resuming never costs anything.
@@ -1319,6 +1560,10 @@ Counters are in memory (one server).
 - Time: send no seconds; Lesson: call `shown` when an exercise appears (theory and videos are not timed); call `pause` on background / leaving the screen, and the start call only when the student opens the flow again (never on foreground). Handle `409 SESSION_PAUSED` (call start, then retry the same `requestId`) and, in Training Arena, `result: time_up` and `session.remainingSeconds` for the countdown.
 - Weekly Challenge (new, see "Weekly Challenge"): list, start once, `ALREADY_ATTEMPTED` / `CHALLENGE_NOT_AVAILABLE`, `result: time_up` / `challenge_ended`, a countdown from `remainingSeconds` that does not stop on pause, the Weekly Shadow progress (two consecutive correct challenges) and its claim. Rails `weekly_challenges/*` routes are replaced.
 - Collection (new, see "Collection"): `GET /collection` replaces Rails `shields` and `shadows` (locked items no longer carry their name, text or image), `POST /shields/{id}/claim` replaces `shields/:id/unlock`, `POST /shields/{id}/activate` replaces `shields/:id/activate`.
+- Premium (new, see "Premium"): the plan card and the benefits from `GET /me/premium`. Show a limit only for the two arenas: no other feature has one.
+- Buying Premium (new, see "Buying Premium"): the plans from `GET /billing/plans` (no price or Stripe id in the app), the button opens `url`. On the page Stripe returns to (`/Subscription?checkout=<id>&result=...`) ask `GET /me/subscription/checkout/{id}` every 3 seconds for about a minute: **never open Premium because of `result`**. Stripe's card form and publishable key leave the app.
+- Living with a subscription (new, see that section): one switch "Renewal", shown as `actions` of `GET /me/subscription` says; the goodbye text says that Premium stays until `endsAt`; the card and "Change card" (on `?card=success` call `card/confirm`); the invoices, with the link asked for when tapped. Delete account: handle `PREMIUM_REMAINING`. `payment_problem`: "Premium stays until `payment.premiumUntil`", with "Change card" and "Pay now" (the invoice's page).
+- A higher price (new, see "A higher price for subscribers"): when `priceChange` is not null, show `text`, and next to "Accept" the `statement`, word for word; "Do not accept" as visible as "Accept". Send back `id`, `newAmount` and `currency` as shown. Never answer from a link or by itself. `resume` answers `PRICE_ANSWER_NEEDED`: show the question.
 - Stats (new, see "Stats"): the Collection tab's average grade from `GET /me/stats/overview`, "Detailed stats" from `GET /me/stats` with `period` and `date` (the arrows use `navigation`). Give `trend` `down` and `same` and the `null` values their own look; the prototype shows only "up".
 - Shadow display (new, see "Shadow display"): in the Weekly Challenge show the Shadow of `shadowDisplay` as its `pattern` says (five patterns). Separate from the Shadow reward.
 - Banana Rewards (new, see "Banana Rewards"): the Banana icon on the Lesson's result screen when `session.bananaReward` is not null, the accessories (`GET /accessories`), the claim, and in the Profile `PUT /me/avatar/accessory`; draw the avatar from `avatar.base` and `avatar.accessory` of `GET /me` (base avatar and overlay, default blue for now). Do not draw or count bananas in the app.

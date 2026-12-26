@@ -6,6 +6,7 @@ import { DefaultUnitService, UnitView } from '../accounts/default-unit.service';
 import { baseAvatar } from '../banana-rewards/base-avatar';
 import { BananaRewardsService } from '../banana-rewards/banana-rewards.service';
 import { AppError } from '../common/app-error';
+import { EntitlementsService } from '../entitlements/entitlements.service';
 import { dailyGoalOf, streakGoalOf } from '../streak/streak.rules';
 import { currentStreakOf } from '../streak/streak.service';
 
@@ -28,12 +29,13 @@ export class ProfileService {
     private readonly units: DefaultUnitService,
     private readonly emailChange: EmailChangeService,
     private readonly bananas: BananaRewardsService,
+    private readonly entitlements: EntitlementsService,
   ) {}
 
   /** `guest`: the caller is a guest (Guest Flow): `isGuest` in the answer. */
   async me(accountId: bigint, guest = false) {
     const [r] = await this.prisma.$queryRaw<Row[]>`
-      SELECT a.id, a.email, a.total_xp, a.medals, a.learning_premium, a.payment_premium, a.login_count, a.last_sign_in_at, a.previous_sign_in_at,
+      SELECT a.id, a.email, a.total_xp, a.medals, a.login_count, a.last_sign_in_at, a.previous_sign_in_at,
              a.onboarding_challenge_completed, a.tedix_discovery_completed,
              r.id AS role_id, r.name AS role_name, l.id AS language_id, l.name AS language_name, l.language_code,
              p.id AS profile_id, p.user_name, p.first_name, p.last_name, p.phone, p.parent_phone, p.parent_email, p.teacher_email,
@@ -53,6 +55,7 @@ export class ProfileService {
     const unit = await this.currentUnit(accountId);
     const streak = await currentStreakOf(this.prisma, accountId);
     const pendingEmailChange = await this.emailChange.pending(accountId);
+    const premium = await this.entitlements.of(accountId);
     const favoriteColor = r.favorite_color?.trim() || null;
     return {
       id: Number(r.id),
@@ -72,7 +75,8 @@ export class ProfileService {
       city: ref(r.city_id, r.city_name),
       school: ref(r.school_id, r.school_name),
       avatar: { favoriteColor, health: r.avatar_health ?? null, needsSetup: !favoriteColor, base: baseAvatar(), accessory: guest ? null : await this.bananas.worn(accountId) },
-      xp: { total: r.total_xp ?? 0, medals: r.medals ?? 0, learningPremium: !!r.learning_premium, paymentPremium: !!r.payment_premium },
+      xp: { total: r.total_xp ?? 0, medals: r.medals ?? 0, learningPremium: premium.learning.active, paymentPremium: premium.paid.active },
+      premium: { active: premium.premium, tier: premium.tier },
       goals: {
         daily: r.daily_goal ?? null,
         streak: r.streak_goal ?? null,

@@ -8,7 +8,8 @@ import { ErrorCode } from '../common/app-error';
 import { EXERCISE_DOCS, EXERCISE_ERRORS, exerciseActionErrors } from '../common/exercise-session.docs';
 import { ApiData, ApiDataExamples, ApiErrors, ApiJsonBody, jsonSchema, parseOrThrow, ZodPipe } from '../common/validation';
 import { ARENA_EXAMPLES as EX } from './campaign-arena.examples';
-import { ARENAS, ArenaKind, LEARNING_SUBSCRIPTION_XP, MAX_ATTEMPTS, PERIODIC_FREE_ENTRIES, SPECIAL_ARENA_SHADOWS } from './campaign-arena.rules';
+import { LEARNING_PREMIUM_XP } from '../entitlements/entitlements.rules';
+import { ARENAS, ArenaKind, MAX_ATTEMPTS, PERIODIC_FREE_ENTRIES, SPECIAL_ARENA_SHADOWS } from './campaign-arena.rules';
 import {
   accessSchema,
   actionResultSchema,
@@ -35,7 +36,7 @@ type E = [number, ErrorCode, string];
 const NOT_READY: E = [503, 'NEEDS_DB_CHANGE', 'Database changes 007, 012, 014 and 018 are not applied'];
 const { notFound: NOT_FOUND, closed: CLOSED, afterRetry: AFTER_RETRY } = EXERCISE_ERRORS;
 const ACTION = exerciseActionErrors(NOT_READY, EXERCISE_ERRORS.notCurrent);
-const SUBSCRIPTION = `Premium: the Paid Premium or the Learning Premium (${LEARNING_SUBSCRIPTION_XP} XP); both count the same`;
+const SUBSCRIPTION = `Premium: the Paid Premium or the Learning Premium (${LEARNING_PREMIUM_XP} XP); both count the same`;
 const PROFILE = 'First name, last name, city and school must be set in the profile (checked for every new attempt). ';
 const ENTRY: Record<ArenaKind, string> = {
   periodic: `${PROFILE}Entry: ${PERIODIC_FREE_ENTRIES} free competitions per account for life (one per competition, whatever the attempts); after them ${SUBSCRIPTION}. A Premium student never uses a free entry. `,

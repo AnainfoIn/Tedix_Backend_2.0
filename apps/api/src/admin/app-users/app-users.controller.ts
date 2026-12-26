@@ -4,6 +4,8 @@ import { Client, ClientInfo } from '../../app-api/common/client-info';
 import { parseId } from '../../common/list-query';
 import { RequirePermission } from '../ability/require-permission.decorator';
 import { AdminController } from '../admin-controller.decorator';
+import { AuthenticatedAdmin } from '../auth/admin-auth.guard';
+import { CurrentAdmin } from '../auth/current-admin.decorator';
 import { AppUsersService } from './app-users.service';
 
 /**
@@ -48,9 +50,9 @@ export class AppUsersController {
   @Post(':id/suspend')
   @HttpCode(200)
   @RequirePermission('manage', 'accounts')
-  @ApiOperation({ summary: 'Suspend: { until: "YYYY-MM-DD" } (through that day, India time) or { until: null } (until reactivated). Signs the user out everywhere' })
-  async suspend(@Param('id') id: string, @Body() body: unknown) {
-    return { data: await this.users.suspend(parseId(id), body ?? {}) };
+  @ApiOperation({ summary: 'Suspend: { until: "YYYY-MM-DD" } (through that day, India time) or { until: null } (until reactivated). Signs the user out everywhere. `renewal`: "off" or "keep", required when the user has a subscription that renews (`renewal` of GET)' })
+  async suspend(@CurrentAdmin() admin: AuthenticatedAdmin, @Param('id') id: string, @Body() body: unknown) {
+    return { data: await this.users.suspend(parseId(id), body ?? {}, admin.id) };
   }
 
   @Post(':id/reactivate')

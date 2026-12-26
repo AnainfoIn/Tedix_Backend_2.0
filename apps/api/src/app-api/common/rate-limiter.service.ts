@@ -35,6 +35,10 @@ export const RATE_RULES = {
   parentConsentPerAccount: { name: 'parent-consent:account', limit: 5, windowSeconds: 24 * 60 * 60 },
   /** Profile saves: 30 per 15 minutes for an account. */
   profileUpdatePerAccount: { name: 'profile-update:account', limit: 30, windowSeconds: 15 * 60 },
+  /** Payment pages: 10 per 15 minutes for an account. */
+  checkoutPerAccount: { name: 'checkout:account', limit: 10, windowSeconds: 15 * 60 },
+  /** Renewal off and on, card checks: 30 per 15 minutes for an account. */
+  subscriptionPerAccount: { name: 'subscription:account', limit: 30, windowSeconds: 15 * 60 },
   /** Guest starts and discards: generous, a whole class can share one school IP. */
   guestStartPerIp: { name: 'guest-start:ip', limit: 120, windowSeconds: 60 * 60 },
 } satisfies Record<string, RateRule>;

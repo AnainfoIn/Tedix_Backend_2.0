@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AppError } from '../common/app-error';
+import { LEARNING_PREMIUM_XP } from '../entitlements/entitlements.rules';
 import { SHIELD_MULTIPLIER, SHIELD_RUNNING } from './shield-boost';
 
 type Db = Prisma.TransactionClient;
@@ -173,7 +174,7 @@ export class XpService {
     await tx.$executeRaw`
       UPDATE accounts SET
         total_xp = GREATEST(COALESCE(total_xp, 0) + ${xp}, 0),
-        learning_premium = GREATEST(COALESCE(total_xp, 0) + ${xp}, 0) >= 1000,
+        learning_premium = GREATEST(COALESCE(total_xp, 0) + ${xp}, 0) >= ${LEARNING_PREMIUM_XP},
         updated_at = (now() AT TIME ZONE 'UTC')
       WHERE id = ${accountId}`;
     return row.id;

@@ -23,6 +23,13 @@ describe('admin ability (port of Rails Ability)', () => {
     expect(can('sub_admin', 'read', 'dashboard')).toBe(true);
   });
 
+  it('keeps billing to the Admin role, reading included', () => {
+    for (const resource of ['billing', 'subscription_plans', 'user_subscriptions']) {
+      expect(can('Admin', 'manage', resource)).toBe(true);
+      for (const role of ['Teacher', 'sub_admin', null]) expect(can(role, 'read', resource)).toBe(false);
+    }
+  });
+
   it('summarises permissions for the panel', () => {
     expect(permissionsFor('Admin').manageAll).toBe(true);
     expect(permissionsFor('sub_admin').manage).toContain('roles');

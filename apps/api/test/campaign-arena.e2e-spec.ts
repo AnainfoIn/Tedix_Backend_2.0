@@ -13,6 +13,7 @@ import { randomUUID } from 'crypto';
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
+import { PremiumGrantsService } from '../src/app-api/entitlements/premium-grants.service';
 import { XpService } from '../src/app-api/xp/xp.service';
 import { CampaignResultsService } from '../src/app-api/campaign-arena/campaign-results.service';
 import { AppModule } from '../src/app.module';
@@ -356,6 +357,45 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect(paid.body.data.session.xp.entry).toBe(50);
     expect((await special.start('learn', sp)).status).toBe(201);
     expect((await periodic.view('pay', paid.body.data.session.sessionId)).status).toBe(404);
+  });
+
+  it('Premium comes from the grants (db change 030): a gift opens both arenas and ends on time; what was started stays playable', async () => {
+    const grants = app.get(PremiumGrantsService);
+    const id = BigInt(accountIds.hal);
+    const access = async (kind: string) => (await appApi('hal').get(`/${kind}-arena/access`)).body.data;
+    const p = await liveCampaign('Gift Periodic', 'periodic', [1, 2]);
+    const s = await liveCampaign('Gift Special', 'special', [1, 2]);
+    await x(`UPDATE accounts SET freemium_arena_attempts_count = 3 WHERE id = ${id}`);
+    // Freemium with 5 Shadows and no free competition left: neither arena.
+    expect([(await access('periodic')).reason, (await access('special')).reason]).toEqual(['FREE_ENTRIES_USED', 'SUBSCRIPTION_REQUIRED']);
+    expect([(await periodic.start('hal', p)).status, (await special.start('hal', s)).status]).toEqual([402, 402]);
+
+    await prisma.$transaction((tx) => grants.give(tx, { accountId: id, source: 'gift', endsAt: new Date(Date.now() + 3_600_000), actor: { type: 'system' } }));
+    expect([(await access('periodic')).reason, (await access('special')).reason]).toEqual(['SUBSCRIBED', 'SUBSCRIBED']);
+    const sp = await special.start('hal', s);
+    const pe = await periodic.start('hal', p);
+    expect([sp.status, pe.status]).toEqual([201, 201]);
+    expect((await q(`SELECT freemium_arena_attempts_count AS n FROM accounts WHERE id = ${id}`))[0].n).toBe(3);
+
+    // The gift runs out. payment_premium still says true (no job ran): the arenas do not trust it.
+    await x(`UPDATE premium_grants SET starts_at = now() - interval '2 hours', ends_at = now() - interval '1 second' WHERE account_id = ${id}`);
+    expect((await q(`SELECT payment_premium FROM accounts WHERE id = ${id}`))[0].payment_premium).toBe(true);
+    expect([(await access('periodic')).reason, (await access('special')).reason]).toEqual(['FREE_ENTRIES_USED', 'SUBSCRIPTION_REQUIRED']);
+    // The entry was taken with attempt 1: the attempt goes on and the 2nd one can still be started; another competition cannot.
+    expect((await answer('special', 'hal', sp.body.data.session.sessionId)).status).toBe(200);
+    expect((await appApi('hal').post(`/periodic-arena-sessions/${pe.body.data.session.sessionId}/exit`)).status).toBeLessThan(300);
+    expect((await appApi('hal').post(`/periodic-arena/campaigns/${p}/sessions`, { attemptNumber: 2 })).status).toBe(201);
+    const other = await liveCampaign('After the gift', 'periodic', [1, 2]);
+    expect((await periodic.start('hal', other)).body.code).toBe('PAYMENT_REQUIRED');
+
+    // Learning Premium alone, with the 5 Shadows.
+    await x(`UPDATE accounts SET total_xp = 1000 WHERE id = ${id}`);
+    expect([(await access('periodic')).reason, (await access('special')).reason]).toEqual(['SUBSCRIBED', 'SUBSCRIBED']);
+
+    // Back to what the later tests expect of this student.
+    for (const sid of [sp.body.data.session.sessionId]) await appApi('hal').post(`/special-arena-sessions/${sid}/exit`);
+    await x(`DELETE FROM premium_grants WHERE account_id = ${id}`);
+    await x(`UPDATE accounts SET payment_premium = NULL, total_xp = 0, freemium_arena_attempts_count = 0 WHERE id = ${id}`);
   });
 
   it('both arenas need first name, last name, city and school, for every new attempt (403, nothing used)', async () => {

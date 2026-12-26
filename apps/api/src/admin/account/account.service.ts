@@ -96,6 +96,13 @@ export class AccountService {
     return this.get(adminId);
   }
 
+  /** Before a sensitive action: a code from the authenticator app when 2FA is on, else the current password. */
+  async confirmIdentity(adminId: bigint, body: { currentPassword?: unknown; code?: unknown }): Promise<void> {
+    const admin = await this.load(adminId);
+    if (admin.twoFactorEnabled && admin.googleSecret) await this.checkCode(admin.id, body.code, admin.googleSecret);
+    else await this.checkPassword(admin, body.currentPassword);
+  }
+
   private async load(adminId: bigint) {
     const admin = await this.prisma.adminUser.findUnique({ where: { id: adminId }, include: { role: true } });
     if (!admin) throw new NotFoundException('Admin user not found');

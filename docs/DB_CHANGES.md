@@ -45,6 +45,13 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 027 | Banana Rewards: `avatar_accessories` and `banana_rewards` (accessories won after Lessons) | not applied yet | not applied yet |
 | 028 | Shadow display: `shadows.display_pattern` / `display_line` and `session_shadow_displays` (the Shadow a session shows) | not applied yet | not applied yet |
 | 029 | XP history index: a student's XP by date (one index, nothing else) | not applied yet | not applied yet |
+| 030 | Premium grants: why and until when a student has Paid Premium, and the billing audit log | not applied yet | not applied yet |
+| 031 | Stripe catalogue: a copy of the Stripe products and prices, which prices are on sale, the readings, the inbox of Stripe messages (needs 030) | not applied yet | not applied yet |
+| 032 | Buying Premium: Stripe customers, payment pages, subscriptions, invoices, the list of test accounts (needs 030 and 031) | not applied yet | not applied yet |
+| 033 | Payment problems: why a subscription gives Premium now, the grace period after a refused renewal and its length (needs 032) | not applied yet | not applied yet |
+| 034 | Bank disputes, and renewals to switch off when an account is blocked (needs 033) | not applied yet | not applied yet |
+| 035 | Price increases for subscribers: what each one was told, and the answer (needs 034) | not applied yet | not applied yet |
+| 036 | Every price on sale is for every student, free ones too: the list of test accounts and its rules are removed (needs 032) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1621,3 +1628,299 @@ No restart is needed. Undo: `down.sql` (drops the index).
 `check-before`, `up` as a user who does not own the table (refused), `up`, `verify`, a second `up` (refused), `down`, `up` again, on a throwaway
 database. `test/stats.e2e-spec.ts`: the same numbers with and without the index. Speed, synthetic data (2.5 million XP rows, a student
 with 4,400 sessions): `GET /me/stats` about 100 ms with it, 320 ms without. Not yet run on a copy of the Dev or prod data.
+
+## 030 Premium grants
+
+Two new tables for the subscriptions (phase 1; APP_API.md "Premium"). **Additive**: no existing table or row changes, and Rails does not see them.
+
+- `premium_grants`: one row per reason for Paid Premium (`subscription`, `gift`, `prize`, `legacy`), with its start and end. The same
+  subscription or prize (`source`, `source_ref`) can give Premium only once.
+- `billing_audit_log`: who changed what about Premium and billing, with the values before and after. The database refuses to change or
+  delete a row.
+
+**Nobody gains or loses Premium when it is applied.** An account with `payment_premium` and no grant keeps its Paid Premium. When such an
+account gets its first grant, the API first records what it had as a `legacy` grant without an end, so a subscription that ends later
+cannot take it away. `accounts.payment_premium` stays as the summary for analytics, notifications and lists; the API writes it only for
+accounts with a grant.
+
+**The API works without it**, as before (`payment_premium` and the XP).
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/030-premium-grants
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-030-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | the owner of accounts | t | t | user; then the accounts and how many have Paid Premium
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the owner of accounts; as another user than the API's: then also the GRANTs below)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): t | 5 | 2 | t; then the same two numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself (no DELETE on purpose: grants are ended, never deleted):
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON premium_grants TO tedix;
+GRANT SELECT, INSERT ON billing_audit_log TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE premium_grants_id_seq, billing_audit_log_id_seq TO tedix;
+```
+
+No restart is needed. Undo: `down.sql`, only while no grant is recorded (it refuses otherwise). Restart the API after an undo.
+
+### How it was tested
+
+`check-before`, `up` as a user without the rights (refused), `up`, `verify` without and with the grants, a second `up` (refused), `down`, `up`
+again, on a throwaway database with the Rails schema. `test/premium.e2e-spec.ts`: every account identical before and after, the same
+answers of the API, legacy Premium kept after a subscription ends, grants that start and run out, the same subscription confirmed five
+times at once, the audit log. `test/campaign-arena.e2e-spec.ts`: both arenas with grants. Not yet run on a copy of the Dev or prod data.
+
+## 031 Stripe catalogue
+
+Four new tables for Admin > Subscriptions > Products & prices and for Stripe's messages (phase 2; APP_API.md "Stripe"). **Needs 030.**
+**Additive**: no existing table or row changes; the old plan and subscription tables are only read; Rails does not see the new tables.
+
+- `billing_products`, `billing_prices`: the products and prices as last read from Stripe (active, archived, deleted and inline), and Tedix's
+  own decision about each price: `review`, `published`, `off_sale`. The database itself refuses to publish a price that is archived,
+  deleted, inline or of a kind Tedix cannot sell, a free price for everyone (until 036), and two prices of one product for the same period.
+- `billing_sync_runs`: every reading of the catalogue. `billing_events`: Stripe's messages, each once, without their contents.
+
+**Nothing is written to Stripe, and applying it reads nothing from Stripe**: the first reading starts when an admin presses "Read from Stripe".
+**The API works without it**: the page says that the change is missing, and Stripe's messages are answered 503 (Stripe sends them again).
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/031-stripe-catalogue
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-031-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | t | user; then the number of old plans and old subscriptions
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as another user than the API's: then also the GRANTs below)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): t | 4 | t; then the same two numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself (no DELETE on purpose):
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON billing_products, billing_prices, billing_sync_runs, billing_events TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE billing_products_id_seq, billing_prices_id_seq, billing_sync_runs_id_seq, billing_events_id_seq TO tedix;
+```
+
+No restart is needed. Undo: `down.sql`, only while no price was ever published (it refuses otherwise). Restart the API after an undo.
+
+### How it was tested
+
+`check-before`, `up` without 030 (refused), `up` as a user without the rights (refused), `up`, `verify` without and with the grants, a second
+`up` (refused), `down`, `up` again, on a throwaway database with the Rails schema. `test/stripe-catalogue.e2e-spec.ts`: a simulated Stripe that
+answers as its documentation says and fails the test on any request that is not a GET; after every test, all accounts, grants, old plans and
+old subscriptions are identical. Not yet run against the real Stripe account, or on a copy of the Dev or prod data.
+
+## 032 Buying Premium
+
+Five new tables for buying a plan on Stripe's payment page (phase 3; APP_API.md "Buying Premium"). **Needs 030 and 031.**
+**Additive**: no existing table or row changes, nobody's Premium changes; the old plan and subscription tables are only read.
+
+- `billing_customers`: the Stripe customer of an account, one for Test and one for Live.
+- `billing_checkouts`: every payment page opened. At most one is open per account. The page's address is not kept.
+- `billing_subscriptions`, `billing_invoices`: the subscriptions and invoices as last read from Stripe. No card, name, email or invoice address.
+- `billing_test_accounts`: who sees the prices for test accounts, who added and removed them. Rows are never deleted. 036 removes this table.
+
+**Applying it sells nothing**: buying also needs `BILLING_CHECKOUT_ENABLED=true` and a price put on sale. **The API works without it**: no plans are
+shown, buying answers 503, and Stripe's messages about payments are saved as `ignored`.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/032-stripe-purchases
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-032-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | t | user; then the accounts, paid Premium and old subscriptions
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as another user than the API's: then also the GRANTs below)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): 5 | t; then the same three numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself (no DELETE on purpose):
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON billing_customers, billing_checkouts, billing_subscriptions, billing_invoices, billing_test_accounts TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE billing_customers_id_seq, billing_subscriptions_id_seq, billing_invoices_id_seq, billing_test_accounts_id_seq TO tedix;
+```
+
+No restart is needed. Undo: `down.sql`, only while nothing was bought (it refuses otherwise). Restart the API after an undo.
+
+### How it was tested
+
+`check-before`, `up` without 030 and 031 (refused), `up`, `verify` without and with the grants as a user that owns nothing, a second `up` (refused),
+`down`, `up` again, on a throwaway database with the Rails schema. `test/stripe-purchases.e2e-spec.ts`: a simulated Stripe that answers as its
+documentation says and fails the test on any write other than a customer or a payment page. **Not yet run against the real Stripe account**, or on a
+copy of the Dev or prod data.
+
+## 033 Payment problems
+
+Six new columns on `billing_subscriptions` and one new table for a renewal that is not paid (phase 5; APP_API.md "Around a renewal"). **Needs 032.**
+**Additive**: no existing value changes, nobody's Premium changes, nothing is sent to Stripe.
+
+- `access_phase`, `paid_until`: why the subscription gives Premium now (`paid`, `renewal_check`, `grace`), and until when it was paid.
+- `grace_started_at`, `grace_until`, and when its two emails were sent.
+- `billing_settings`: one row, `grace_days` = 7; changed in Admin > Subscriptions > Settings.
+
+**The API works without it, except buying**, which stays closed (it needs 034 too): a refused renewal could not be told from one that waits.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/033-payment-problems
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-033-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | t | user; then four numbers
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the owner of billing_subscriptions)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): 6 | 7 | t; then the same four numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself: `GRANT SELECT, UPDATE ON billing_settings TO tedix;`
+
+No restart is needed. Undo: `down.sql`, only while no renewal was ever refused. Restart the API after an undo.
+
+### How it was tested
+
+`check-before`, `up` without 032 (refused), `up` as a user without the rights (refused), `up`, `verify` without and with the grant, a second `up` (refused),
+`down`, `up` again, on a throwaway database with the Rails schema. `test/stripe-purchases.e2e-spec.ts`: a renewal that waits, one that is refused, late and
+wrong messages, a Stripe that does not answer, a changed setting. Not yet run against the real Stripe account, or on a copy of the Dev or prod data.
+
+## 034 Disputes and blocking
+
+One new table and three new columns on `billing_subscriptions` (phase 5; APP_API.md "Bank disputes" and "Blocked accounts"). **Needs 033.**
+**Additive**: no existing value changes, nobody's Premium changes, nothing is sent to Stripe.
+
+- `billing_disputes`: the disputes about payments of subscriptions, as last read from Stripe. No evidence, name or card.
+- `renewal_off_requested_at`, `renewal_off_requested_by`, `renewal_off_reason`: a renewal that Stripe still has to switch off.
+
+**The API works without it, except buying**, which stays closed.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/034-disputes-and-blocking
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-034-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | t | user; then four numbers
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the owner of billing_subscriptions)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): t | 3 | t; then the same four numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself:
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON billing_disputes TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE billing_disputes_id_seq TO tedix;
+```
+
+No restart is needed. Undo: `down.sql`, only while no dispute is recorded and no renewal waits to be switched off. Restart the API after an undo.
+
+### How it was tested
+
+`check-before`, `up` without 033 (refused), `up` as a user without the rights (refused), `up`, `verify` without and with the grants, a second `up` (refused),
+`down`, `up` again, on a throwaway database with the Rails schema. `test/stripe-purchases.e2e-spec.ts`: questions, disputes, won, lost, late wins, parts, older
+payments, missed messages, blocking with Stripe down. Not yet run against the real Stripe account, or on a copy of the Dev or prod data.
+
+## 035 Price changes
+
+Two new tables (phase 6; APP_API.md "A higher price for subscribers"). **Needs 034.** **Additive**: no existing table or value changes, nobody's Premium
+changes, nothing is sent to Stripe or by email. Notices go out only after an admin starts a price change.
+
+- `billing_price_changes`: which price to which, how many days before the renewal, what happens without an answer, who started and stopped it.
+- `billing_price_answers`: per subscriber and renewal the text sent, the answer, the sentence agreed to, and what Stripe still has to do. **The proof of the consent: never delete it.**
+
+**The API works without it**, buying too: only Admin > Price changes stays closed.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/035-price-changes
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-035-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | t | user; then four numbers
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the user who ran 031 and 032)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): 2 | 9 | t; then the same four numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+When the API's user (here `tedix`) did not run `up.sql` itself:
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON billing_price_changes, billing_price_answers TO tedix;
+GRANT USAGE, SELECT ON SEQUENCE billing_price_changes_id_seq, billing_price_answers_id_seq TO tedix;
+```
+
+No restart is needed. Undo: `down.sql`, only while no price change was ever started. Restart the API after an undo.
+
+### How it was tested
+
+`up` without 034 (refused), as a user without the rights (refused), `check-before`, `up`, `verify` without and with the grants, a second `up` (refused), `down`, `up`
+again, on a throwaway database with the Rails schema. `test/stripe-purchases.e2e-spec.ts`: notices, reminders, yes, no, silence, a yes taken back, Stripe down,
+an archived price, a price without a yes, stopping. Not yet run against the real Stripe account, or on a copy of the Dev or prod data.
+
+## 036 Plans for everyone
+
+Every price on sale is for every student, a free one (ZeroTest) too. **Needs 032.** **Removes** one 2.0 table and one 2.0 column, nothing of Rails:
+
+- `billing_test_accounts`, with its rows. Who was added and removed, and when, stays in `billing_audit_log`.
+- `billing_prices.audience` ("every student" or "test accounts") and the rule `billing_prices_free` (a free price for test accounts only).
+
+No account, subscription, invoice or Premium changes, nothing changes in Stripe, and no price goes on or off sale. A price that is on sale for test accounts
+is for every student afterwards: `check-before.sql` lists them.
+
+**Order: the new code first, then this.** The new code works before and after it; before it, only putting a free price on sale answers 503. The code
+from before 036 does not work after it.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/036-plans-for-everyone
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-036-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | user; prices on sale for test accounts; the list; then six numbers
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the owner of billing_prices: who ran 031 and 032)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): t | t | t | t; then the same six numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+No GRANT and no restart are needed. Undo: `down.sql`, not while a free price is on sale (it refuses). It brings back an empty list. Then restart the API,
+and as another user than the API's also run the GRANTs of 032 for `billing_test_accounts`.
+
+### How it was tested
+
+`up` without 032 and as a user without the rights (refused), `check-before`, `up`, `verify`, a second `up` (refused), `down` with a free price on sale (refused)
+and without one, `up` again, on a throwaway database with the Rails schema. Both Stripe e2e suites run it on a running API, with both prices on sale for every student.
+Not yet run on a copy of the Dev or prod data.

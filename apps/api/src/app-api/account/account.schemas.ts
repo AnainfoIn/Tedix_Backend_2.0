@@ -93,6 +93,7 @@ export const changePasswordSchema = withNewPassword(
 export const deleteAccountSchema = z
   .object({
     password: passwordInput('password').optional().meta({ description: 'The current password' }),
+    endPremium: z.boolean().optional().meta({ description: 'true: the student was told that the paid Premium time left ends with the account (409 PREMIUM_REMAINING)', example: false }),
     googleIdToken: z.string().min(1).max(5000).optional().meta({
       description: 'Instead of the password: the `credential` of a fresh "Sign in with Google" with the Google account linked to this account (required for accounts created with Google that never set a password)',
     }),

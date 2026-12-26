@@ -1,0 +1,8 @@
+Hello, {{name}}!
+Your payment did not go through
+
+{{detail}}
+
+To keep Premium, change your card or pay the open invoice in your Tedix account at {{websiteLabel}}. The bank may also be asked again.
+
+If you have a question, contact us at {{websiteLabel}}.

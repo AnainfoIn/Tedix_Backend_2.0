@@ -1,0 +1,8 @@
+Hello, {{name}}!
+Your paid Premium has ended
+
+{{detail}}
+
+You can still pay the open invoice in your Tedix account at {{websiteLabel}}. Your progress stays.
+
+If you have a question, contact us at {{websiteLabel}}.

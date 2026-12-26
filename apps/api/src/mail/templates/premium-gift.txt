@@ -1,0 +1,8 @@
+Hello, {{name}}!
+A gift from Tedix
+
+{{detail}}
+
+With Premium you can enter every Periodic Arena competition, and the Special Arena with 5 Shadows.
+
+If you have a question, contact us at {{websiteLabel}}.

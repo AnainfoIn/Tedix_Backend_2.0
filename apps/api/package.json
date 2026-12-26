@@ -12,6 +12,7 @@
     "prisma:generate": "prisma generate",
     "prisma:pull": "prisma db pull",
     "admin:create": "ts-node -r tsconfig-paths/register src/scripts/create-admin.ts",
+    "stripe:check": "ts-node --transpile-only src/scripts/stripe-check.ts",
     "mail:preview": "ts-node --transpile-only src/scripts/preview-emails.ts",
     "postinstall": "prisma generate",
     "mcp": "ts-node --transpile-only src/generate-question/mcp-server.ts"

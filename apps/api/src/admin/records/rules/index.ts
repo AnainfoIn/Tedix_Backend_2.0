@@ -3,6 +3,5 @@ import './leadership';
 import './avatar-accessories';
 import './shadows';
 import './leaderboard';
-import './subscription';
 import './contents';
 import './gamification';

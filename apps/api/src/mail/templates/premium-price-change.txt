@@ -1,0 +1,8 @@
+Hello, {{name}}!
+The price of Premium changes
+
+{{detail}}
+
+See and answer: {{buttonUrl}}
+
+Sign in to answer: opening this email changes nothing. If you have a question, contact us at {{websiteLabel}}.

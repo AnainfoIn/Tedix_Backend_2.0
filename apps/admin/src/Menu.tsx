@@ -1,6 +1,13 @@
 import InsightsIcon from '@mui/icons-material/Insights';
 import { ANALYTICS_PAGES } from './analytics/pages';
 import TranslateIcon from '@mui/icons-material/Translate';
+import CreditCardIcon from '@mui/icons-material/CreditCard';
+import PeopleOutlineIcon from '@mui/icons-material/PeopleOutline';
+import CardGiftcardIcon from '@mui/icons-material/CardGiftcard';
+import HistoryIcon from '@mui/icons-material/History';
+import HistoryToggleOffIcon from '@mui/icons-material/HistoryToggleOff';
+import TrendingUpIcon from '@mui/icons-material/TrendingUp';
+import TuneIcon from '@mui/icons-material/Tune';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
 import SchoolOutlinedIcon from '@mui/icons-material/SchoolOutlined';
@@ -66,10 +73,19 @@ export const RESOURCE_LABELS: Record<string, string> = {
   authors_and_contributors: 'Authors & Contributors',
 };
 
-const SECTION_ENTRIES: Array<[string, Entry[]]> = SECTIONS.map(({ name, resources }) => [
-  name,
-  resources.map((resource, i) => ({ resource, priority: i + 1 })),
-]);
+const SECTION_ENTRIES: Array<[string, Entry[]]> = [
+  ...SECTIONS.map(({ name, resources }): [string, Entry[]] => [name, resources.map((resource, i) => ({ resource, priority: i + 1 }))]),
+  // The Admin role only (ability.ts, ADMIN_ONLY). The old plans and subscriptions stay reachable by address, read-only.
+  ['Subscriptions', [
+    { route: '/billing/subscribers', label: 'Subscribers', icon: <PeopleOutlineIcon />, permission: 'billing', priority: 1 },
+    { route: '/billing/premium', label: 'Premium access', icon: <CardGiftcardIcon />, permission: 'billing', priority: 2 },
+    { route: '/billing/catalogue', label: 'Products & prices', icon: <CreditCardIcon />, permission: 'billing', priority: 3 },
+    { route: '/billing/price-changes', label: 'Price changes', icon: <TrendingUpIcon />, permission: 'billing', priority: 4 },
+    { route: '/billing/previous-app', label: 'Previous app', icon: <HistoryToggleOffIcon />, permission: 'billing', priority: 5 },
+    { route: '/billing/history', label: 'History', icon: <HistoryIcon />, permission: 'billing', priority: 6 },
+    { route: '/billing/settings', label: 'Settings', icon: <TuneIcon />, permission: 'billing', priority: 7 },
+  ]],
+];
 /** What "More" lists: the sections, then (when switched on) the other old groups. */
 const MORE_ENTRIES: Array<[string, Entry[]]> = [
   ...SECTION_ENTRIES,

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { pendingEmailSchema } from '../account/account.schemas';
 import { accessorySchema, baseAvatarSchema } from '../banana-rewards/banana-rewards.schemas';
 import { idName } from '../common/schemas';
+import { tierField } from '../entitlements/entitlements.schemas';
 
 export const unitSchema = z
   .object({
@@ -41,6 +42,7 @@ export const meSchema = z.object({
   school: idName.nullable(),
   avatar: z.object({ favoriteColor: z.string().nullable(), health: z.string().nullable(), needsSetup: z.boolean().meta({ description: 'No colour chosen yet: show the avatar picker' }), base: baseAvatarSchema, accessory: accessorySchema.nullable().meta({ description: 'The accessory worn (Banana Rewards), or `null`: the plain avatar' }) }),
   xp: z.object({ total: z.number().int(), medals: z.number().int(), learningPremium: z.boolean(), paymentPremium: z.boolean() }),
+  premium: z.object({ active: z.boolean().meta({ description: 'Learning or Paid Premium', example: false }), tier: tierField }).meta({ description: 'More about it: GET /me/premium' }),
   goals: z.object({
     daily: z.string().nullable().meta({ description: 'Stored daily goal (Rails enum: super_easy, easy, really_committed, totally_dedicated)' }),
     streak: z.string().nullable().meta({ description: 'Stored streak goal (Rails enum: easy, dedicated, super_dedicated, wow_look_at_you)' }),

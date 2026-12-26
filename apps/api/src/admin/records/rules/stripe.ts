@@ -1,6 +1,4 @@
-import { randomBytes } from 'crypto';
-
-/** Minimal Stripe REST client (form-encoded POST), so the admin needs no SDK. */
+/** Minimal Stripe REST client (form-encoded POST) for the customer's profile (stripe-customer.service.ts). The catalogue is only read: app-api/billing/stripe-reader.ts. */
 export class StripeError extends Error {}
 
 function encode(params: Record<string, unknown>, prefix = ''): string[] {
@@ -17,10 +15,6 @@ function encode(params: Record<string, unknown>, prefix = ''): string[] {
 export function stripeConfigured(): boolean {
   return !!process.env.STRIPE_SECRET_KEY;
 }
-
-/** Rails stubs Stripe in the test environment with random ids. */
-export const stripeStubbed = () => !stripeConfigured() && process.env.NODE_ENV === 'test';
-export const fakeStripeId = (kind: string) => `test_${kind}_${randomBytes(8).toString('hex')}`;
 
 export async function stripePost<T = { id: string }>(path: string, params: Record<string, unknown>): Promise<T> {
   const res = await fetch(`https://api.stripe.com/v1/${path}`, {
