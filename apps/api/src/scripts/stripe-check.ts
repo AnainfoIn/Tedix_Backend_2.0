@@ -44,9 +44,10 @@ async function main(): Promise<void> {
 
     console.log('\n2. Database changes');
     try {
-      for (const [n, change] of [['030', 'premiumGrants'], ['031', 'stripeCatalogue'], ['032', 'stripePurchases'], ['033', 'paymentProblems'], ['034', 'disputes'], ['035', 'priceChanges']] as const) {
+      for (const [n, change] of [['030', 'premiumGrants'], ['031', 'stripeCatalogue'], ['032', 'stripePurchases'], ['033', 'paymentProblems'], ['034', 'disputes'], ['035', 'priceChanges'], ['036', 'plansForEveryone']] as const) {
         if (await hasDbChange(prisma, change)) ok(n);
         else if (n === '035') note('035 is not applied: only needed for a price increase');
+        else if (n === '036') no('036 is not applied: a free price (ZeroTest) cannot be put on sale');
         else no(`${n} is not applied`);
       }
     } catch {

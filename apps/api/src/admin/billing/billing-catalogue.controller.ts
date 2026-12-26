@@ -42,8 +42,8 @@ export class BillingCatalogueController {
   @HttpCode(200)
   @RequirePermission('manage', 'billing')
   @ApiOperation({
-    summary: 'Put a price on sale in the app: { audience: "everyone" | "test_accounts", seen: { unitAmount, currency, interval, intervalCount }, code | currentPassword }',
-    description: 'Changes Tedix only. The price is read from Stripe again and must be the one seen. `code`: the 2FA code when 2FA is on, else `currentPassword`. A free price: test accounts only. 409: the price changed, or another price of the product for the same period is on sale.',
+    summary: 'Put a price on sale in the app: { seen: { unitAmount, currency, interval, intervalCount }, code | currentPassword }',
+    description: 'Changes Tedix only. The price is read from Stripe again and must be the one seen. `code`: the 2FA code when 2FA is on, else `currentPassword`. It is for every student; a free price gives them Premium without paying, and needs db change 036. 409: the price changed, or another price of the product for the same period is on sale.',
   })
   async publish(@CurrentAdmin() admin: AuthenticatedAdmin, @Param('id') id: string, @Body() body: Record<string, unknown>) {
     return { data: await this.catalogue.publish(admin.id, parseId(id), body ?? {}) };

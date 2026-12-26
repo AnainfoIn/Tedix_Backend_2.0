@@ -1,6 +1,6 @@
 /**
  * End-to-end tests of buying Premium (db change 032) against a real Postgres and a simulated Stripe (support/fake-stripe.ts): the plans a
- * student sees, the test accounts, the payment page, what opens Premium and what does not, renewals, late and refused payments, cancelling,
+ * student sees, the payment page, what opens Premium and what does not, renewals, late and refused payments, cancelling,
  * messages twice, late or lost, two purchases, and that nobody else's Premium changes. Needs TEST_DATABASE_URL pointing at a throwaway
  * database: its tables are recreated.
  */
@@ -32,6 +32,7 @@ const CHANGE = '032-stripe-purchases';
 const PROBLEMS = '033-payment-problems';
 const DISPUTES = '034-disputes-and-blocking';
 const PRICES = '035-price-changes';
+const EVERYONE = '036-plans-for-everyone';
 const DAY = 86_400;
 /** bcrypt of "secret123" */
 const HASH = '$2a$04$aEX3E3SpgSkH/LW7CJH.puiX6W7gGQNNJ0Z3i/qm49cfgsfih/mUO';
@@ -174,7 +175,6 @@ describeDb('Buying Premium (e2e)', () => {
     expect((await post('ana', '/me/subscription/cancel')).body.code).toBe('NO_SUBSCRIPTION');
     expect(await data('ana', '/me/subscription/invoices')).toEqual({ invoices: [] });
     expect((await admin('get', 'subscribers')).body.data).toMatchObject({ ready: false });
-    expect((await admin('post', 'test-accounts', { account: 'tess' })).status).toBe(503);
     expect((await message('invoice.paid', 'in_x')).status).toBe('ignored');
     expect(stripe.writes).toEqual([]);
   });
@@ -201,27 +201,45 @@ describeDb('Buying Premium (e2e)', () => {
     expect(await data('ana', '/billing/plans')).toEqual({ available: true, plans: [] });
   });
 
-  it('nothing is on sale until an admin publishes it; ZeroTest only for the test list', async () => {
+  it('nothing is on sale until an admin publishes it; what is on sale is for every student', async () => {
     await admin('post', 'catalogue/sync');
     expect((await data('ana', '/billing/plans')).plans).toEqual([]);
     const prices = (await admin('get', 'catalogue')).body.data.products.flatMap((p: any) => p.prices);
-    for (const p of prices) {
-      const free = p.unitAmount === 0;
-      plan[free ? 'zero' : 'premium'] = p.id;
-      const r = await admin('post', `prices/${p.id}/publish`, { audience: free ? 'test_accounts' : 'everyone', currentPassword: 'secret123', seen: { unitAmount: p.unitAmount, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount } });
-      expect(r.status).toBe(200);
-    }
-    const PREMIUM = { id: plan.premium, name: 'Premium', description: null, amount: '19.00', currency: 'EUR', interval: 'year', intervalCount: 1, free: false, testAccountsOnly: false };
+    for (const p of prices) plan[p.unitAmount === 0 ? 'zero' : 'premium'] = p.id;
+    const publish = (id: number) => {
+      const p = prices.find((x: any) => x.id === id);
+      return admin('post', `prices/${id}/publish`, { currentPassword: 'secret123', seen: { unitAmount: p.unitAmount, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount } });
+    };
+    const PREMIUM = { id: plan.premium, name: 'Premium', description: null, amount: '19.00', currency: 'EUR', interval: 'year', intervalCount: 1, free: false };
+    // Before 036: Premium works, the free one waits for the change.
+    expect((await publish(plan.premium)).status).toBe(200);
+    const early = await publish(plan.zero);
+    expect([early.status, early.body.message]).toEqual([503, expect.stringContaining('036')]);
     expect((await data('tess', '/billing/plans')).plans).toMatchObject([PREMIUM]);
     expect((await start('tess', plan.zero)).body.code).toBe('PLAN_NOT_AVAILABLE');
 
-    expect((await admin('post', 'test-accounts', { account: 'nobody' })).body.errors).toHaveProperty('account');
-    expect((await admin('post', 'test-accounts', { account: 'tess' }, 'viewer')).status).toBe(403);
-    expect((await admin('get', 'test-accounts', {}, 'viewer')).status).toBe(403);
-    expect((await admin('post', 'test-accounts', { account: ' TESS@tedix.test ' })).body.data.items).toMatchObject([{ accountId: ids.tess, userName: 'tess', addedBy: 'admin@tedix.test', hasTestSubscription: false }]);
-    expect((await admin('post', 'test-accounts', { account: 'tess' })).status).toBe(409);
-    expect((await data('tess', '/billing/plans')).plans).toMatchObject([PREMIUM, { id: plan.zero, name: 'ZeroTest', amount: '0.00', free: true, testAccountsOnly: true }]);
-    expect((await data('ana', '/billing/plans')).plans).toMatchObject([PREMIUM]);
+    // 036: nobody and no price changes, except the audience. The undo gives the rules back, and refuses while a free price is on sale.
+    await x(`INSERT INTO billing_test_accounts (account_id, added_by) VALUES (${ids.tess}, 1)`);
+    const state = async () => [await q('SELECT * FROM accounts ORDER BY id'), await q(`SELECT id, stripe_id, unit_amount, status, published_at, published_by, attention FROM billing_prices ORDER BY id`), await q('SELECT * FROM premium_grants ORDER BY id')];
+    const before = await state();
+    await run('up.sql', EVERYONE);
+    await expect(run('up.sql', EVERYONE)).rejects.toThrow(/already applied/);
+    await run('down.sql', EVERYONE);
+    await expect(run('down.sql', EVERYONE)).rejects.toThrow(/not applied/);
+    await expect(x(`UPDATE billing_prices SET status = 'published', audience = 'everyone', published_at = now(), published_by = 1 WHERE id = ${plan.zero}`)).rejects.toThrow(/billing_prices_free|23514/);
+    expect(await q(`SELECT audience FROM billing_prices WHERE id = ${plan.premium}`)).toEqual([{ audience: 'everyone' }]);
+    await run('up.sql', EVERYONE);
+    expect(await state()).toEqual(before);
+    expect((await publish(plan.zero)).status).toBe(200);
+    await expect(run('down.sql', EVERYONE)).rejects.toThrow(/take it off sale first/);
+
+    const zero = { id: plan.zero, name: 'ZeroTest', amount: '0.00', interval: 'month', free: true };
+    for (const who of ['tess', 'ana']) {
+      const { plans } = await data(who, '/billing/plans');
+      expect(plans).toMatchObject([PREMIUM, zero]);
+      expect(plans[0]).not.toHaveProperty('testAccountsOnly');
+    }
+    for (const [method, url] of [['get', 'test-accounts'], ['post', 'test-accounts']] as const) expect((await admin(method, url)).status).toBe(404);
     expect(stripe.writes).toEqual([]);
   });
 
@@ -379,16 +397,13 @@ describeDb('Buying Premium (e2e)', () => {
     expect(stripe.customers.filter((c) => c.metadata.account_id === String(ids.race))).toHaveLength(1);
   });
 
-  it('ZeroTest: no payment, Premium for the test account; off the list it is not offered, and what runs goes on', async () => {
+  it('ZeroTest: any student gets Premium without paying; Premium cannot be bought next to it', async () => {
     const r = await start('tess', plan.zero);
     stripe.pay(await sessionOf(r.body.data.id));
     expect(await status('tess', r.body.data.id)).toBe('completed');
     expect((await premium('tess')).tier).toBe('paid');
-    expect((await admin('get', 'test-accounts')).body.data.items).toMatchObject([{ hasTestSubscription: true }]);
-    expect((await admin('post', `test-accounts/${ids.tess}/remove`)).body.data.items).toEqual([]);
-    expect((await admin('post', `test-accounts/${ids.tess}/remove`)).status).toBe(404);
-    expect((await data('tess', '/billing/plans')).plans.map((p: any) => p.name)).toEqual(['Premium']);
-    expect((await premium('tess')).tier).toBe('paid');
+    expect(await subscription('tess')).toMatchObject({ state: 'active', plan: { id: plan.zero, amount: '0.00', free: true } });
+    expect((await start('tess', plan.premium)).body.code).toBe('SUBSCRIPTION_EXISTS');
   });
 
   it('Premium from before stays when a subscription is bought and ends', async () => {
@@ -615,16 +630,16 @@ describeDb('Buying Premium (e2e)', () => {
     for (const id of ['0', 'in_1', '1;2', '99999999']) expect((await get('bob', `/me/subscription/invoices/${encodeURIComponent(id)}`)).status).toBe(404);
   });
 
-  it('a free test plan: no card, and it does not start again once the account is off the list', async () => {
-    await admin('post', 'test-accounts', { account: 'zero' });
+  it('a free plan: no card, and renewal off and on', async () => {
     const r = await start('zero', plan.zero);
     stripe.pay(await sessionOf(r.body.data.id));
     expect(await status('zero', r.body.data.id)).toBe('completed');
     expect((await subscription('zero')).actions).toEqual({ cancel: true, resume: false, changeCard: false });
     expect(await data('zero', '/me/subscription/card')).toEqual({ card: null });
     await post('zero', '/me/subscription/cancel');
-    await admin('post', `test-accounts/${ids.zero}/remove`);
-    expect((await post('zero', '/me/subscription/resume')).body.code).toBe('RESUME_NOT_POSSIBLE');
+    expect((await subscription('zero')).state).toBe('cancelling');
+    await post('zero', '/me/subscription/resume');
+    expect((await subscription('zero')).state).toBe('active');
   });
 
   it('an account can be deleted once renewal is off, after the student was told that paid time ends', async () => {
@@ -1057,7 +1072,7 @@ describeDb('Buying Premium (e2e)', () => {
     stripe.price('price_month', product, 2600, { recurring: { interval: 'month', interval_count: 1, trial_period_days: null, usage_type: 'licensed' } });
     await admin('post', 'catalogue/sync');
     const all = async () => (await admin('get', 'catalogue')).body.data.products.flatMap((p: any) => p.prices);
-    const publish = async (p: any) => admin('post', `prices/${p.id}/publish`, { audience: 'everyone', currentPassword: 'secret123', seen: { unitAmount: p.unitAmount, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount } });
+    const publish = async (p: any) => admin('post', `prices/${p.id}/publish`, { currentPassword: 'secret123', seen: { unitAmount: p.unitAmount, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount } });
     const find = async (id: string) => (await all()).find((p: any) => p.stripeId === id);
     plan.p25 = (await find('price_25')).id;
     const body = { fromPriceId: plan.premium, toPriceId: plan.p25, noticeDays: 30, noAnswer: 'end', seen: { from: 1900, to: 2500 }, currentPassword: 'secret123' };
@@ -1065,7 +1080,7 @@ describeDb('Buying Premium (e2e)', () => {
     await admin('post', `prices/${plan.premium}/take-off-sale`);
     expect((await publish(await find('price_25'))).status).toBe(200);
     expect((await publish(await find('price_month'))).status).toBe(200);
-    expect((await data('mutt', '/billing/plans')).plans.map((p: any) => p.amount)).toEqual(['26.00', '25.00']);
+    expect((await data('mutt', '/billing/plans')).plans.map((p: any) => p.amount)).toEqual(['26.00', '25.00', '0.00']);
 
     const [o, ...others] = (await change('get')).body.data.options;
     expect(others).toEqual([]);
@@ -1271,10 +1286,10 @@ describeDb('Buying Premium (e2e)', () => {
   it('the other choice, the old price stays: a no and silence change nothing, and nobody is asked twice', async () => {
     await admin('post', `prices/${plan.p25}/take-off-sale`);
     const old = (await admin('get', 'catalogue')).body.data.products.flatMap((p: any) => p.prices).find((p: any) => p.id === plan.premium);
-    await admin('post', `prices/${old.id}/publish`, { audience: 'everyone', currentPassword: 'secret123', seen: { unitAmount: 1900, currency: 'eur', interval: 'year', intervalCount: 1 } });
+    await admin('post', `prices/${old.id}/publish`, { currentPassword: 'secret123', seen: { unitAmount: 1900, currency: 'eur', interval: 'year', intervalCount: 1 } });
     for (const who of ['keep1', 'keep2', 'pstop']) subs[who] = (await buy(who)).sub;
     await admin('post', `prices/${old.id}/take-off-sale`);
-    await admin('post', `prices/${plan.p25}/publish`, { audience: 'everyone', currentPassword: 'secret123', seen: { unitAmount: 2500, currency: 'eur', interval: 'year', intervalCount: 1 } });
+    await admin('post', `prices/${plan.p25}/publish`, { currentPassword: 'secret123', seen: { unitAmount: 2500, currency: 'eur', interval: 'year', intervalCount: 1 } });
     expect((await change('post', '', { fromPriceId: plan.premium, toPriceId: plan.p25, noticeDays: 30, noAnswer: 'keep', seen: { from: 1900, to: 2500 }, currentPassword: 'secret123' })).status).toBe(200);
     for (const who of ['keep1', 'keep2', 'pstop']) await renewsIn(who, subs[who], 33);
     await events.check();
@@ -1453,7 +1468,7 @@ describeDb('Buying Premium (e2e)', () => {
   });
 
   it('two subscriptions by mistake: the admin stops exactly one, and marks it as looked at', async () => {
-    await admin('post', `prices/${plan.p25}/publish`, { audience: 'everyone', currentPassword: 'secret123', seen: { unitAmount: 2500, currency: 'eur', interval: 'year', intervalCount: 1 } });
+    await admin('post', `prices/${plan.p25}/publish`, { currentPassword: 'secret123', seen: { unitAmount: 2500, currency: 'eur', interval: 'year', intervalCount: 1 } });
     const r = await start('pair2', plan.p25);
     const first = stripe.pay(await sessionOf(r.body.data.id));
     await status('pair2', r.body.data.id);
@@ -1480,6 +1495,25 @@ describeDb('Buying Premium (e2e)', () => {
     expect((await admin('post', `prices/${month.id}/archive`, pw)).status).toBe(200);
     expect(stripe.prices.find((p) => p.id === 'price_month').active).toBe(false);
     expect((await admin('post', `prices/${month.id}/activate`, pw)).body.data.catalogue.products.flatMap((p: any) => p.prices).find((p: any) => p.id === month.id)).toMatchObject({ active: true, status: expect.not.stringMatching('published') });
+  });
+
+  it('0.19 made by the old Admin instead of 19 is repaired: it cannot go on sale, a new price of 19.00 can, then the wrong one is archived', async () => {
+    const pw = { currentPassword: 'secret123' };
+    stripe.product('prod_old_admin', { name: 'Old admin plan' });
+    stripe.price('price_019', 'prod_old_admin', 19);
+    const [oldPlan] = await q<{ id: bigint }>(`INSERT INTO bx_block_stripe_integration_plans (name, interval, price_cents, stripe_price_id, stripe_product_id, created_at, updated_at) VALUES ('Old admin plan', 1, 19, 'price_019', 'prod_old_admin', now(), now()) RETURNING id`);
+    const read = (await admin('post', 'catalogue/sync')).body.data.catalogue;
+    const of = (c: any) => c.products.find((p: any) => p.stripeId === 'prod_old_admin').prices;
+    const [wrong] = of(read);
+    expect(wrong).toMatchObject({ amount: '0.19', canPublish: false, oldPlan: { id: Number(oldPlan.id), recordedPrice: 19, match: 'hundred_times_less' } });
+    const made = await admin('post', `prices/${wrong.id}/new-amount`, { amount: '19.00', ...pw });
+    expect(made.status).toBe(200);
+    expect(stripe.prices.at(-1)).toMatchObject({ product: 'prod_old_admin', unit_amount: 1900, currency: 'eur', recurring: { interval: 'year' } });
+    const right = of(made.body.data.catalogue).find((p: any) => p.amount === '19.00');
+    expect(right).toMatchObject({ canPublish: true, unsupported: [] });
+    expect((await admin('post', `prices/${wrong.id}/archive`, pw)).status).toBe(200);
+    expect(stripe.prices.find((p) => p.id === 'price_019')).toMatchObject({ active: false, unit_amount: 19 });
+    expect(await q(`SELECT price_cents FROM bx_block_stripe_integration_plans WHERE id = ${oldPlan.id}`)).toEqual([{ price_cents: 19 }]);
   });
 
   it('messages that failed are handled again when the admin asks; the bank asking to confirm a renewal is a payment problem', async () => {

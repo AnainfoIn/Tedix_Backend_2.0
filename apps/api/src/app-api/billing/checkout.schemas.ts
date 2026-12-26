@@ -9,8 +9,7 @@ export const planSchema = z.object({
   currency: z.string().meta({ example: 'EUR' }),
   interval: z.enum(['month', 'year']).meta({ example: 'year' }),
   intervalCount: z.number().int().meta({ description: '1: every month or year; 3 with `month`: every 3 months', example: 1 }),
-  free: z.boolean().meta({ description: 'Nothing is charged and no card is asked for', example: false }),
-  testAccountsOnly: z.boolean().meta({ description: 'Only accounts on the admins\' test list see it', example: false }),
+  free: z.boolean().meta({ description: 'Nothing is charged and no card is asked for. It opens Premium like a paid plan', example: false }),
 });
 export const plansSchema = z.object({
   available: z.boolean().meta({ description: 'false: buying is switched off; show no plan', example: true }),
@@ -106,7 +105,7 @@ export const checkoutStatusSchema = z.object({
 });
 export const startedCheckoutSchema = checkoutStatusSchema.extend({ url: z.string().meta({ description: "Stripe's payment page: send the browser there. Do not store it", example: 'https://checkout.stripe.com/c/pay/cs_test_...' }) });
 
-const PLAN = { id: 2, name: 'Premium', description: null, amount: '19.00', currency: 'EUR', interval: 'year', intervalCount: 1, free: false, testAccountsOnly: false };
+const PLAN = { id: 2, name: 'Premium', description: null, amount: '19.00', currency: 'EUR', interval: 'year', intervalCount: 1, free: false };
 const CARD = { type: 'card', brand: 'visa', last4: '4242', expiryMonth: 8, expiryYear: 2028, expired: false };
 const PAGE = { id: '5f0c3a52-6c0e-4b51-9a5d-0c4a6f0e8a11', planId: 2, expiresAt: '2026-12-25T15:30:00.000Z' };
 export const CHECKOUT_EXAMPLES = {

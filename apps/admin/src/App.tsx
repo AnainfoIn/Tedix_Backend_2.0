@@ -55,7 +55,6 @@ const BillingHistoryPage = lazyPage(() => import('./billing/HistoryPage').then((
 const PreviousAppPage = lazyPage(() => import('./billing/PreviousAppPage').then((m) => m.PreviousAppPage));
 const PriceChangesPage = lazyPage(() => import('./billing/PriceChangesPage').then((m) => m.PriceChangesPage));
 const BillingSettingsPage = lazyPage(() => import('./billing/BillingSettingsPage').then((m) => m.BillingSettingsPage));
-const TestAccountsPage = lazyPage(() => import('./billing/TestAccountsPage').then((m) => m.TestAccountsPage));
 const AccountPage = lazyPage(() => import('./resources/account').then((m) => m.AccountPage));
 const CampaignCreate = lazyPage(() => import('./resources/leadership/campaigns').then((m) => m.CampaignCreate));
 const CampaignEdit = lazyPage(() => import('./resources/leadership/campaigns').then((m) => m.CampaignEdit));
@@ -146,7 +145,6 @@ export function App() {
         <Route path="/billing/previous-app" element={<PreviousAppPage />} />
         <Route path="/billing/price-changes" element={<PriceChangesPage />} />
         <Route path="/billing/settings" element={<BillingSettingsPage />} />
-        <Route path="/billing/test-accounts" element={<TestAccountsPage />} />
         <Route path="/account" element={<AccountPage />} />
       </CustomRoutes>
       {LEVEL_ORDER.map((key) => (

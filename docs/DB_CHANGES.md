@@ -51,6 +51,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 033 | Payment problems: why a subscription gives Premium now, the grace period after a refused renewal and its length (needs 032) | not applied yet | not applied yet |
 | 034 | Bank disputes, and renewals to switch off when an account is blocked (needs 033) | not applied yet | not applied yet |
 | 035 | Price increases for subscribers: what each one was told, and the answer (needs 034) | not applied yet | not applied yet |
+| 036 | Every price on sale is for every student, free ones too: the list of test accounts and its rules are removed (needs 032) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1684,7 +1685,7 @@ Four new tables for Admin > Subscriptions > Products & prices and for Stripe's m
 
 - `billing_products`, `billing_prices`: the products and prices as last read from Stripe (active, archived, deleted and inline), and Tedix's
   own decision about each price: `review`, `published`, `off_sale`. The database itself refuses to publish a price that is archived,
-  deleted, inline or of a kind Tedix cannot sell, a free price for everyone, and two prices of one product for the same period.
+  deleted, inline or of a kind Tedix cannot sell, a free price for everyone (until 036), and two prices of one product for the same period.
 - `billing_sync_runs`: every reading of the catalogue. `billing_events`: Stripe's messages, each once, without their contents.
 
 **Nothing is written to Stripe, and applying it reads nothing from Stripe**: the first reading starts when an admin presses "Read from Stripe".
@@ -1730,7 +1731,7 @@ Five new tables for buying a plan on Stripe's payment page (phase 3; APP_API.md 
 - `billing_customers`: the Stripe customer of an account, one for Test and one for Live.
 - `billing_checkouts`: every payment page opened. At most one is open per account. The page's address is not kept.
 - `billing_subscriptions`, `billing_invoices`: the subscriptions and invoices as last read from Stripe. No card, name, email or invoice address.
-- `billing_test_accounts`: who sees the prices for test accounts, who added and removed them. Rows are never deleted.
+- `billing_test_accounts`: who sees the prices for test accounts, who added and removed them. Rows are never deleted. 036 removes this table.
 
 **Applying it sells nothing**: buying also needs `BILLING_CHECKOUT_ENABLED=true` and a price put on sale. **The API works without it**: no plans are
 shown, buying answers 503, and Stripe's messages about payments are saved as `ignored`.
@@ -1885,3 +1886,41 @@ No restart is needed. Undo: `down.sql`, only while no price change was ever star
 `up` without 034 (refused), as a user without the rights (refused), `check-before`, `up`, `verify` without and with the grants, a second `up` (refused), `down`, `up`
 again, on a throwaway database with the Rails schema. `test/stripe-purchases.e2e-spec.ts`: notices, reminders, yes, no, silence, a yes taken back, Stripe down,
 an archived price, a price without a yes, stopping. Not yet run against the real Stripe account, or on a copy of the Dev or prod data.
+
+## 036 Plans for everyone
+
+Every price on sale is for every student, a free one (ZeroTest) too. **Needs 032.** **Removes** one 2.0 table and one 2.0 column, nothing of Rails:
+
+- `billing_test_accounts`, with its rows. Who was added and removed, and when, stays in `billing_audit_log`.
+- `billing_prices.audience` ("every student" or "test accounts") and the rule `billing_prices_free` (a free price for test accounts only).
+
+No account, subscription, invoice or Premium changes, nothing changes in Stripe, and no price goes on or off sale. A price that is on sale for test accounts
+is for every student afterwards: `check-before.sql` lists them.
+
+**Order: the new code first, then this.** The new code works before and after it; before it, only putting a free price on sale answers 503. The code
+from before 036 does not work after it.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/036-plans-for-everyone
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-036-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): t | t | owner | t | user; prices on sale for test accounts; the list; then six numbers
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the owner of billing_prices: who ran 031 and 032)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only, as the API's user): t | t | t | t; then the same six numbers as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+No GRANT and no restart are needed. Undo: `down.sql`, not while a free price is on sale (it refuses). It brings back an empty list. Then restart the API,
+and as another user than the API's also run the GRANTs of 032 for `billing_test_accounts`.
+
+### How it was tested
+
+`up` without 032 and as a user without the rights (refused), `check-before`, `up`, `verify`, a second `up` (refused), `down` with a free price on sale (refused)
+and without one, `up` again, on a throwaway database with the Rails schema. Both Stripe e2e suites run it on a running API, with both prices on sale for every student.
+Not yet run on a copy of the Dev or prod data.

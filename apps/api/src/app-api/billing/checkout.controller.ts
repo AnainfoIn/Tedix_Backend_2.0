@@ -32,10 +32,10 @@ export class CheckoutController {
   ) {}
 
   @Get('billing/plans')
-  @ApiOperation({ summary: 'The plans this student can buy', description: 'Only prices an admin put on sale. Accounts on the admins\' test list also see the ones for test accounts (`testAccountsOnly`).' })
+  @ApiOperation({ summary: 'The plans this student can buy', description: 'Only prices an admin put on sale. The same for every student.' })
   @ApiData(200, 'The plans', plansSchema, EX.plans)
-  async plans(@CurrentPrincipal() me: AppPrincipal) {
-    return { data: await this.checkout.plans(me.accountId) };
+  async plans() {
+    return { data: await this.checkout.plans() };
   }
 
   @Get('me/subscription')

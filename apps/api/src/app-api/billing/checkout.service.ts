@@ -25,7 +25,7 @@ const REUSE_MINUTES = 10;
 /** Coming back from the payment page, the app asks every few seconds: Stripe is asked at most this often. */
 const RECHECK_MS = 3_000;
 
-interface PlanRow { id: bigint; stripe_id: string; name: string; description: string | null; unit_amount: bigint; currency: string; recurring_interval: 'month' | 'year'; interval_count: number; audience: 'everyone' | 'test_accounts' }
+interface PlanRow { id: bigint; stripe_id: string; name: string; description: string | null; unit_amount: bigint; currency: string; recurring_interval: 'month' | 'year'; interval_count: number }
 
 /** Buying Premium on Stripe's own page. Tedix never sees the card. */
 @Injectable()
@@ -48,9 +48,9 @@ export class CheckoutService {
     return this.env.billing.checkoutEnabled && !!this.stripe.key() && !!webhookSecret() && (await this.sync.readyToSell());
   }
 
-  async plans(accountId: bigint) {
+  async plans() {
     const available = await this.available();
-    const plans = available ? await this.visiblePlans(this.prisma, accountId) : [];
+    const plans = available ? await this.plansOnSale(this.prisma) : [];
     return { available, plans: plans.map((p) => ({ ...planAnswer(p), renewsAt: nextRenewal(new Date(), p.recurring_interval, p.interval_count).toISOString() })) };
   }
 
@@ -59,7 +59,7 @@ export class CheckoutService {
     const [r] = await this.prisma.$queryRaw<(PlanRow & { status: string; cancel_at: Date | null; review_reason: string | null; activated_at: Date | null; started_at: Date | null; current_period_end: Date | null; ended_at: Date | null; price_id: bigint | null; access_phase: string | null; grace_until: Date | null; unpaid_invoice: bigint | null; subscription_id: bigint })[]>`
       SELECT to_jsonb(s) ->> 'access_phase' AS access_phase, (to_jsonb(s) ->> 'grace_until')::timestamptz AS grace_until, -- db change 033
              (SELECT i.id FROM billing_invoices i WHERE i.subscription_id = s.id AND i.status = 'open' ORDER BY i.stripe_created_at DESC, i.id DESC LIMIT 1) AS unpaid_invoice,
-             s.id AS subscription_id, s.status, s.cancel_at, s.review_reason, s.activated_at, s.started_at, s.current_period_end, s.ended_at, s.price_id, p.id, p.stripe_id, b.name, b.description, p.unit_amount, p.currency, p.recurring_interval, p.interval_count, p.audience
+             s.id AS subscription_id, s.status, s.cancel_at, s.review_reason, s.activated_at, s.started_at, s.current_period_end, s.ended_at, s.price_id, p.id, p.stripe_id, b.name, b.description, p.unit_amount, p.currency, p.recurring_interval, p.interval_count
       FROM billing_subscriptions s LEFT JOIN billing_prices p ON p.id = s.price_id LEFT JOIN billing_products b ON b.id = p.product_id
       WHERE s.account_id = ${accountId} AND s.livemode = ${this.sync.livemode()} AND s.status <> 'incomplete_expired'
       ORDER BY s.status = ANY(${OPEN_STATUSES}::text[]) DESC, s.id DESC LIMIT 1`;
@@ -92,7 +92,7 @@ export class CheckoutService {
     const old = await this.previous.running(accountId);
     if (!old) return null;
     const [p] = await this.prisma.$queryRaw<PlanRow[]>`
-      SELECT p.id, p.stripe_id, b.name, b.description, p.unit_amount, p.currency, p.recurring_interval, p.interval_count, p.audience FROM billing_prices p JOIN billing_products b ON b.id = p.product_id
+      SELECT p.id, p.stripe_id, b.name, b.description, p.unit_amount, p.currency, p.recurring_interval, p.interval_count FROM billing_prices p JOIN billing_products b ON b.id = p.product_id
       WHERE p.stripe_id = ${old.price} AND p.livemode = ${this.sync.livemode()} AND p.unit_amount IS NOT NULL AND cardinality(p.unsupported) = 0`;
     const renews = old.auto_renewal !== false;
     const end = old.end_date?.toISOString() ?? null;
@@ -110,11 +110,11 @@ export class CheckoutService {
     if (!(await this.available())) throw new AppError(503, 'CHECKOUT_NOT_AVAILABLE');
     this.rate.hit([[RATE_RULES.checkoutPerAccount, String(accountId)]]);
     // Before anything is sent to Stripe; checked again once the account is held.
-    if (!(await this.visiblePlans(this.prisma, accountId)).some((p) => p.id === BigInt(input.planId))) throw new AppError(404, 'PLAN_NOT_AVAILABLE');
+    if (!(await this.plansOnSale(this.prisma)).some((p) => p.id === BigInt(input.planId))) throw new AppError(404, 'PLAN_NOT_AVAILABLE');
     const customerId = await stripeCall(() => this.customer(accountId));
     const answer = await stripeCall(() =>
       this.sync.exclusive(accountId, async (tx): Promise<{ error: AppError } | { row: CheckoutRow; url: string }> => {
-        const plan = (await this.visiblePlans(tx, accountId)).find((p) => p.id === BigInt(input.planId));
+        const plan = (await this.plansOnSale(tx)).find((p) => p.id === BigInt(input.planId));
         if (!plan) return { error: new AppError(404, 'PLAN_NOT_AVAILABLE') };
         if (await this.hasSubscription(tx, accountId, customerId)) return { error: new AppError(409, 'SUBSCRIPTION_EXISTS') };
 
@@ -155,13 +155,12 @@ export class CheckoutService {
 
   // ------------------------------------------------------------------ steps
 
-  /** The published prices this student may see: for everyone, or for test accounts when an admin put the account on the list. */
-  private visiblePlans(db: Tx | PrismaService, accountId: bigint): Promise<PlanRow[]> {
+  /** The prices an admin put on sale: the same for every student. */
+  private plansOnSale(db: Tx | PrismaService): Promise<PlanRow[]> {
     return db.$queryRaw<PlanRow[]>`
-      SELECT p.id, p.stripe_id, b.name, b.description, p.unit_amount, p.currency, p.recurring_interval, p.interval_count, p.audience
+      SELECT p.id, p.stripe_id, b.name, b.description, p.unit_amount, p.currency, p.recurring_interval, p.interval_count
       FROM billing_prices p JOIN billing_products b ON b.id = p.product_id
       WHERE p.status = 'published' AND p.livemode = ${this.sync.livemode()} AND b.stripe_active AND b.deleted_at IS NULL
-        AND (p.audience = 'everyone' OR EXISTS (SELECT 1 FROM billing_test_accounts t WHERE t.account_id = ${accountId} AND t.removed_at IS NULL))
       ORDER BY p.unit_amount DESC, p.id`;
   }
 
@@ -291,5 +290,5 @@ const NO_SUBSCRIPTION = { state: 'none' as const, previousApp: false, plan: null
 
 const planAnswer = (p: PlanRow) => ({
   id: Number(p.id), name: p.name, description: p.description, amount: amountText(Number(p.unit_amount), p.currency)!, currency: p.currency.toUpperCase(), interval: p.recurring_interval, intervalCount: p.interval_count,
-  free: Number(p.unit_amount) === 0, testAccountsOnly: p.audience === 'test_accounts',
+  free: Number(p.unit_amount) === 0,
 });

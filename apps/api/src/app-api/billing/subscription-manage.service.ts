@@ -22,7 +22,7 @@ const PAGE_MINUTES = 60;
 /** How far back a finished card page is looked for when the student comes back before Stripe's message. */
 const CARD_PAGE_HOURS = 24;
 
-interface OpenRow { id: bigint; stripe_id: string; status: string; price_id: bigint | null; audience: string | null; listed: boolean }
+interface OpenRow { id: bigint; stripe_id: string; status: string; price_id: bigint | null }
 type SetupSession = StripeCheckoutSession & { metadata: Record<string, string> | null; setup_intent: { status: string; payment_method: StripePaymentMethod | null } | string | null };
 type Changed = 'renewal_off' | 'renewal_on' | 'ended' | null;
 export type OffReason = 'account_blocked' | 'admin';
@@ -172,9 +172,8 @@ export class SubscriptionManageService {
           await this.sync.save(tx, s.id, { type: 'student', id: accountId });
           return null;
         }
-        // A test account taken off the list does not start a free plan again.
         // While the bank decides about a payment, and after it took one back, nothing more is charged to that card.
-        if (can === 'no' || (await this.isDisputed(tx, row.id)) || (row.audience === 'test_accounts' && !row.listed)) {
+        if (can === 'no' || (await this.isDisputed(tx, row.id))) {
           await this.sync.save(tx, s.id, { type: 'system' });
           return new AppError(409, 'RESUME_NOT_POSSIBLE');
         }
@@ -355,8 +354,8 @@ export class SubscriptionManageService {
   /** The student's open subscriptions, the one GET /me/subscription shows first. */
   private openRows(db: Tx | PrismaService, accountId: bigint): Promise<OpenRow[]> {
     return db.$queryRaw<OpenRow[]>`
-      SELECT s.id, s.stripe_id, s.status, s.price_id, p.audience, EXISTS (SELECT 1 FROM billing_test_accounts t WHERE t.account_id = s.account_id AND t.removed_at IS NULL) AS listed
-      FROM billing_subscriptions s LEFT JOIN billing_prices p ON p.id = s.price_id
+      SELECT s.id, s.stripe_id, s.status, s.price_id
+      FROM billing_subscriptions s
       WHERE s.account_id = ${accountId} AND s.livemode = ${this.sync.livemode()} AND s.status = ANY(${OPEN_STATUSES}::text[]) ORDER BY s.id DESC`;
   }
 

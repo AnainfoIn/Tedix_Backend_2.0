@@ -571,7 +571,8 @@ currency of `CURRENCIES` (EUR, RON, USD, GBP, HUF, PLN, CHF, CZK), free or at le
 `inline`, `one_time`, `metered`, `tiered`, `customer_chooses`, `transform_quantity`, `no_whole_amount`, `several_currencies`, `interval`, `currency`, `below_minimum`.
 
 **What appears in the app**: nothing by itself. A price is `review` until an admin puts it on sale (password or 2FA code; the amount is read from Stripe
-again and must be the one shown on the page). One price per product and period. A free price: test accounts only. A price that is archived or
+again and must be the one shown on the page). One price per product and period. What is on sale is for every student, a free price too (036; before it a free price
+answers 503). A price that is archived or
 deleted in Stripe, or whose product is, goes off sale by itself and never comes back by itself. Subscribers are never touched.
 
 **When**: "Read from Stripe" in Admin, once a day after that, and within moments of a message about a product or price. All in `billing_sync_runs`; changes
@@ -596,7 +597,7 @@ Off until `BILLING_CHECKOUT_ENABLED=true`, both Stripe settings are there and an
 
 | Call | What it does |
 | --- | --- |
-| `GET /billing/plans` | `available`, and the plans this student can buy: `id`, `name`, `amount`, `currency`, `interval`, `free`, `testAccountsOnly`, `renewsAt` (the first renewal, if bought now) |
+| `GET /billing/plans` | `available`, and the plans this student can buy: `id`, `name`, `amount`, `currency`, `interval`, `free`, `renewsAt` (the first renewal, if bought now) |
 | `POST /me/subscription/checkout` `{planId, confirmAlreadyPremium?}` | A payment page: send the browser to `url`. Again: the same page while it is open (one hour). `409 SUBSCRIPTION_EXISTS`, `CHECKOUT_PROCESSING`, `PAYMENT_DISPUTED`, `ALREADY_PREMIUM` (tell the student, then `confirmAlreadyPremium: true`), `404 PLAN_NOT_AVAILABLE`, `502 STRIPE_UNAVAILABLE`, `503 CHECKOUT_NOT_AVAILABLE` |
 | `GET /me/subscription/checkout/{id}` | After the page: `status` `open`, `processing`, `completed`, `failed`, `expired`, `review` |
 | `GET /me/subscription` | `state` `none`, `processing`, `active`, `renewing`, `cancelling`, `payment_problem`, `checking`, `ended`; `plan`, `startedAt`, `renewsAt`, `endsAt`, `payment`, `disputed`, `priceChange` (a higher price that needs an answer), and `actions` (`cancel`, `resume`, `changeCard`: which buttons to show) |
@@ -607,7 +608,6 @@ Off until `BILLING_CHECKOUT_ENABLED=true`, both Stripe settings are there and an
 | `GET`, `POST /admin/api/billing/premium` `{account, until, reason, another?}`; `POST .../{id}/end` `{reason}` | Who has Paid Premium and why; give a gift (the student gets an email), end a gift or a prize. Never a subscription or `legacy` |
 | `GET /admin/api/billing/history` `?page&search&action` | The audit log: who changed what, before and after |
 | `GET /admin/api/billing/previous-app`; `POST .../compare` | The subscriptions of the previous app; compared with Stripe on request. Read only |
-| `GET`, `POST /admin/api/billing/test-accounts` `{account}`; `POST .../{accountId}/remove` | The accounts that see the prices for test accounts (ZeroTest) |
 
 **What opens Premium**: only what the server reads from Stripe with its own key: the subscription is active, its invoice is paid, and both are exactly the
 price the student chose. Coming back from the page, or a message by itself, opens nothing. The server reads when a message comes, when the app asks after
@@ -691,7 +691,7 @@ the sign-in. Stripe is changed first, then read again and saved.
 | Call | What it does |
 | --- | --- |
 | `POST /me/subscription/cancel` | Renewal off. Premium until the end of the paid period, nothing more is charged. A period that is **not paid** (a refused renewal, or an invoice waiting to be charged) ends now: switching off only the next renewal would let Stripe charge this one. With two subscriptions by mistake, both. Again: nothing changes. An email confirms it |
-| `POST /me/subscription/resume` | Renewal on again, before the paid period ends, at the same price; nothing is charged now. `409 RESUME_NOT_POSSIBLE` when the end was set in Stripe, or for a test plan off the list; `409 PRICE_ANSWER_NEEDED` when it only renews at a new price |
+| `POST /me/subscription/resume` | Renewal on again, before the paid period ends, at the same price; nothing is charged now. `409 RESUME_NOT_POSSIBLE` when the end was set in Stripe; `409 PRICE_ANSWER_NEEDED` when it only renews at a new price |
 | `GET /me/subscription/card` | Type, brand, last 4 digits, expiry. Read from Stripe each time, not stored |
 | `POST /me/subscription/card` | Stripe's page for another card (one hour); returns with `?card=success` or `?card=cancelled` |
 | `POST /me/subscription/card/confirm` | After `success`: the new card is charged from now on. Also done by Stripe's message when the student never comes back |

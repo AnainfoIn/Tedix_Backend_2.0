@@ -4,6 +4,7 @@ import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditActor, recordAudit } from '../entitlements/billing-audit';
 import { factsOf, idOf, PriceFacts, StripePrice, StripeProduct, unsupportedReasons } from './catalogue.rules';
+import { PRICE_COLUMNS } from './price-columns';
 import { StripeReader, StripeReadError } from './stripe-reader';
 
 type Tx = Prisma.TransactionClient;
@@ -184,7 +185,7 @@ export class CatalogueSyncService implements OnModuleInit, OnModuleDestroy {
   private async apply(tx: Tx, livemode: boolean, s: Snapshot, actor: AuditActor): Promise<SyncStats> {
     const stats: SyncStats = { products: 0, prices: 0, inlinePrices: 0, unsupported: {}, added: 0, changed: 0, deleted: 0, takenOffSale: 0, subscriptionsRead: !!s.counts, subscriptions: s.subscriptions };
     const knownProducts = new Map((await tx.$queryRaw<ProductRow[]>`SELECT * FROM billing_products WHERE livemode = ${livemode} FOR UPDATE`).map((r) => [r.stripe_id, r]));
-    const knownPrices = new Map((await tx.$queryRaw<PriceRow[]>`SELECT * FROM billing_prices WHERE livemode = ${livemode} FOR UPDATE`).map((r) => [r.stripe_id, r]));
+    const knownPrices = new Map((await tx.$queryRaw<PriceRow[]>`SELECT ${PRICE_COLUMNS} FROM billing_prices WHERE livemode = ${livemode} FOR UPDATE`).map((r) => [r.stripe_id, r]));
 
     // Prices in no list: the ones known before, the ones of the old plans, the ones on subscriptions. Each asked for by its id.
     const plans = await tx.$queryRaw<{ stripe_price_id: string }[]>`SELECT DISTINCT stripe_price_id FROM bx_block_stripe_integration_plans WHERE stripe_price_id LIKE 'price\\_%'`;

@@ -1,5 +1,5 @@
 import {
-  Alert, AlertTitle, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, Radio, RadioGroup, Stack, TextField, Tooltip, Typography,
+  Alert, AlertTitle, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Stack, TextField, Tooltip, Typography,
 } from '@mui/material';
 import SyncIcon from '@mui/icons-material/Sync';
 import { useEffect, useState } from 'react';
@@ -8,7 +8,7 @@ import { ApiError, apiFetch, getSession } from '../api';
 import { Facts, Muted, Section, State, StateBadge, fmtDate, fmtDateTime } from '../resources/leadership/shared';
 
 interface Price {
-  id: number; stripeId: string; status: 'review' | 'published' | 'off_sale'; audience: 'everyone' | 'test_accounts' | null; publishedAt: string | null; canPublish: boolean; attention: string | null;
+  id: number; stripeId: string; status: 'review' | 'published' | 'off_sale'; publishedAt: string | null; canPublish: boolean; attention: string | null;
   amount: string | null; unitAmount: number | null; unitAmountDecimal: string | null; currency: string; interval: string | null; intervalCount: number | null; active: boolean; deleted: boolean; inline: boolean; isDefault: boolean;
   createdAt: string | null; type: string; billingScheme: string; usageType: string | null; tiersMode: string | null; otherCurrencies: string[]; trialPeriodDays: number | null; taxBehavior: string | null; nickname: string | null; lookupKey: string | null;
   minimumAmount: string | null; unsupported: Array<{ code: string; text: string }>; subscriptions: Record<string, number> | null;
@@ -61,6 +61,7 @@ export function CataloguePage() {
   const [publishing, setPublishing] = useState<{ product: Product; price: Price } | null>(null);
   const [copying, setCopying] = useState<{ product: Product; price: Price } | null>(null);
 
+  const [all, setAll] = useState(false);
   const [archiving, setArchiving] = useState<{ product: Product; price: Price } | null>(null);
 
   useEffect(() => {
@@ -99,6 +100,12 @@ export function CataloguePage() {
   if (error) return <Page><Alert severity="error">{error}</Alert></Page>;
   if (!data) return <Page><Muted>Loading…</Muted></Page>;
   const { stripe, lastRun } = data;
+  // Stripe keeps every product and price ever made. The ones that can be sold, are on sale, or need a repair come first; the rest on request.
+  const matters = (product: Product, p: Price) =>
+    p.status === 'published' || (product.active && !product.deleted && p.active && !p.deleted && !p.inline && p.unsupported.every((u) => u.code === 'below_minimum'));
+  const total = data.products.reduce((n, p) => n + p.prices.length, 0);
+  const shown = all ? data.products : data.products.map((p) => ({ ...p, prices: p.prices.filter((x) => matters(p, x)) })).filter((p) => p.prices.length);
+  const hidden = total - shown.reduce((n, p) => n + p.prices.length, 0);
   const unsupported = data.products.flatMap((p) => p.prices).filter((p) => p.unsupported.length && !p.deleted).length;
   return (
     <Page>
@@ -125,7 +132,13 @@ export function CataloguePage() {
 
       {unsupported > 0 && <Alert severity="warning" sx={{ mb: 2 }}>{unsupported} price(s) are of a kind Tedix cannot sell. The reason is written under each one. Their subscribers are not affected.</Alert>}
 
-      {data.products.map((product) => (
+      {(all || hidden > 0 || shown.length < data.products.length) && (
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 2 }}>
+          <Typography variant="body2" color="text.secondary">{all ? `All ${total} prices of this Stripe account, archived ones too.` : `${hidden} archived or unsupported price(s) are hidden. They stay in Stripe.`}</Typography>
+          <Button size="small" onClick={() => setAll(!all)}>{all ? 'Show fewer' : 'Show all'}</Button>
+        </Stack>
+      )}
+      {shown.map((product) => (
         <Section
           key={product.id}
           title={product.name}
@@ -188,7 +201,6 @@ function PriceRow({ p, busy, onPublish, onNewAmount, onArchive, onTakeOff, onSee
           <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
             <Typography sx={{ fontWeight: 600 }}>{amountOf(p)} {period(p)}</Typography>
             {p.unsupported.length ? <StateBadge state={{ key: 'unsupported', label: 'Not supported', tone: 'warn' }} /> : (p.status !== 'review' || p.active) && <StateBadge state={STATUS[p.status]} />}
-            {p.status === 'published' && p.audience === 'test_accounts' && <Chip size="small" variant="outlined" label="Test accounts only" />}
             {(p.deleted || !p.active) && p.attention !== 'deleted' && p.attention !== 'archived' && <Chip size="small" variant="outlined" label={p.deleted ? 'Deleted in Stripe' : 'Archived in Stripe'} />}
             {p.attention && <Attention code={p.attention} busy={busy} onSeen={onSeen} />}
           </Stack>
@@ -198,7 +210,7 @@ function PriceRow({ p, busy, onPublish, onNewAmount, onArchive, onTakeOff, onSee
           {details.length > 0 && <Typography variant="body2" color="text.secondary">{details.join(' · ')}</Typography>}
         </Box>
         <Stack direction="row" spacing={1} alignItems="flex-start" sx={{ flexShrink: 0 }}>
-          {onNewAmount && p.amount !== null && !!p.unitAmount && !p.unsupported.length && !p.deleted && <Button size="small" disabled={busy} onClick={onNewAmount}>New amount</Button>}
+          {onNewAmount && p.amount !== null && !!p.unitAmount && p.unsupported.every((u) => u.code === 'below_minimum') && !p.deleted && <Button size="small" disabled={busy} onClick={onNewAmount}>New amount</Button>}
           {p.status !== 'published' && !p.deleted && !p.inline && <Button size="small" color="inherit" disabled={busy} onClick={onArchive}>{p.active ? 'Archive' : 'Make active'}</Button>}
           {p.status === 'published' ? <Button size="small" variant="outlined" color="warning" disabled={busy} onClick={onTakeOff}>Take off sale</Button> : p.canPublish && <Button size="small" variant="outlined" disabled={busy} onClick={onPublish}>Put on sale</Button>}
         </Stack>
@@ -206,7 +218,7 @@ function PriceRow({ p, busy, onPublish, onNewAmount, onArchive, onTakeOff, onSee
       {p.oldPlan && p.oldPlan.match !== 'same' && (
         <Alert severity={p.oldPlan.match === 'hundred_times_less' ? 'error' : 'warning'} sx={{ mt: 1 }}>
           {p.oldPlan.match === 'hundred_times_less'
-            ? `Stripe charges ${amountOf(p)}, a hundred times less than the ${p.oldPlan.recordedPrice} € the old app shows. This price cannot be corrected: it needs a new one.`
+            ? `Stripe charges ${amountOf(p)}, a hundred times less than the ${p.oldPlan.recordedPrice} € the old app shows. An amount in Stripe cannot be changed: use “New amount” to create the right one, then archive this one.`
             : `The old app shows ${p.oldPlan.recordedPrice ?? '—'} € for this price (plan ${p.oldPlan.id}, ${p.oldPlan.name}); Stripe has ${amountOf(p)}.`}
         </Alert>
       )}
@@ -218,7 +230,6 @@ function PublishDialog({ product, price, mode, onClose, onDone }: { product: Pro
   const free = price.unitAmount === 0;
   // The session may be older than the 2FA setting: the server says which one it wants.
   const [twoFactor, setTwoFactor] = useState(!!getSession()?.admin.twoFactorEnabled);
-  const [audience, setAudience] = useState<'everyone' | 'test_accounts'>('test_accounts');
   const [secret, setSecret] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -226,7 +237,7 @@ function PublishDialog({ product, price, mode, onClose, onDone }: { product: Pro
     setBusy(true);
     setError(null);
     try {
-      const body = { audience, seen: { unitAmount: price.unitAmount, currency: price.currency, interval: price.interval, intervalCount: price.intervalCount }, ...(twoFactor ? { code: secret } : { currentPassword: secret }) };
+      const body = { seen: { unitAmount: price.unitAmount, currency: price.currency, interval: price.interval, intervalCount: price.intervalCount }, ...(twoFactor ? { code: secret } : { currentPassword: secret }) };
       onDone((await apiFetch<{ data: Catalogue }>(`/billing/prices/${price.id}/publish`, { method: 'POST', body: JSON.stringify(body) })).data);
     } catch (e) {
       const errors = e instanceof ApiError ? (e.body as { errors?: Record<string, unknown> } | null)?.errors : undefined;
@@ -242,12 +253,8 @@ function PublishDialog({ product, price, mode, onClose, onDone }: { product: Pro
       <DialogTitle>Put on sale</DialogTitle>
       <DialogContent>
         <Typography variant="h6">{product.name}: {amountOf(price)} {period(price)}</Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>{mode === 'live' ? 'Live: students pay real money.' : 'Test mode: no real money.'} Existing subscribers are not affected, and nothing changes in Stripe.</Typography>
-        <RadioGroup value={audience} onChange={(e) => setAudience(e.target.value as typeof audience)}>
-          <FormControlLabel value="test_accounts" control={<Radio />} label="Test accounts only" />
-          <FormControlLabel value="everyone" control={<Radio />} disabled={free} label="Every student" />
-        </RadioGroup>
-        {free && <Alert severity="info" sx={{ mt: 1 }}>A free price gives Premium for nothing, so only test accounts can see it.</Alert>}
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>{mode === 'live' ? 'Live: students pay real money.' : 'Test mode: no real money.'} Every student can buy it. Existing subscribers are not affected, and nothing changes in Stripe.</Typography>
+        {free && <Alert severity="warning">This price is free: every student can take it and get Premium without paying.</Alert>}
         <TextField
           fullWidth margin="normal" autoComplete={twoFactor ? 'one-time-code' : 'current-password'} type={twoFactor ? 'text' : 'password'} label={twoFactor ? 'Code from your authenticator app' : 'Your password'} value={secret}
           onChange={(e) => setSecret(e.target.value)}

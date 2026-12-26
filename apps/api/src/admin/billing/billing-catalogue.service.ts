@@ -6,19 +6,18 @@ import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
 import { amountText, compareWithPlan, CURRENCIES, factsOf, idOf, StripePrice, StripeProduct, Unsupported, UNSUPPORTED, unsupportedReasons } from '../../app-api/billing/catalogue.rules';
 import { CatalogueSyncService, SyncBusyError } from '../../app-api/billing/catalogue-sync.service';
+import { PRICE_COLUMNS } from '../../app-api/billing/price-columns';
 import { webhookSecret } from '../../app-api/billing/stripe-signature';
 import { StripeReader, StripeReadError } from '../../app-api/billing/stripe-reader';
 import { StripeWriter } from '../../app-api/billing/stripe-writer';
 import { recordAudit } from '../../app-api/entitlements/billing-audit';
 import { AccountService } from '../account/account.service';
 
-const AUDIENCES = ['everyone', 'test_accounts'] as const;
-
 interface ProductRow { id: bigint; stripe_id: string; name: string; description: string | null; stripe_active: boolean; default_price_id: string | null; stripe_created_at: Date | null; deleted_at: Date | null; attention: string | null }
 interface PriceRow {
   id: bigint; product_id: bigint; stripe_id: string; type: string; billing_scheme: string; currency: string; unit_amount: bigint | null; unit_amount_decimal: string | null; recurring_interval: string | null;
   interval_count: number | null; usage_type: string | null; tiers_mode: string | null; other_currencies: string[]; trial_period_days: number | null; tax_behavior: string | null; nickname: string | null; lookup_key: string | null;
-  stripe_active: boolean; in_catalogue: boolean; stripe_created_at: Date | null; deleted_at: Date | null; unsupported: Unsupported[]; subscription_counts: Record<string, number> | null; status: string; audience: string | null;
+  stripe_active: boolean; in_catalogue: boolean; stripe_created_at: Date | null; deleted_at: Date | null; unsupported: Unsupported[]; subscription_counts: Record<string, number> | null; status: string;
   published_at: Date | null; attention: string | null;
 }
 interface PlanRow { id: bigint; name: string; price_cents: number | null; interval: number | null; active: boolean | null; stripe_price_id: string | null; stripe_product_id: string | null; subscriptions: bigint; open_subscriptions: bigint }
@@ -42,7 +41,7 @@ export class BillingCatalogueService {
     const livemode = key?.mode === 'live';
     const [products, prices, plans, [run], [completed], [messages]] = await Promise.all([
       this.prisma.$queryRaw<ProductRow[]>`SELECT * FROM billing_products WHERE livemode = ${livemode} ORDER BY deleted_at IS NOT NULL, stripe_active DESC, name, id`,
-      this.prisma.$queryRaw<PriceRow[]>`SELECT * FROM billing_prices WHERE livemode = ${livemode} ORDER BY status = 'published' DESC, deleted_at IS NOT NULL, stripe_active DESC, in_catalogue DESC, stripe_created_at DESC, id`,
+      this.prisma.$queryRaw<PriceRow[]>`SELECT ${PRICE_COLUMNS} FROM billing_prices WHERE livemode = ${livemode} ORDER BY status = 'published' DESC, deleted_at IS NOT NULL, stripe_active DESC, in_catalogue DESC, stripe_created_at DESC, id`,
       this.prisma.$queryRaw<PlanRow[]>`
         SELECT p.id, p.name, p.price_cents, p.interval, p.active, p.stripe_price_id, p.stripe_product_id, COUNT(s.id) AS subscriptions, COUNT(s.id) FILTER (WHERE s.status IN ('active', 'pending')) AS open_subscriptions
         FROM bx_block_stripe_integration_plans p LEFT JOIN bx_block_stripe_integration_subscriptions s ON s.plan_id = p.id GROUP BY p.id ORDER BY p.id`,
@@ -98,7 +97,8 @@ export class BillingCatalogueService {
         const product = like && (await this.stripe.find<StripeProduct>('products', idOf(like.product)!));
         if (!like || !product?.active) return baseError('This price or its product is no longer active in Stripe. Read the catalogue again.');
         const f = factsOf(like);
-        const reasons = unsupportedReasons(f, row.in_catalogue);
+        // Too small an amount is what a new one repairs: the old Admin saved "19" (euros) and sent it to Stripe as 19 cents.
+        const reasons = unsupportedReasons(f, row.in_catalogue).filter((r) => r !== 'below_minimum');
         if (reasons.length) baseError(reasons.map((r) => UNSUPPORTED[r]).join('. '));
         if (!f.unitAmount) baseError('A free price is not a model for a paid one');
         const { minimum } = CURRENCIES[f.currency];
@@ -121,18 +121,17 @@ export class BillingCatalogueService {
   }
 
   /**
-   * Puts a price on sale. `seen`: the amount the admin saw on the page; it must be the amount Stripe has now, read again for this. In
+   * Puts a price on sale, for every student. `seen`: the amount the admin saw on the page; it must be the amount Stripe has now, read again for this. In
    * Stripe nothing changes.
    */
   async publish(adminId: bigint, id: bigint, body: Record<string, unknown>) {
     await this.assertReady();
-    const audience = body.audience as (typeof AUDIENCES)[number];
     const seen = (body.seen ?? {}) as Record<string, unknown>;
     throwIfErrors({
-      audience: AUDIENCES.includes(audience) ? [] : ['Choose who can see the price: everyone or test accounts'],
       seen: ['unitAmount', 'currency', 'interval', 'intervalCount'].every((k) => seen[k] !== undefined) ? [] : ['Send the amount, currency and period shown on the page'],
     });
     await this.account.confirmIdentity(adminId, body);
+    const everyone = await hasDbChange(this.prisma, 'plansForEveryone');
     await this.stripeCall(() =>
       this.sync.exclusive(async (tx) => {
         const row = await this.lockPrice(tx, id);
@@ -147,14 +146,15 @@ export class BillingCatalogueService {
         if (!f.active || !product.active) baseError(f.active ? 'Its product is archived in Stripe' : 'This price is archived in Stripe');
         const reasons = unsupportedReasons(f, row.in_catalogue);
         if (reasons.length) baseError(reasons.map((r) => UNSUPPORTED[r]).join('. '));
-        if (f.unitAmount === 0 && audience !== 'test_accounts') baseError('A free price gives Premium for nothing: it can be shown to test accounts only');
+        // Before 036 the database refuses a free price for every student.
+        if (f.unitAmount === 0 && !everyone) throw new ServiceUnavailableException('A free price can be put on sale after database change 036 (docs/DB_CHANGES.md)');
         const [other] = await tx.$queryRaw<{ stripe_id: string }[]>`
           SELECT stripe_id FROM billing_prices WHERE status = 'published' AND product_id = ${row.product_id} AND recurring_interval = ${row.recurring_interval} AND interval_count = ${row.interval_count}::int`;
         if (other) throw new ConflictException(`Another price of this product for the same period is on sale (${other.stripe_id}). Take it off sale first.`);
-        await tx.$executeRaw`UPDATE billing_prices SET status = 'published', audience = ${audience}, published_at = now(), published_by = ${adminId}, attention = NULL, updated_at = now() WHERE id = ${id}`;
+        await tx.$executeRaw`UPDATE billing_prices SET status = 'published', ${everyone ? Prisma.empty : Prisma.sql`audience = 'everyone',`} published_at = now(), published_by = ${adminId}, attention = NULL, updated_at = now() WHERE id = ${id}`;
         await recordAudit(tx, {
-          actor: { type: 'admin', id: adminId }, action: 'price.published', target: { type: 'billing_price', id }, before: { status: row.status, audience: row.audience },
-          after: { status: 'published', audience, unitAmount: f.unitAmount, currency: f.currency, interval: f.interval, intervalCount: f.intervalCount },
+          actor: { type: 'admin', id: adminId }, action: 'price.published', target: { type: 'billing_price', id }, before: { status: row.status },
+          after: { status: 'published', unitAmount: f.unitAmount, currency: f.currency, interval: f.interval, intervalCount: f.intervalCount },
         });
       }),
     );
@@ -169,7 +169,7 @@ export class BillingCatalogueService {
         const row = await this.lockPrice(tx, id);
         if (row.status !== 'published') baseError('This price is not on sale');
         await tx.$executeRaw`UPDATE billing_prices SET status = 'off_sale', attention = NULL, updated_at = now() WHERE id = ${id}`;
-        await recordAudit(tx, { actor: { type: 'admin', id: adminId }, action: 'price.off_sale', target: { type: 'billing_price', id }, before: { status: 'published', audience: row.audience }, after: { status: 'off_sale' } });
+        await recordAudit(tx, { actor: { type: 'admin', id: adminId }, action: 'price.off_sale', target: { type: 'billing_price', id }, before: { status: 'published' }, after: { status: 'off_sale' } });
       }),
     );
     return this.overview();
@@ -211,7 +211,7 @@ export class BillingCatalogueService {
 
   private async lockPrice(tx: Prisma.TransactionClient, id: bigint): Promise<PriceRow> {
     const livemode = this.stripe.key()?.mode === 'live';
-    const [row] = await tx.$queryRaw<PriceRow[]>`SELECT * FROM billing_prices WHERE id = ${id} AND livemode = ${livemode} FOR UPDATE`;
+    const [row] = await tx.$queryRaw<PriceRow[]>`SELECT ${PRICE_COLUMNS} FROM billing_prices WHERE id = ${id} AND livemode = ${livemode} FOR UPDATE`;
     if (!row) throw new NotFoundException('Price not found');
     return row;
   }
@@ -237,7 +237,7 @@ function priceAnswer(p: PriceRow, product: ProductRow, plan: PlanRow | undefined
   const counts = p.subscription_counts;
   const canPublish = p.status !== 'published' && p.stripe_active && product.stripe_active && !p.deleted_at && !product.deleted_at && !p.unsupported.length;
   return {
-    id: Number(p.id), stripeId: p.stripe_id, status: p.status, audience: p.audience, publishedAt: p.published_at, canPublish, attention: p.attention,
+    id: Number(p.id), stripeId: p.stripe_id, status: p.status, publishedAt: p.published_at, canPublish, attention: p.attention,
     /** "19.00"; null when Tedix cannot show it: then unitAmountDecimal is what Stripe has, in the smallest unit. */
     amount: amountText(unitAmount, p.currency), unitAmount, unitAmountDecimal: p.unit_amount_decimal, currency: p.currency, interval: p.recurring_interval, intervalCount: p.interval_count,
     active: p.stripe_active, deleted: !!p.deleted_at, inline: !p.in_catalogue, isDefault: product.default_price_id === p.stripe_id, createdAt: p.stripe_created_at,

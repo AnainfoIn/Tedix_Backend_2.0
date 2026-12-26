@@ -71,6 +71,9 @@ const CHECKS: Record<string, string> = {
   disputes: `SELECT to_regclass('billing_disputes') IS NOT NULL AS ok`,
   // 035: billing_price_changes and billing_price_answers: a higher price for subscribers, with their consent; needs 034
   priceChanges: `SELECT to_regclass('billing_price_answers') IS NOT NULL AS ok`,
+  // 036: no billing_test_accounts and no billing_prices.audience: every price on sale is for every student, free ones too; needs 032
+  plansForEveryone: `SELECT to_regclass('billing_prices') IS NOT NULL AND to_regclass('billing_test_accounts') IS NULL
+    AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'billing_prices' AND column_name = 'audience') AS ok`,
   // 028: shadows.display_pattern / display_line and session_shadow_displays: the Shadow a session shows (display only)
   shadowDisplay: `SELECT to_regclass('session_shadow_displays') IS NOT NULL AS ok`,
 };

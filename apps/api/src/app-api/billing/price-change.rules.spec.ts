@@ -2,7 +2,7 @@ import { AnswerRow, answerView, changeProblem, expectedPrice, needsAnswer, notic
 
 const NOW = Date.UTC(2027, 10, 20);
 const RENEWAL = Date.UTC(2027, 11, 25, 14, 31);
-const from = { product_id: 1n, livemode: false, type: 'recurring', currency: 'eur', unit_amount: 1900n, recurring_interval: 'year', interval_count: 1, tax_behavior: 'unspecified', status: 'off_sale', audience: 'everyone', stripe_active: true, deleted_at: null };
+const from = { product_id: 1n, livemode: false, type: 'recurring', currency: 'eur', unit_amount: 1900n, recurring_interval: 'year', interval_count: 1, tax_behavior: 'unspecified', status: 'off_sale', stripe_active: true, deleted_at: null };
 const to = { ...from, unit_amount: 2500n, status: 'published' };
 const row = (o: Partial<AnswerRow> = {}): AnswerRow => ({
   id: 5n, change_id: 1n, subscription_id: 1n, account_id: 1n, stripe_id: 'sub_1', status: 'asked', effective_at: new Date(RENEWAL), answer_by: new Date(RENEWAL - 86_400_000), old_amount: 1900n, new_amount: 2500n, currency: 'eur',
@@ -16,7 +16,7 @@ describe('a higher price', () => {
     expect(changeProblem(from, to)).toBeNull();
     for (const [f, t, why] of [
       [{}, { product_id: 2n }, /same product/], [{}, { currency: 'ron' }, /currency/], [{}, { recurring_interval: 'month' }, /same period/], [{}, { interval_count: 2 }, /same period/], [{}, { tax_behavior: 'exclusive' }, /tax/], [{ unit_amount: 0n }, {}, /free/i],
-      [{}, { unit_amount: 1900n }, /higher/], [{}, { unit_amount: 1500n }, /higher/], [{}, { status: 'off_sale' }, /on sale/], [{}, { audience: 'test_accounts' }, /on sale/], [{}, { stripe_active: false }, /on sale/], [{}, { livemode: true }, /same product/],
+      [{}, { unit_amount: 1900n }, /higher/], [{}, { unit_amount: 1500n }, /higher/], [{}, { status: 'off_sale' }, /on sale/], [{}, { stripe_active: false }, /on sale/], [{}, { livemode: true }, /same product/],
     ] as const) expect(changeProblem({ ...from, ...f }, { ...to, ...t })).toMatch(why);
     expect([shortestPeriod('year', 1), shortestPeriod('month', 1), shortestPeriod('month', 3), shortestPeriod('month', 12)]).toEqual([365, 28, 84, 365]);
   });

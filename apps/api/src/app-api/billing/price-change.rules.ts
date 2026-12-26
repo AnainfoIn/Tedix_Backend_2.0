@@ -24,7 +24,7 @@ export interface AnswerRow {
   notice_text: string; statement: string; stripe_todo: StripeTodo | null; no_answer: NoAnswer; from_price_id: bigint; to_price_id: bigint; from_stripe: string; to_stripe: string;
 }
 
-interface PriceFacts { product_id: bigint; livemode: boolean; type: string; currency: string; unit_amount: bigint | null; recurring_interval: string | null; interval_count: number | null; tax_behavior: string | null; status: string; audience: string | null; stripe_active: boolean; deleted_at: Date | null }
+interface PriceFacts { product_id: bigint; livemode: boolean; type: string; currency: string; unit_amount: bigint | null; recurring_interval: string | null; interval_count: number | null; tax_behavior: string | null; status: string; stripe_active: boolean; deleted_at: Date | null }
 
 /** Why the subscribers of `from` cannot be asked to move to `to`; null: they can. */
 export function changeProblem(from: PriceFacts, to: PriceFacts): string | null {
@@ -34,7 +34,7 @@ export function changeProblem(from: PriceFacts, to: PriceFacts): string | null {
   if (from.tax_behavior !== to.tax_behavior) return 'Both prices must treat tax the same way';
   if (!Number(from.unit_amount)) return 'A free subscription cannot be moved to a paid price: Stripe charges it at once';
   if (Number(to.unit_amount) <= Number(from.unit_amount)) return 'Only a higher price is asked for here';
-  if (to.status !== 'published' || to.audience !== 'everyone' || !to.stripe_active || to.deleted_at) return 'Put the new price on sale for every student first';
+  if (to.status !== 'published' || !to.stripe_active || to.deleted_at) return 'Put the new price on sale first';
   return null;
 }
 

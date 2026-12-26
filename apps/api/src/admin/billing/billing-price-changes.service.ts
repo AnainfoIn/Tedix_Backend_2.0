@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { amountText, factsOf, StripePrice } from '../../app-api/billing/catalogue.rules';
 import { ANSWER_ENDS_MS, changeProblem, MAX_NOTICE_DAYS, MIN_NOTICE_DAYS, NOTICE_SPARE_DAYS, noticeTexts, shortestPeriod } from '../../app-api/billing/price-change.rules';
 import { StripeReader, StripeReadError } from '../../app-api/billing/stripe-reader';
+import { priceColumns } from '../../app-api/billing/price-columns';
 import { SubscriptionSyncService } from '../../app-api/billing/subscription-sync.service';
 import { OPEN_STATUSES } from '../../app-api/billing/subscription.rules';
 import { recordAudit } from '../../app-api/entitlements/billing-audit';
@@ -11,7 +12,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AccountService } from '../account/account.service';
 
 const PER_PAGE = 50;
-interface PriceRow { id: bigint; product_id: bigint; product: string; stripe_id: string; livemode: boolean; type: string; currency: string; unit_amount: bigint | null; recurring_interval: string | null; interval_count: number | null; tax_behavior: string | null; status: string; audience: string | null; stripe_active: boolean; deleted_at: Date | null; subscribers: bigint }
+interface PriceRow { id: bigint; product_id: bigint; product: string; stripe_id: string; livemode: boolean; type: string; currency: string; unit_amount: bigint | null; recurring_interval: string | null; interval_count: number | null; tax_behavior: string | null; status: string; stripe_active: boolean; deleted_at: Date | null; subscribers: bigint }
 
 /**
  * Admin > Subscriptions > Price changes (db change 035): asking the subscribers of an old price to accept a higher one. Starting one changes
@@ -125,7 +126,7 @@ export class BillingPriceChangesService {
 
   private prices(db: Prisma.TransactionClient | PrismaService): Promise<PriceRow[]> {
     return db.$queryRaw<PriceRow[]>`
-      SELECT p.*, b.name AS product, (SELECT COUNT(*) FROM billing_subscriptions s WHERE s.price_id = p.id AND s.status = ANY(${OPEN_STATUSES}::text[]) AND s.cancel_at IS NULL) AS subscribers
+      SELECT ${priceColumns('p')}, b.name AS product, (SELECT COUNT(*) FROM billing_subscriptions s WHERE s.price_id = p.id AND s.status = ANY(${OPEN_STATUSES}::text[]) AND s.cancel_at IS NULL) AS subscribers
       FROM billing_prices p JOIN billing_products b ON b.id = p.product_id WHERE p.livemode = ${this.sync.livemode()} AND p.type = 'recurring' ORDER BY p.id`;
   }
 

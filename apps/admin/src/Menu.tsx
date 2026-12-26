@@ -8,7 +8,6 @@ import HistoryIcon from '@mui/icons-material/History';
 import HistoryToggleOffIcon from '@mui/icons-material/HistoryToggleOff';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import TuneIcon from '@mui/icons-material/Tune';
-import ScienceOutlinedIcon from '@mui/icons-material/ScienceOutlined';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
 import SchoolOutlinedIcon from '@mui/icons-material/SchoolOutlined';
@@ -82,10 +81,9 @@ const SECTION_ENTRIES: Array<[string, Entry[]]> = [
     { route: '/billing/premium', label: 'Premium access', icon: <CardGiftcardIcon />, permission: 'billing', priority: 2 },
     { route: '/billing/catalogue', label: 'Products & prices', icon: <CreditCardIcon />, permission: 'billing', priority: 3 },
     { route: '/billing/price-changes', label: 'Price changes', icon: <TrendingUpIcon />, permission: 'billing', priority: 4 },
-    { route: '/billing/test-accounts', label: 'Test accounts', icon: <ScienceOutlinedIcon />, permission: 'billing', priority: 5 },
-    { route: '/billing/previous-app', label: 'Previous app', icon: <HistoryToggleOffIcon />, permission: 'billing', priority: 6 },
-    { route: '/billing/history', label: 'History', icon: <HistoryIcon />, permission: 'billing', priority: 7 },
-    { route: '/billing/settings', label: 'Settings', icon: <TuneIcon />, permission: 'billing', priority: 8 },
+    { route: '/billing/previous-app', label: 'Previous app', icon: <HistoryToggleOffIcon />, permission: 'billing', priority: 5 },
+    { route: '/billing/history', label: 'History', icon: <HistoryIcon />, permission: 'billing', priority: 6 },
+    { route: '/billing/settings', label: 'Settings', icon: <TuneIcon />, permission: 'billing', priority: 7 },
   ]],
 ];
 /** What "More" lists: the sections, then (when switched on) the other old groups. */

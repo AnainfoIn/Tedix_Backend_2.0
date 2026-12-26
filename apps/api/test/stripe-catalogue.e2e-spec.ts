@@ -48,11 +48,11 @@ describeDb('Stripe catalogue (e2e)', () => {
   const seen = (p: any) => ({ unitAmount: p.unitAmount, currency: p.currency, interval: p.interval, intervalCount: p.intervalCount });
   const publish = async (id: string, body: object = {}) => {
     const p = priceOf(await catalogue(), id);
-    return post(`prices/${p.id}/publish`, { audience: 'everyone', seen: seen(p), currentPassword: PASSWORD, ...body });
+    return post(`prices/${p.id}/publish`, { seen: seen(p), currentPassword: PASSWORD, ...body });
   };
   const now = "(now() AT TIME ZONE 'UTC')";
-  const sqlOf = (file: string) => statements(readFileSync(join(ROOT, 'db', 'changes', CHANGE, file), 'utf8'));
-  const run = (file: string) => prisma.$transaction(sqlOf(file).map((s) => prisma.$executeRawUnsafe(s)));
+  const sqlOf = (file: string, change = CHANGE) => statements(readFileSync(join(ROOT, 'db', 'changes', change, file), 'utf8'));
+  const run = (file: string, change = CHANGE) => prisma.$transaction(sqlOf(file, change).map((s) => prisma.$executeRawUnsafe(s)));
   const oldTables = async () => [await q('SELECT * FROM bx_block_stripe_integration_plans ORDER BY id'), await q('SELECT * FROM bx_block_stripe_integration_subscriptions ORDER BY id'), await q('SELECT * FROM accounts ORDER BY id'), await q('SELECT * FROM premium_grants')];
   let untouched: unknown;
 
@@ -202,12 +202,14 @@ describeDb('Stripe catalogue (e2e)', () => {
     expect(r.body.data.catalogue.products).toEqual(before.products);
   });
 
-  it('publishes a price only with the right password, amount and audience', async () => {
+  it('publishes a price only with the right password and amount', async () => {
     const p = priceOf(await catalogue(), 'price_premium');
     expect((await publish('price_premium', { currentPassword: 'wrong' })).body.errors).toEqual({ currentPassword: ['Current password is incorrect'] });
-    expect((await publish('price_premium', { audience: 'all', seen: {} })).body.errors).toMatchObject({ audience: [expect.any(String)], seen: [expect.any(String)] });
+    expect((await publish('price_premium', { seen: {} })).body.errors).toMatchObject({ seen: [expect.any(String)] });
     expect((await publish('price_premium', { seen: { ...seen(p), unitAmount: 19 } })).status).toBe(409);
-    expect((await publish('price_zero')).body.message).toContain('test accounts only');
+    // A free price needs 036 (and that needs 032).
+    expect((await publish('price_zero')).status).toBe(503);
+    for (const change of ['032-stripe-purchases', '036-plans-for-everyone']) await run('up.sql', change);
     for (const [id, why] of [['price_once', 'One-time'], ['price_metered', 'Usage-based'], ['price_tiered', 'Tiered'], ['price_inline', 'archived'], ['price_archived', 'archived'], ['price_old', 'product is archived'], ['price_multi', 'several currencies']]) {
       const r = await publish(id);
       expect([id, r.status]).toEqual([id, 422]);
@@ -217,10 +219,10 @@ describeDb('Stripe catalogue (e2e)', () => {
 
     const r = await publish('price_premium');
     expect(r.status).toBe(200);
-    expect(priceOf(r.body.data, 'price_premium')).toMatchObject({ status: 'published', audience: 'everyone', canPublish: false });
-    expect(priceOf((await publish('price_zero', { audience: 'test_accounts' })).body.data, 'price_zero')).toMatchObject({ status: 'published', audience: 'test_accounts' });
+    expect(priceOf(r.body.data, 'price_premium')).toMatchObject({ status: 'published', canPublish: false });
+    expect(priceOf((await publish('price_zero')).body.data, 'price_zero')).toMatchObject({ status: 'published' });
     expect((await publish('price_premium')).body.message).toBe('This price is already on sale');
-    expect(await q(`SELECT actor_id::int, after FROM billing_audit_log WHERE action = 'price.published' ORDER BY id LIMIT 1`)).toEqual([{ actor_id: 1, after: { status: 'published', audience: 'everyone', unitAmount: 1900, currency: 'eur', interval: 'year', intervalCount: 1 } }]);
+    expect(await q(`SELECT actor_id::int, after FROM billing_audit_log WHERE action = 'price.published' ORDER BY id LIMIT 1`)).toEqual([{ actor_id: 1, after: { status: 'published', unitAmount: 1900, currency: 'eur', interval: 'year', intervalCount: 1 } }]);
   });
 
   it('asks for the 2FA code when it is on', async () => {
@@ -228,8 +230,8 @@ describeDb('Stripe catalogue (e2e)', () => {
     await x(`UPDATE admin_users SET two_factor_enabled = true, google_secret = '${key}' WHERE email = 'admin@tedix.test'`);
     const zero = priceOf(await catalogue(), 'price_zero');
     await post(`prices/${zero.id}/take-off-sale`);
-    expect((await publish('price_zero', { audience: 'test_accounts' })).body.errors).toHaveProperty('code');
-    expect((await publish('price_zero', { audience: 'test_accounts', code: authenticator.generate(key) })).status).toBe(200);
+    expect((await publish('price_zero')).body.errors).toHaveProperty('code');
+    expect((await publish('price_zero', { code: authenticator.generate(key) })).status).toBe(200);
     await x(`UPDATE admin_users SET two_factor_enabled = false, google_secret = NULL WHERE email = 'admin@tedix.test'`);
   });
 
@@ -239,9 +241,8 @@ describeDb('Stripe catalogue (e2e)', () => {
     const r = await publish('price_25');
     expect([r.status, r.body.message]).toEqual([409, expect.stringContaining('price_premium')]);
     // The database refuses it too.
-    await expect(x(`UPDATE billing_prices SET status = 'published', audience = 'everyone', published_at = now(), published_by = 1 WHERE stripe_id = 'price_25'`)).rejects.toThrow(/one_on_sale|23505/);
-    await expect(x(`UPDATE billing_prices SET status = 'published', audience = 'everyone', published_at = now(), published_by = 1 WHERE stripe_id = 'price_once'`)).rejects.toThrow(/billing_prices_sellable|23514/);
-    await expect(x(`UPDATE billing_prices SET audience = 'everyone' WHERE stripe_id = 'price_zero'`)).rejects.toThrow(/billing_prices_free|23514/);
+    await expect(x(`UPDATE billing_prices SET status = 'published', published_at = now(), published_by = 1 WHERE stripe_id = 'price_25'`)).rejects.toThrow(/one_on_sale|23505/);
+    await expect(x(`UPDATE billing_prices SET status = 'published', published_at = now(), published_by = 1 WHERE stripe_id = 'price_once'`)).rejects.toThrow(/billing_prices_sellable|23514/);
     const old = priceOf(await catalogue(), 'price_premium');
     expect(priceOf((await post(`prices/${old.id}/take-off-sale`)).body.data, 'price_premium').status).toBe('off_sale');
     expect((await publish('price_25')).status).toBe(200);
@@ -359,10 +360,10 @@ describeDb('Stripe catalogue (e2e)', () => {
 
     it('what Tedix does not use yet is saved as ignored, without its contents', async () => {
       const requests = stripe.requests.length;
-      expect((await send({ ...EVENT, id: 'evt_2', type: 'invoice.paid', data: { object: { id: 'in_1', customer_email: 'parent@example.com' } } })).status).toBe(200);
+      expect((await send({ ...EVENT, id: 'evt_2', type: 'payout.paid', data: { object: { id: 'po_1', customer_email: 'parent@example.com' } } })).status).toBe(200);
       await events.work();
       expect(stripe.requests.length).toBe(requests);
-      expect((await saved())[1]).toEqual({ id: 'evt_2', type: 'invoice.paid', object_id: 'in_1', status: 'ignored', attempts: 0 });
+      expect((await saved())[1]).toEqual({ id: 'evt_2', type: 'payout.paid', object_id: 'po_1', status: 'ignored', attempts: 0 });
       expect(JSON.stringify(await q('SELECT row_to_json(e)::text AS r FROM billing_events e'))).not.toContain('parent@');
     });
 

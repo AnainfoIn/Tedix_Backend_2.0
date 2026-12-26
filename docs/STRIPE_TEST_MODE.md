@@ -9,9 +9,9 @@ Card numbers and simulations are the ones of docs.stripe.com/testing and docs.st
 
 | | What | Who |
 | --- | --- | --- |
-| 1 | Database changes 030 to 034 (035 for the price increase) on the database of the server used for the check, with their review document | you, after approval |
+| 1 | Database changes 030 to 034 and 036 (035 for the price increase) on the database of the server used for the check, with their review document | you, after approval |
 | 2 | In the Stripe Dashboard, Test mode: a restricted key. **Read**: Products, Prices, Subscriptions, Invoices, Customers, Checkout Sessions, Payment Methods, Setup Intents, Charges, Disputes. **Write**: Customers, Checkout Sessions, Subscriptions, and Prices (only for "New amount") | the account's owner |
-| 3 | A Test webhook to `https://<server>/api/v1/webhooks/stripe` with the events below, as snapshot events; or on a laptop `stripe listen --forward-to localhost:<port>/api/v1/webhooks/stripe` | the account's owner |
+| 3 | A Test webhook to `https://<server>/api/v1/webhooks/stripe` with the events below, as snapshot events; or on a laptop `stripe listen --all-snapshot --forward-to localhost:<port>/api/v1/webhooks/stripe` | the account's owner |
 | 4 | On that server only: `STRIPE_SECRET_KEY` (the Test key), `STRIPE_WEBHOOK_SECRET` (of that webhook), `BILLING_CHECKOUT_ENABLED=true`, `APP_WEB_URL` (where the web app of the check runs) | you |
 | 5 | In the Dashboard, Billing > Revenue recovery > Retries: note after how many days Stripe gives up, and what it does then. It must not be shorter than the grace period in Admin | the account's owner |
 | 6 | `npm run stripe:check -w apps/api`. It only reads, refuses a Live key and says what is missing | you |
@@ -23,7 +23,7 @@ Events: `product.created`, `product.updated`, `product.deleted`, `price.created`
 `charge.dispute.closed`, `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`.
 
 Then in Admin > Subscriptions: **Read from Stripe**; check that the amount of Premium is right (the old plan stores "19", which can be 0.19 in Stripe); put
-Premium on sale for test accounts first; add your test student under Test accounts.
+Premium and ZeroTest on sale. What is on sale is for every student of that server.
 
 ## The checks
 
@@ -38,7 +38,7 @@ periods at once). It works on a subscription bought from the app. Finishing the 
 | 4 | Buy with `4000 0000 0000 0002` | Declined on Stripe's page; no Premium; another card works |
 | 5 | Buy with `4000 0027 6000 3184` (3D Secure) | The bank's window; Premium only after confirming it |
 | 6 | Open the buy page in two tabs, pay in one | The second one says that a subscription exists; one subscription in Stripe |
-| 7 | ZeroTest with an account on the list, then with one that is not | No card is asked; the other account does not see it |
+| 7 | ZeroTest with any account; then Premium with the same account | No card is asked and Premium opens; the second one says that a subscription exists |
 | 8 | Renewal off, then on | Stripe shows "Cancels at period end", then not; Premium stays; one email each |
 | 9 | Change the card to `4000 0000 0000 0341` | The new last 4 digits are shown; nothing is charged |
 | 10 | After 9: simulate until 2 hours after the renewal | Payment problem, with the date until which Premium stays; the email; the invoice's page opens |
@@ -67,5 +67,5 @@ subscription must be under "Needs attention" at once, because there is no yes fo
 Switch `BILLING_CHECKOUT_ENABLED` off again on that server. Write down for each row: seen, or what happened instead.
 
 **Before Live** also: prices, texts and languages approved by the client; the points of the lawyer (withdrawal right, price increases, students under 18) and
-of the accountant (VAT, e-Factura); a Live key and webhook of their own, never the Test ones; ZeroTest not on sale; "Compare with Stripe" done with the
+of the accountant (VAT, e-Factura); a Live key and webhook of their own, never the Test ones; the client knows that ZeroTest gives Premium to every student for free; "Compare with Stripe" done with the
 Live key and each difference explained; the old app no longer sells; one real purchase and cancellation.

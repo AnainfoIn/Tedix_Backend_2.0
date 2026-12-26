@@ -7,7 +7,7 @@ import { AuthenticatedAdmin } from '../auth/admin-auth.guard';
 import { CurrentAdmin } from '../auth/current-admin.decorator';
 import { BillingSubscribersService } from './billing-subscribers.service';
 
-/** Admin > Subscriptions > Subscribers and Test accounts. The Admin role only. */
+/** Admin > Subscriptions > Subscribers. The Admin role only. */
 @AdminController('billing')
 export class BillingSubscribersController {
   constructor(private readonly service: BillingSubscribersService) {}
@@ -75,28 +75,5 @@ export class BillingSubscribersController {
   @ApiOperation({ summary: 'Change them: { graceDays: 0 to 30 }, the days paid Premium stays after a refused renewal. Running grace periods keep their date' })
   async saveSettings(@CurrentAdmin() admin: AuthenticatedAdmin, @Body() body: Record<string, unknown>) {
     return { data: await this.service.saveSettings(admin.id, body ?? {}) };
-  }
-
-  @Get('test-accounts')
-  @RequirePermission('read', 'billing')
-  @ApiOperation({ summary: 'The accounts that see the prices for test accounts (ZeroTest)' })
-  async testAccounts() {
-    return { data: await this.service.testAccounts() };
-  }
-
-  @Post('test-accounts')
-  @HttpCode(200)
-  @RequirePermission('manage', 'billing')
-  @ApiOperation({ summary: 'Add an app account to the test list: { account: its exact email or user name }' })
-  async add(@CurrentAdmin() admin: AuthenticatedAdmin, @Body() body: Record<string, unknown>) {
-    return { data: await this.service.addTestAccount(admin.id, body ?? {}) };
-  }
-
-  @Post('test-accounts/:accountId/remove')
-  @HttpCode(200)
-  @RequirePermission('manage', 'billing')
-  @ApiOperation({ summary: 'Take an account off the test list. A subscription it has goes on until it ends' })
-  async remove(@CurrentAdmin() admin: AuthenticatedAdmin, @Param('accountId') accountId: string) {
-    return { data: await this.service.removeTestAccount(admin.id, parseId(accountId)) };
   }
 }
