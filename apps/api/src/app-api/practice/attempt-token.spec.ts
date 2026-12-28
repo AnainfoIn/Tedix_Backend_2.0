@@ -1,7 +1,7 @@
 import { readAttempt, signAttempt } from './attempt-token';
 
 const SECRET = 'test-secret-test-secret-test-secret-1234';
-const claims = { a: '7', e: 812, v: '55', s: 424242, src: 'challenge' as const, exp: Math.floor(Date.now() / 1000) + 60 };
+const claims = { a: '7', e: 812, v: '55', s: 424242, exp: Math.floor(Date.now() / 1000) + 60 };
 
 describe('attempt tokens', () => {
   it('round-trips the claims', () => {

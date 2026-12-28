@@ -1,6 +1,7 @@
 /**
  * Guest Flow rules (db/changes/019, docs/APP_API.md "Guest Flow"):
- * - Explore → the static AHA exercise (the app checks it; POST /guest/aha-completed credits 50 XP once) → the landing
+ * - Explore → an AHA exercise of Romania (POST /guest/aha, graded by the server; none: the app's own one and POST
+ *   /guest/aha-completed; 50 XP once in both cases) → the landing
  *   screen. A guest is a normal accounts row (Rails type EmailAccount, not activated, guest-<uuid>@guest.invalid, no
  *   leaderboard row) with an app_guest_accounts row beside it. One live guest per device (the app's device id).
  * - 3 minutes on the server clock, started once: by POST /guest/timer/start (the app sends it when the curriculum is
@@ -29,7 +30,7 @@ export const GUEST_CLEANUP_INTERVAL_MS = 60_000;
 /** The reserved email domain of guest accounts (.invalid never delivers; sign-up refuses it). */
 export const GUEST_EMAIL_DOMAIN = 'guest.invalid';
 export const isGuestEmail = (email: string | null | undefined) => !!email && email.toLowerCase().endsWith(`@${GUEST_EMAIL_DOMAIN}`);
-/** The XP event of the static AHA exercise (50 XP, db/changes/019). */
+/** The XP event of the guest's AHA exercise (50 XP, db/changes/019). */
 export const GUEST_AHA_EVENT_KEY = 'guest_aha_completed';
 
 export type GuestState = 'not_started' | 'active' | 'ended';

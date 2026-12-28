@@ -36,26 +36,19 @@ const setup = () => {
     idFor: async (_db: unknown, _kind: string, _id: number, _lang: bigint, c: ExerciseContent) => (frozen.set('55', c), 55n),
     get: async (_db: unknown, ids: bigint[]) => new Map(ids.map((id) => [String(id), frozen.get(String(id))!])),
   };
-  const prisma = {
-    $queryRaw: async (strings: TemplateStringsArray) => {
-      const t = strings.join('?');
-      if (t.includes('FROM accounts a')) return [{ app_language_id: 1, country_id: 3 }];
-      return [{ id: 812 }];
-    },
-  };
-  const profiles = { currentUnit: async () => ({ unit: { id: 4n } }) };
+  const prisma = { $queryRaw: async () => [{ app_language_id: 1 }] };
   const storage = { urlsForBlobs: async () => new Map() };
-  return new PracticeService(prisma as any, versions as any, storage as any, profiles as any, { app: { jwtSecret: SECRET } } as any);
+  return new PracticeService(prisma as any, versions as any, storage as any, { app: { jwtSecret: SECRET } } as any);
 };
 const optionKey = (r: any, text: string) => r.exercise.options.find((o: any) => o.text === text).key;
 
-describe('Challenge and AHA', () => {
+describe('One exercise outside a session', () => {
   it('Regular: always the saved values', async () => {
     served = [REGULAR];
     const s = setup();
-    const a = await s.challenge(7n, { unitId: 4 });
-    const b = await s.challenge(7n, { unitId: 4 });
-    expect(a).toMatchObject({ source: 'challenge', mode: 'regular', gradable: true, exercise: { question: '3 + 4 = ?' } });
+    const a: any = await s.serve(7n, [812n]);
+    const b: any = await s.serve(7n, [812n]);
+    expect(a).toMatchObject({ mode: 'regular', gradable: true, exercise: { question: '3 + 4 = ?' } });
     expect(b.exercise.question).toBe('3 + 4 = ?');
   });
 
@@ -64,8 +57,8 @@ describe('Challenge and AHA', () => {
     const s = setup();
     const seen = new Set<string>();
     for (let i = 0; i < 6; i++) {
-      const r: any = await s.aha(7n);
-      expect(r).toMatchObject({ source: 'aha', mode: 'template' });
+      const r: any = await s.serve(7n, [812n]);
+      expect(r).toMatchObject({ mode: 'template' });
       expect(r.exercise.question).toMatch(/^\d+ \+ \d+ = \?$/);
       seen.add(r.exercise.question);
       const [x, y] = r.exercise.question.match(/\d+/g).map(Number);
@@ -74,30 +67,31 @@ describe('Challenge and AHA', () => {
       const wrong = await s.answer(7n, r.attemptToken, { optionKeys: [optionKey(r, String(x + y + 1))] });
       expect(wrong.result).toBe('wrong');
       expect((await s.hint(7n, r.attemptToken)).hint).toBe(`Start at ${x}.`);
-      expect((await s.solution(7n, r.attemptToken)).solution).toBe(`${x} + ${y} = ${x + y}`);
     }
     expect(seen.size).toBeGreaterThan(1);
   });
 
   it('LaTeX is served unchanged for a Regular exercise', async () => {
     served = [LATEX];
-    const r: any = await setup().challenge(7n, {});
+    const r: any = await setup().serve(7n, [812n]);
     expect(r.exercise.question).toBe('Simplify $\\frac{{1}}{{2}} + x^{{2}}$');
-    expect((await setup().challenge(7n, {})).mode).toBe('regular');
+    expect((await setup().serve(7n, [812n]))!.mode).toBe('regular');
   });
 
-  it('a template that cannot make a question is skipped; none left gives NO_EXERCISE', async () => {
+  it('a template that cannot make a question is skipped; none left gives null', async () => {
     const broken = { ...TEMPLATE, variables: [{ name: 'a', min: 1, max: 2 }, { name: 'b', min: 1, max: 2 }, { name: 'c', formula: 'a + b', min: 100 }] } as ExerciseContent;
     served = [broken, REGULAR];
-    expect((await setup().challenge(7n, {})).mode).toBe('regular');
+    expect((await setup().serve(7n, [812n]))!.mode).toBe('regular');
     served = [broken];
-    await expect(setup().challenge(7n, {})).rejects.toMatchObject({ code: 'NO_EXERCISE' });
+    expect(await setup().serve(7n, [812n])).toBeNull();
+    served = [TEMPLATE, REGULAR];
+    expect((await setup().serve(7n, [812n], (list) => list.filter((c) => !c.variables?.length)))!.mode).toBe('regular');
   });
 
   it('refuses a token of another account, a forged one or an expired one', async () => {
     served = [REGULAR];
     const s = setup();
-    const r: any = await s.challenge(7n, {});
+    const r: any = await s.serve(7n, [812n]);
     await expect(s.answer(8n, r.attemptToken, { optionKeys: [optionKey(r, '7')] })).rejects.toMatchObject({ code: 'ATTEMPT_INVALID' });
     await expect(s.answer(7n, r.attemptToken + 'x', { optionKeys: [optionKey(r, '7')] })).rejects.toMatchObject({ code: 'ATTEMPT_INVALID' });
     const claims = readAttempt(SECRET, r.attemptToken)!;

@@ -318,27 +318,12 @@ id, `session_id`, `lesson_id`, `is_retry`) and the event's description, so Rails
 
 ## Regular and Template exercises
 
-Every exercise is one of two kinds, and the same rule applies in the Lesson, Challenge and AHA:
+Every exercise is one of two kinds, and the same rule applies in the Lesson and the AHA of Explore:
 
 - **Regular**: shown exactly as saved, every time.
-- **Template** (`questionbank_type = 'template'` with at least one variable): new values every time a student gets it (a new lesson session item, a new Challenge or AHA attempt). The question, answers, hint and solution of one attempt always use the same values, and the answer is checked against them.
+- **Template** (`questionbank_type = 'template'` with at least one variable): new values every time a student gets it (a new lesson session item, a new AHA attempt). The question, answers, hint and solution of one attempt always use the same values, and the answer is checked against them.
 
 The app never sees variables or `{{placeholders}}`, only the filled text. LaTeX is unchanged by this: a value in a LaTeX argument gets its own braces (`\frac{{a}}{{b}}` with 12 and 4 is sent as `\frac{12}{4}`), and numbers in double braces (`\frac{{1}}{{2}}`) are LaTeX grouping, not placeholders. A Regular exercise that still has `{{name}}` placeholders is left out until it is fixed in the admin panel.
-
-## Challenge and AHA
-
-Same content shape, answer forms and opaque option keys as the Lesson. Grading is on the server. An attempt is carried by `attemptToken` (signed, valid 24 hours, only for the account that got it): send it with every answer, hint and solution call of that exercise.
-
-| Call | What it does |
-|---|---|
-| `GET /aha` | The newest AHA exercise of the current unit (`GET /me/unit`, any grade). `404 NO_EXERCISE` when there is none. |
-| `POST /challenges` `{lessonId?, microLessonId?, unitId?}` | A random Challenge exercise there (as Rails `challenge_assessment`), in the student's country. `404 NO_EXERCISE` when there is none. |
-| `POST /exercise-attempts/answer` `{attemptToken, answer}` | `{result, steps, attemptToken, correctAnswer?}`. For Tap & Pair and Find the Mistake, send the returned `attemptToken` with the next step. |
-| `POST /exercise-attempts/hint` `{attemptToken}` | `{hint}` with the values of this attempt. |
-| `POST /exercise-attempts/solution` `{attemptToken}` | `{solution, correctAnswer, back?}` (`back`: memory cards). |
-
-Each `GET /aha` or `POST /challenges` starts a new attempt, so a Template gets new values; a Regular exercise is the same each time. `400 ATTEMPT_INVALID`: the token is expired, changed or from another account: get the exercise again.
-XP for Challenge and AHA is not given by these calls yet (Rails gives it on submit); it will be added with the agreed XP events.
 
 ## Puzzle Mix
 
@@ -1494,20 +1479,26 @@ Rules:
 
 ## Guest Flow (Explore without an account)
 
-Welcome > **Explore** > the static AHA exercise > the landing screen, 3 minutes without an account. Needs DB change 019 (`503
+Welcome > **Explore** (`POST /guest/start`) > an AHA exercise > the landing screen, 3 minutes without an account. Needs DB change 019 (`503
 NEEDS_DB_CHANGE` until then). A guest is a real account (Rails type `EmailAccount`, not verified, email
 `guest-<uuid>@guest.invalid`, user name `guestXXXXXXXX`, no main-leaderboard row) with an `app_guest_accounts` row beside it.
 
 | Call | What it does |
 |---|---|
-| `POST /guest/start` `{deviceId}` | After the AHA exercise, only when the app has no stored guest session. Returns this device's live guest (new tokens: its older ones stop working) or a new one: `{ created, session, guest, content }`. Store the session with `isGuest: true`. `deviceId`: a random id the app makes once and keeps (16-100 of `A-Z a-z 0-9 - _`). 120 per hour per IP |
-| `POST /guest/aha-completed` | The app checked the AHA answer itself: 50 XP (event `guest_aha_completed`), once per guest; a repeat answers `alreadyCredited: true` |
+| `POST /guest/start` `{deviceId}` | When the student taps Explore, before the AHA exercise, only when the app has no stored guest session. Returns this device's live guest (new tokens: its older ones stop working) or a new one: `{ created, session, guest, content }`. Store the session with `isGuest: true`. `deviceId`: a random id the app makes once and keeps (16-100 of `A-Z a-z 0-9 - _`). 120 per hour per IP |
+| `POST /guest/aha` | An AHA exercise: any usable one marked AHA of Romania, whatever its grade, lesson or micro lesson (also one of a Weekly Challenge). `{ source: 'exercise', mode, exercise, attemptToken }`, `exercise` as in the lesson flow. Each call gives this device another one; when it has seen them all they come again, the last one last. `{ source: 'fallback' }`: there is none, show the app's own exercise |
+| `POST /guest/aha/answer` `{attemptToken, answer}` | `{ result, steps, attemptToken, correctAnswer?, xp }`, the answer as in the lesson flow. `wrong`: try again, no limit. `correct`: `xp` is the answer of `aha-completed` (50 XP, once per guest). Tap & Pair and Find the Mistake: send the returned `attemptToken` with the next step |
+| `POST /guest/aha/hint` `{attemptToken}` | `{ hint }`; it does not change the XP. There is no solution call for guests |
+| `POST /guest/aha-completed` | Only for the app's own exercise (`fallback`), which the app checks itself: 50 XP (event `guest_aha_completed`), once per guest; a repeat answers `alreadyCredited: true` |
 | `POST /guest/timer/start` | When the landing screen has loaded the curriculum: starts the 3 minutes. Set once by the server; repeats change nothing |
 | `GET /guest/me` | When the app opens or comes back: `state` (`not_started`, `active`, `ended`), `remainingSeconds`, `windowEndsAt`, `deleteAt`, `graceSecondsLeft`, `totalXp`, `shadows`, `openActivities` |
 | `POST /guest/discard` `{guestToken}` | "Start over": deletes the guest and its data now. Not needed after a login |
 
 Rules:
 
+- **AHA**: the three `aha` calls work for guests only (`403 GUEST_ONLY`) and never start the 3 minutes. A token is valid for 24 hours
+  and for that guest (`400 ATTEMPT_INVALID`: get an exercise again). Memory cards and exercises without a right answer are left
+  out. Which exercises a device has seen is kept in the server's memory: after a restart one can come again.
 - **Content**: Romania, grade 9, the course Algebra, the first unit in curriculum order (chapter number, unit number). When that is
   missing: Mathematics of grade 9, any subject of grade 9, the nearest grade of Romania (10, 8, 11, 7...), then any country,
   Mathematics first. `content.match` says which (`preferred`, `grade_math`, `grade_any`, `nearest_grade`, `any_country`).
@@ -1577,7 +1568,7 @@ Counters are in memory (one server).
 - About Us, Terms & Conditions and Contact Us (new, see that section): `GET /pages/about-us` and `GET /pages/terms` with `?languageId=` (the student's language; show a note when `fallback` is true, and render `content` as rich text), `POST /contact` with `name` and `message` (the form's Email shows the account email read-only and is not sent: the answer goes there; handle `DUPLICATE_MESSAGE` and `RATE_LIMITED`). Rails `bx_block_about_us/about_uses` (all languages at once), `terms_and_conditions` and `bx_block_contact_us/contacts` are replaced.
 - Streak and daily goal (new, see that section): the flame and "Your streak" screen from `GET /me/streak` (calendar per `month`), the result screen from `goals` in the answer that completes a session, the goals saved with `PATCH /me` `dailyGoal` / `streakGoal`. Rails `bx_block_profile/profiles/goal_progress` is replaced; the streak now grows with completed sessions, not sign-ins.
 - Edit account (new, see "Edit account"): the form saves with `PATCH /me` (send the fields; `null` clears), the login email with `POST /me/email-change` and the new page `/ConfirmEmailChange?token=` (verify, then confirm; then sign in again), the password with `POST /me/password` (store the new tokens it returns), Delete account with `POST /me/delete` (password, or Google for Google accounts; handle `SUBSCRIPTION_ACTIVE` and `PRIZE_IN_DELIVERY`). Show `pendingEmailChange` from `GET /me` with a Cancel button. Rails `account_block/accounts` update, `change_email_address`, `change_password`, `destroy` and `bx_block_profile/profiles/update_user_profile` are replaced; the change-password screen must ask for the current password.
-- Guest Flow (new, see "Guest Flow"): Explore > the static AHA exercise (checked in the app, then `POST /guest/aha-completed`) > `POST /guest/start` with a stored `deviceId` > `POST /guest/timer/start` when the landing screen has loaded. Show the countdown from `X-Guest-Remaining-Seconds` / `GET /guest/me`; on `GUEST_WINDOW_ENDED` or `ACCOUNT_REQUIRED` show Create account / Log in. Send `guestToken` with sign-up, login and Google; handle `ACCOUNT_ALREADY_EXISTS` (then `loginExisting: true`). On logout or a failed guest refresh, forget the guest session.
+- Guest Flow (new, see "Guest Flow"): Explore > `POST /guest/start` with a stored `deviceId` > `POST /guest/aha`, `/answer`, `/hint` (`fallback`: the app's own exercise, then `POST /guest/aha-completed`) > `POST /guest/timer/start` when the landing screen has loaded. Show the countdown from `X-Guest-Remaining-Seconds` / `GET /guest/me`; on `GUEST_WINDOW_ENDED` or `ACCOUNT_REQUIRED` show Create account / Log in. Send `guestToken` with sign-up, login and Google; handle `ACCOUNT_ALREADY_EXISTS` (then `loginExisting: true`). On logout or a failed guest refresh, forget the guest session.
 - Puzzle Mix, several lessons: pick lessons with `selectable` (at most `maxLessons`), start with `POST /puzzle-mix/sessions { lessonIds }`, show `session.lessons[]` on the result screen, and take the Shadow state from `session.shadow` (`canClaim`, `blockedReason`, `availableAt`): a lesson gives one once a day now, not once ever. `errors.reason` `lesson` is now `lesson_today`. The one-lesson start route still works.
 - Puzzle Mix: several lessons can each have a run in progress (`activeSessionId` per lesson); starting another lesson no longer ends the first.
 - `GET /lesson-sessions/current` is new (as Puzzle Mix and Training Arena): the latest Lesson or `null`.

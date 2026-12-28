@@ -75,7 +75,6 @@ export const ERROR_CODES = {
   RETRY_REQUIRED: 'Hint, Solution and Skip are available after a wrong answer',
   NOT_GRADABLE: 'This exercise has no answer to check',
   NO_SUMMARY_VIDEO: 'This micro lesson has no summary video',
-  NO_EXERCISE: 'No exercise is available here yet',
   ATTEMPT_INVALID: 'This attempt is not valid any more: get the exercise again',
   PUZZLE_NOT_AVAILABLE: 'This lesson has no Challenge exercises for Puzzle Mix yet',
   NOT_CURRENT_EXERCISE: 'Answer the exercises in order',

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { sessionSchema } from '../common/schemas';
+import { ANSWER_SCHEMAS } from '../lesson/grading';
 
 /**
  * The guest's refresh token, sent where a guest registers or logs in (sign-up completion, login, Google): it proves the
@@ -69,6 +70,31 @@ export const guestAhaResponse = z.object({
   xpAwarded: z.number().int().meta({ example: 50 }),
   totalXp: z.number().int().meta({ example: 50 }),
 });
+
+const attemptToken = z.string().min(10).meta({ description: 'From the exercise response (or the last answer response of this attempt)' });
+export const attemptSchema = z.object({ attemptToken });
+export const attemptAnswerSchema = z.object({
+  attemptToken,
+  answer: z.union(Object.values(ANSWER_SCHEMAS) as unknown as [z.ZodType, z.ZodType, ...z.ZodType[]]).meta({ description: 'Same answer forms as the lesson flow, with the opaque keys of `exercise`' }),
+});
+
+export const guestAhaExerciseResponse = z.object({
+  source: z.enum(['exercise', 'fallback']).meta({ description: '`fallback`: no AHA exercise can be used, and nothing else is sent. Show the app\'s own exercise and send POST /guest/aha-completed when it is solved' }),
+  mode: z.enum(['regular', 'template']).optional(),
+  gradable: z.boolean().optional().meta({ description: 'Always true here' }),
+  exercise: z.record(z.string(), z.unknown()).optional().meta({ description: 'Same `content` shape as the lesson flow (opaque option keys, never answers)' }),
+  attemptToken: z.string().optional().meta({ description: 'Send it with the answer and the hint. Valid for 24 hours, for this guest only' }),
+});
+
+export const guestAhaAnswerResponse = z.object({
+  result: z.enum(['correct', 'wrong', 'step_correct']),
+  steps: z.record(z.string(), z.unknown()).nullable(),
+  attemptToken: z.string().meta({ description: 'Use this one for the next answer of the same attempt' }),
+  correctAnswer: z.unknown().optional().meta({ description: 'Only with `correct`' }),
+  xp: guestAhaResponse.nullable().meta({ description: 'Only with `correct`' }),
+});
+
+export const guestAhaHintResponse = z.object({ hint: z.string().nullable() });
 
 export const guestDiscardResponse = z.object({
   discarded: z.boolean().meta({ description: 'false: the token does not belong to a live guest (nothing to do)' }),

@@ -22,7 +22,6 @@ export const APP_TAGS = {
   sharing: 'App - Sharing',
   curriculum: 'App - Curriculum',
   lesson: 'App - Lesson',
-  practice: 'App - Challenge and AHA',
   puzzleMix: 'App - Puzzle Mix',
   trainingArena: 'App - Training Arena',
   weeklyChallenge: 'App - Weekly Challenge',
