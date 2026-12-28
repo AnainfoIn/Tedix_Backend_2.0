@@ -67,7 +67,6 @@ import { StripeWebhookController } from './billing/stripe-webhook.controller';
 import { ProfileService } from './profile/profile.service';
 import { PuzzleMixController } from './puzzle-mix/puzzle-mix.controller';
 import { PuzzleMixService } from './puzzle-mix/puzzle-mix.service';
-import { PracticeController } from './practice/practice.controller';
 import { ShadowRewardService } from './rewards/shadow-reward.service';
 import { TrainingArenaController } from './training-arena/training-arena.controller';
 import { TrainingArenaService } from './training-arena/training-arena.service';
@@ -80,6 +79,7 @@ import { CampaignArenaService } from './campaign-arena/campaign-arena.service';
 import { SponsorsController } from './sponsors/sponsors.controller';
 import { SponsorsService } from './sponsors/sponsors.service';
 import { GuestAccountsRepository } from './guest/guest-accounts.repository';
+import { GuestAhaService } from './guest/guest-aha.service';
 import { GuestCleanupService } from './guest/guest-cleanup.service';
 import { GuestController } from './guest/guest.controller';
 import { GuestDefaultsService } from './guest/guest-defaults.service';
@@ -99,7 +99,7 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, EntitlementsController, StripeWebhookController, CheckoutController, StreakController, CurriculumController, LessonController, PracticeController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, StatsController, BananaRewardsController, BaseAvatarController, SharingController, MonthlyAchievementsController, CompetitionPrizesController, MonthlyPrizesController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, EntitlementsController, StripeWebhookController, CheckoutController, StreakController, CurriculumController, LessonController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, StatsController, BananaRewardsController, BaseAvatarController, SharingController, MonthlyAchievementsController, CompetitionPrizesController, MonthlyPrizesController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -166,6 +166,7 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
     GuestDefaultsService,
     GuestCleanupService,
     GuestService,
+    GuestAhaService,
   ],
   // The admin panel's App Users reuse the account rules and flows of the app (one implementation of each).
   exports: [EntitlementsService, PremiumGrantsService, StripeReader, StripeWriter, CatalogueSyncService, SubscriptionSyncService, SubscriptionManageService, CheckoutService, PriceChangeService, PreviousAppService, StripeEventsService, XpService, AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, StripeCustomerService, GuestAccountsRepository, MonthlyJobService],

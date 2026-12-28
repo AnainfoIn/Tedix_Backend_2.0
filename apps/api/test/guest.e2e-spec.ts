@@ -17,6 +17,7 @@ import { GoogleKeysService } from '../src/app-api/auth/google-id-token.service';
 import { RateLimiterService } from '../src/app-api/common/rate-limiter.service';
 import { GuestAccountsRepository } from '../src/app-api/guest/guest-accounts.repository';
 import { GUEST_OWNED_TABLES, GuestCleanupService } from '../src/app-api/guest/guest-cleanup.service';
+import { EXERCISE_TYPES } from '../src/app-api/lesson/exercise-content';
 import { GuestDefaultsService } from '../src/app-api/guest/guest-defaults.service';
 import { MailService } from '../src/mail/mail.service';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -305,6 +306,87 @@ describeDb('Guest Flow (e2e)', () => {
     const list = await as(g.access).get('/training-arena/units?mainId=1');
     expect(list.status).toBe(200);
     expect(Number(list.headers['x-guest-remaining-seconds'])).toBeGreaterThan(170);
+  });
+
+  it('AHA exercise: any of Romania marked AHA, another one each time, graded here, 50 XP once; none: the fallback', async () => {
+    const aha = (g: Guest) => as(g.access).post('/guest/aha');
+    const g = await newGuest();
+    const none = await aha(g);
+    expect([none.status, none.body.data]).toEqual([200, { source: 'fallback' }]);
+
+    // Another grade of Romania and another country.
+    await x(`INSERT INTO categories (id, name, country_id, created_at, updated_at) VALUES (30, '5', 1, ${now}, ${now})`);
+    const add = async (name: string, o: { grade?: number; lesson?: number; country?: number; type?: number; right?: boolean } = {}) => {
+      const [a] = await q<{ id: bigint }>(`INSERT INTO bx_block_assessmenttest_assessments (name, is_aha, lesson_id, micro_lesson_id, category_type, category_id, sub_category_id, course_id, main_id, unit_id, country_id, created_at, updated_at)
+        VALUES ('${name}', true, ${o.lesson ?? 1}, ${o.lesson ?? 1}, 0, ${o.grade ?? 1}, 1, 1, 1, 1, ${o.country ?? 1}, ${now}, ${now}) RETURNING id`);
+      const [qb] = await q<{ id: bigint }>(`INSERT INTO bx_block_assessmenttest_questionbanks (assessment_id, question, solution, hint, question_type, questionbank_type, created_at, updated_at)
+        VALUES (${a.id}, '${name}?', 'Yes it is', 'Think of ${name}', ${o.type ?? 2}, 'regular', ${now}, ${now}) RETURNING id`);
+      const [grp] = await q<{ id: bigint }>(`INSERT INTO answer_option_groups (questionbank_id, created_at, updated_at) VALUES (${qb.id}, ${now}, ${now}) RETURNING id`);
+      await x(`INSERT INTO bx_block_assessmenttest_answer_options (answer_option_group_id, option, is_correct, sequence_number, created_at, updated_at)
+               VALUES (${grp.id}, 'Yes', ${o.right ?? true}, 1, ${now}, ${now}), (${grp.id}, 'No', false, 2, ${now}, ${now})`);
+      return Number(a.id);
+    };
+    const MEMORY = Number(Object.entries(EXERCISE_TYPES).find(([, t]) => t.kind === 'memory')![0]);
+    const good = [await add('A1'), await add('A2', { lesson: 3 }), await add('A3', { grade: 30 })];
+    const others = [await add('Hungary', { country: 2 }), await add('Memory', { type: MEMORY }), await add('No answer', { right: false })];
+    // One of a Weekly Challenge counts too.
+    await x(`INSERT INTO weekly_challenges (title, country_id, category_id, sub_category_id, course_id, main_id, unit_id, lesson_id, week_start_date, week_end_date, status, exercise_ids, created_at, updated_at)
+             VALUES ('With A1', 1, 1, 1, 1, 1, 2, 1, ${now} + interval '7 days', ${now} + interval '14 days', 1, ARRAY[${good[0]}]::bigint[], ${now}, ${now})`);
+
+    // Each one once, then the round starts again; a new Explore on the same device goes on with it.
+    const given: number[] = [];
+    let last: any;
+    for (let i = 0; i < 3; i++) given.push((last = (await aha(g)).body.data).exercise.exerciseId);
+    expect([...given].sort((a, b) => a - b)).toEqual(good);
+    expect(last).toMatchObject({ source: 'exercise', mode: 'regular', gradable: true, attemptToken: expect.any(String) });
+    expect(JSON.stringify(last)).not.toMatch(/Yes it is|Think of|isCorrect/);
+    await as(g.access).post('/guest/discard', { guestToken: g.refresh });
+    const h = await newGuest(g.deviceId);
+    expect((await aha(h)).body.data.exercise.exerciseId).toBe(given[0]);
+
+    // The hint, wrong (no XP, as often as needed), right: 50 XP once, also with another exercise.
+    const solve = async (guest: Guest, text: string, served: any) => {
+      const key = served.exercise.options.find((o: any) => o.text === text).key;
+      return as(guest.access).post('/guest/aha/answer', { attemptToken: served.attemptToken, answer: { optionKeys: [key] } });
+    };
+    const one = (await aha(h)).body.data;
+    expect((await as(h.access).post('/guest/aha/hint', { attemptToken: one.attemptToken })).body.data).toEqual({ hint: expect.stringMatching(/^Think of A/) });
+    for (let i = 0; i < 2; i++) {
+      const wrong = (await solve(h, 'No', one)).body.data;
+      expect(wrong).toMatchObject({ result: 'wrong', xp: null });
+      expect(wrong).not.toHaveProperty('correctAnswer');
+    }
+    expect(await totalXp(h.id)).toBe(0);
+    expect((await solve(h, 'Yes', one)).body.data).toMatchObject({ result: 'correct', correctAnswer: expect.anything(), xp: { credited: true, alreadyCredited: false, xpAwarded: 50, totalXp: 50 } });
+    expect((await solve(h, 'Yes', one)).body.data.xp).toMatchObject({ credited: false, alreadyCredited: true, xpAwarded: 0, totalXp: 50 });
+    const two = (await aha(h)).body.data;
+    const both = await Promise.all([solve(h, 'Yes', two), as(h.access).post('/guest/aha-completed')]);
+    expect(both.map((r) => r.status)).toEqual([200, 200]);
+    expect(await totalXp(h.id)).toBe(50);
+    // The 3 minutes have not started.
+    expect((await guestRow(h.id)).window_started_at).toBeNull();
+
+    // Only for this guest, only from here; not for registered students. The old Challenge and AHA calls are gone.
+    const k = await newGuest();
+    expect((await solve(k, 'Yes', two)).body.code).toBe('ATTEMPT_INVALID');
+    const ana = (await http().post('/api/v1/auth/login').send({ email: 'ana@tedix.test', password: 'secret123' })).body.data.accessToken;
+    expect((await as(ana).post('/guest/aha')).body.code).toBe('GUEST_ONLY');
+    expect((await as(ana).post('/guest/aha/answer', { attemptToken: two.attemptToken, answer: { optionKeys: ['x'] } })).body.code).toBe('GUEST_ONLY');
+    expect((await as(ana).get('/aha')).status).toBe(404);
+    for (const url of ['/challenges', '/exercise-attempts/answer', '/exercise-attempts/hint', '/exercise-attempts/solution']) expect((await as(ana).post(url, { attemptToken: two.attemptToken })).status).toBe(404);
+    expect((await http().post('/api/v1/guest/aha')).status).toBe(401);
+
+    // Without the good ones, nothing else is taken.
+    await x(`UPDATE bx_block_assessmenttest_assessments SET is_aha = false WHERE id = ANY($1::bigint[])`, good);
+    expect((await aha(k)).body.data).toEqual({ source: 'fallback' });
+    await x(`DELETE FROM weekly_challenges WHERE title = 'With A1'`);
+    await x(`UPDATE bx_block_assessmenttest_assessments SET is_aha = false, category_type = 0 WHERE id = ANY($1::bigint[])`, others);
+    for (const t of [...good, ...others]) {
+      await x(`DELETE FROM bx_block_assessmenttest_answer_options WHERE answer_option_group_id IN (SELECT g.id FROM answer_option_groups g JOIN bx_block_assessmenttest_questionbanks b ON b.id = g.questionbank_id WHERE b.assessment_id = ${t})`);
+      await x(`DELETE FROM answer_option_groups WHERE questionbank_id IN (SELECT id FROM bx_block_assessmenttest_questionbanks WHERE assessment_id = ${t})`);
+      await x(`DELETE FROM bx_block_assessmenttest_questionbanks WHERE assessment_id = ${t}`);
+      await x(`DELETE FROM bx_block_assessmenttest_assessments WHERE id = ${t}`);
+    }
   });
 
   it('the first learning action starts the 3 minutes; after them: reads and pause only, 5 s of grace for an answer, never a start', async () => {

@@ -162,7 +162,7 @@ export async function loadLessonContent(db: Db, lessonId: bigint, languageId: bi
 
 /**
  * Exercises by id, in the given order and language, with the same rules as a lesson (Template or
- * served as saved). Used by Challenge and AHA, which pick their own exercises.
+ * served as saved). For the callers that pick their own exercises.
  */
 export async function loadExercisesByIds(db: Db, exerciseIds: bigint[], languageId: bigint | null): Promise<ExerciseContent[]> {
   if (!exerciseIds.length) return [];

@@ -23,7 +23,7 @@ export interface UnitCandidate {
   courseName: string | null;
 }
 
-const plain = (s: string | null | undefined) => (s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+export const plain = (s: string | null | undefined) => (s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
 /** The number in a grade name ("9", "Grade 9", "Grade09", "Clasa a 9-a"); null when there is none. */
 export const gradeNumber = (name: string | null | undefined) => {
   const m = /(\d+)/.exec(name ?? '');

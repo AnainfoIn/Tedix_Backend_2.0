@@ -43,7 +43,7 @@ export class GuestService {
     @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
-  private async ready() {
+  async ready() {
     await this.tokens.ensureReady();
     if (!(await this.guests.ready())) throw new AppError(503, 'NEEDS_DB_CHANGE', 'The guest flow needs database change 019 (app_guest_accounts).');
   }
@@ -108,7 +108,7 @@ export class GuestService {
     };
   }
 
-  /** The static AHA exercise was solved (the app checks the answer): 50 XP, once per account; a repeat credits nothing. */
+  /** An AHA exercise was solved (checked by GuestAhaService, or by the app for its own exercise): 50 XP, once per account; a repeat credits nothing. */
   async ahaCompleted(accountId: bigint) {
     await this.ready();
     return this.prisma.$transaction(async (tx) => {
