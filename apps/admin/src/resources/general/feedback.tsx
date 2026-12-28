@@ -1,42 +1,73 @@
-import { Box, Chip, LinearProgress, Link as MuiLink, Rating as MuiRating, Stack, Typography } from '@mui/material';
+import DownloadIcon from '@mui/icons-material/GetApp';
+import { Box, Chip, LinearProgress, Link as MuiLink, Rating as MuiRating, Stack, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material';
 import { ReactElement, ReactNode, useEffect, useState } from 'react';
 import {
-  AutocompleteInput, Datagrid, DateInput, EditButton, FunctionField, List, ReferenceInput, SearchInput, SelectInput, Show, useRecordContext,
-  useResourceContext,
+  AutocompleteInput, Button, Datagrid, DateInput, downloadCSV, FilterButton, FunctionField, List, ReferenceInput, SearchInput, SelectInput, Show, TopToolbar,
+  useCanAccess, useListContext, useNotify, useRecordContext, useResourceContext, useUpdate,
 } from 'react-admin';
 import { Link } from 'react-router-dom';
-import { DetailHeader, EmptyState, Facts, ListToolbar, Muted, Rec, SafeDelete, Section, fetchAll, fmtDateTime } from '../leadership/shared';
+import { apiFetch } from '../../api';
+import { DetailHeader, EmptyState, Facts, Muted, Rec, SafeDelete, Section, fetchAll, fmtDateTime } from '../leadership/shared';
+import { FLOW_CHOICES, REPORT_STATUSES, REPORT_TARGET_CHOICES } from '../../../../api/src/admin/records/defs/support';
+import { EXERCISE_REASONS, SUMMARY_REASONS } from '../../../../api/src/app-api/shares-and-feedback/student-feedback.rules';
 
 /**
- * What students send from the app, newest first: problem reports, free-text feedback and lesson
- * ratings. The same layout for all three: who, where in the curriculum, what, when.
- * Reports and feedback keep their Edit / Delete (as in Rails); ratings are read-only.
+ * Student Feedback: what students send from the app, newest first: problem reports, free-text feedback, ratings and shares,
+ * from all six flows. The same layout for all four: who, which flow and activity, what, when. What a student sent is never
+ * edited here: reports have a status, reports and feedback can be deleted, ratings and shares are read-only.
  */
 
-type Kind = 'report_problems' | 'feedback' | 'ratings';
+type Kind = 'report_problems' | 'feedback' | 'ratings' | 'share_records';
 const KIND: Record<Kind, { title: string; one: string; student: string; text?: string; intro: string; empty: string }> = {
-  report_problems: { title: 'Problem Reports', one: 'Problem report', student: 'userId', text: 'problem', intro: 'Problems students reported while using a lesson.', empty: 'No problem reports yet.' },
-  feedback: { title: 'Feedback', one: 'Feedback', student: 'accountId', text: 'opinionMatter', intro: 'What students wrote about a lesson.', empty: 'No feedback yet.' },
-  ratings: { title: 'Lesson Ratings', one: 'Rating', student: 'accountId', intro: 'The stars students gave a lesson when they finished it. 0 means they sent no stars.', empty: 'No ratings yet.' },
+  report_problems: { title: 'Reports', one: 'Report', student: 'userId', text: 'problem', intro: 'Problems students reported about an exercise or a summary.', empty: 'No reports yet.' },
+  feedback: { title: 'Feedback', one: 'Feedback', student: 'accountId', text: 'opinionMatter', intro: 'What students wrote on the result screen of an activity.', empty: 'No feedback yet.' },
+  ratings: { title: 'Ratings', one: 'Rating', student: 'accountId', intro: 'The stars students gave an activity when they finished it. "No stars" comes from the previous app.', empty: 'No ratings yet.' },
+  share_records: { title: 'Shares', one: 'Share', student: 'accountId', intro: 'Exercises and results students shared, and the XP they got for it.', empty: 'No shares yet.' },
+};
+const nameOf = (choices: { id: string | number; name: string }[], id: unknown) => choices.find((c) => String(c.id) === String(id))?.name ?? null;
+
+const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+/** The email; guests and deleted accounts have a technical address, shown in words. */
+const studentName = (r: Rec, field: string): string => {
+  const email = String(r[`${field}Label`] ?? '');
+  if (email.endsWith('@guest.invalid')) return `Guest #${r[field]}`;
+  if (email.endsWith('@deleted.invalid')) return `Deleted account #${r[field]}`;
+  return email || (r[field] ? `Student #${r[field]}` : 'Unknown student');
+};
+const studentLink = (r: Rec, field: string) =>
+  r[field] ? <MuiLink component={Link} to={`/app_users/${r[field]}/show`} onClick={stop}>{studentName(r, field)}</MuiLink> : <Muted>{studentName(r, field)}</Muted>;
+
+/** The page of a flow's activity. */
+const ACTIVITY_PAGE: Record<string, string> = {
+  lesson: 'lessons', puzzle_mix: 'units', training_arena: 'units', weekly_challenge: 'weekly_challenges', periodic_arena: 'campaigns', special_arena: 'campaigns',
 };
 
-const studentLink = (r: Rec, field: string) =>
-  r[field] ? <MuiLink component={Link} to={`/app_users/${r[field]}/show`} onClick={(e) => e.stopPropagation()}>{r[`${field}Label`] || `Student #${r[field]}`}</MuiLink> : <Muted>Unknown student</Muted>;
-
-/** Lesson › micro lesson, each linked. */
+/** The activity (lesson, unit, weekly challenge, campaign), then the exercise or summary; the previous app's rows: lesson and micro lesson. */
 function Where({ r }: { r: Rec }) {
-  if (!r.lessonId && !r.microLessonId) return <Muted>—</Muted>;
+  const page = ACTIVITY_PAGE[r.flow];
+  const place = page && r.activityId
+    ? { to: `/${page}/${r.activityId}/show`, label: r.activity || `#${r.activityId}` }
+    : r.lessonId ? { to: `/lessons/${r.lessonId}/show`, label: r.lessonIdLabel ?? `Lesson #${r.lessonId}` } : null;
+  const inside = r.exerciseId
+    ? { to: r.microLessonId ? `/micro_lessons/${r.microLessonId}/show?tab=ex&item=exercise-${r.exerciseId}` : `/exercises/${r.exerciseId}/show`, label: `Exercise: ${r.exerciseIdLabel ?? `#${r.exerciseId} (deleted)`}` }
+    : r.microLessonId ? { to: `/micro_lessons/${r.microLessonId}/show`, label: `${r.target ? 'Summary: ' : ''}${r.microLessonIdLabel ?? `Micro lesson #${r.microLessonId}`}` } : null;
+  if (!place && !inside) return r.activity ? <Typography variant="body2">{r.activity}</Typography> : <Muted>—</Muted>;
   return (
     <Box>
-      {r.lessonId && <MuiLink component={Link} to={`/lessons/${r.lessonId}/show`} variant="body2" onClick={(e) => e.stopPropagation()}>{r.lessonIdLabel ?? `Lesson #${r.lessonId}`}</MuiLink>}
-      {r.microLessonId && (
+      {place && <MuiLink component={Link} to={place.to} variant="body2" onClick={stop}>{place.label}</MuiLink>}
+      {(inside || r.target === 'lesson_summary') && (
         <Typography variant="caption" color="text.secondary" component="div">
-          › <MuiLink component={Link} to={`/micro_lessons/${r.microLessonId}/show`} color="inherit" onClick={(e) => e.stopPropagation()}>{r.microLessonIdLabel ?? `Micro lesson #${r.microLessonId}`}</MuiLink>
+          › {inside ? <MuiLink component={Link} to={inside.to} color="inherit" onClick={stop}>{inside.label}</MuiLink> : 'Lesson summary'}
         </Typography>
       )}
     </Box>
   );
 }
+
+const Flow = ({ r }: { r: Rec }) => {
+  const name = nameOf(FLOW_CHOICES, r.flow);
+  return name ? <Chip size="small" variant="outlined" label={name} /> : <Muted>—</Muted>;
+};
 
 const Stars = ({ value }: { value: unknown }) => {
   const n = Number(value ?? 0);
@@ -45,11 +76,28 @@ const Stars = ({ value }: { value: unknown }) => {
   ) : <Chip size="small" variant="outlined" label="No stars" />;
 };
 
+const STATUS_COLOR: Record<string, 'warning' | 'info' | 'success'> = { new: 'warning', in_progress: 'info', resolved: 'success' };
+const Status = ({ value }: { value: unknown }) =>
+  value ? <Chip size="small" color={STATUS_COLOR[String(value)]} label={nameOf(REPORT_STATUSES, value) ?? String(value)} /> : <Muted>—</Muted>;
+
+const shared = (r: Rec) => (r.shareRecordType === 0 ? 'Exercise' : r.shareRecordType === 1 ? 'Result' : null);
+/** The Reason filter: a report's text holds the reason as written here. */
+const REASONS = [...new Set<string>([...Object.values(EXERCISE_REASONS), ...Object.values(SUMMARY_REASONS)])].map((name) => ({ id: name === 'Other' ? 'Other: ' : name, name }));
+
 function filtersFor(kind: Kind) {
   const f: ReactElement[] = [];
   if (KIND[kind].text) f.push(<SearchInput key="q" source="q" alwaysOn placeholder="Search the text" />);
+  if (kind === 'report_problems') f.push(<SelectInput key="status" source="status" alwaysOn choices={REPORT_STATUSES} />);
   if (kind === 'ratings') {
-    f.push(<SelectInput key="rate" source="rate" label="Stars" alwaysOn choices={[0, 1, 2, 3, 4, 5].map((n) => ({ id: n, name: n ? `${n} star${n === 1 ? '' : 's'}` : 'No stars (0)' }))} />);
+    f.push(<SelectInput key="rate" source="rate" label="Stars" alwaysOn choices={[5, 4, 3, 2, 1, 0].map((n) => ({ id: n, name: n ? `${n} star${n === 1 ? '' : 's'}` : 'No stars' }))} />);
+  }
+  if (kind === 'share_records') f.push(<SelectInput key="type" source="shareRecordType" label="Shared" alwaysOn choices={[{ id: 0, name: 'Exercise' }, { id: 1, name: 'Result' }]} />);
+  f.push(<SelectInput key="flow" source="flow" alwaysOn choices={FLOW_CHOICES} />);
+  if (kind === 'report_problems') {
+    f.push(
+      <SelectInput key="reason" source="problem" label="Reason" choices={REASONS} sx={{ minWidth: 240 }} />,
+      <SelectInput key="target" source="target" label="About" choices={REPORT_TARGET_CHOICES} />,
+    );
   }
   f.push(
     <ReferenceInput key="student" source={KIND[kind].student} reference="app_users" perPage={25}>
@@ -64,112 +112,194 @@ function filtersFor(kind: Kind) {
   return f;
 }
 
-/** Ratings: count per number of stars and the average of the ones with stars. */
+interface Summary { total: number; rated: number; average: number | null; stars: { stars: number; count: number }[] }
+
+/** Ratings: the average and the number per star of the filtered list (all pages; the Stars filter itself is left out). */
 function RatingSummary() {
-  const [rows, setRows] = useState<Rec[] | null>(null);
+  const { filterValues } = useListContext();
+  const [s, setS] = useState<Summary | null>(null);
+  const query = new URLSearchParams(
+    Object.entries(filterValues ?? {}).filter(([k, v]) => k !== 'rate' && v !== undefined && v !== null && v !== '').map(([k, v]) => [k, String(v)]),
+  ).toString();
   useEffect(() => {
-    fetchAll('ratings', {}, 5000).then(setRows).catch(() => setRows([]));
-  }, []);
-  if (!rows?.length) return null;
-  const rated = rows.filter((r) => Number(r.rate) > 0);
-  const avg = rated.length ? rated.reduce((s, r) => s + Number(r.rate), 0) / rated.length : 0;
+    let live = true;
+    apiFetch<{ data: Summary }>(`/ratings_summary?${query}`).then((r) => live && setS(r.data)).catch(() => live && setS(null));
+    return () => { live = false; };
+  }, [query]);
+  if (!s?.total) return null;
   return (
-    <Section title="All ratings" subtitle={`${rows.length.toLocaleString()} ratings · ${(rows.length - rated.length).toLocaleString()} without stars`}>
-      <Stack direction={{ xs: 'column', md: 'row' }} spacing={3} alignItems={{ md: 'center' }}>
-        <Box sx={{ minWidth: 160 }}>
-          <Typography variant="h4">{rated.length ? avg.toFixed(1) : '—'}</Typography>
-          <MuiRating value={avg} precision={0.1} readOnly size="small" />
-          <Typography variant="caption" color="text.secondary" component="div">average of {rated.length.toLocaleString()} with stars</Typography>
-        </Box>
-        <Stack spacing={0.5} sx={{ flex: 1, maxWidth: 420 }}>
-          {[5, 4, 3, 2, 1].map((n) => {
-            const c = rows.filter((r) => Number(r.rate) === n).length;
-            return (
-              <Stack key={n} direction="row" spacing={1} alignItems="center">
-                <Typography variant="caption" sx={{ width: 14 }}>{n}</Typography>
-                <LinearProgress variant="determinate" value={rated.length ? (c / rated.length) * 100 : 0} sx={{ flex: 1, height: 8, borderRadius: 4 }} />
-                <Typography variant="caption" sx={{ width: 32, textAlign: 'right' }}>{c}</Typography>
-              </Stack>
-            );
-          })}
-        </Stack>
+    <Stack direction={{ xs: 'column', md: 'row' }} spacing={3} alignItems={{ md: 'center' }} sx={{ p: 2, borderBottom: 1, borderColor: 'divider' }}>
+      <Box sx={{ minWidth: 200 }}>
+        <Typography variant="h4">{s.average?.toFixed(1) ?? '—'}</Typography>
+        <MuiRating value={s.average ?? 0} precision={0.1} readOnly size="small" />
+        <Typography variant="caption" color="text.secondary" component="div">
+          average of {s.rated.toLocaleString()} rating{s.rated === 1 ? '' : 's'}{s.total > s.rated ? ` · ${(s.total - s.rated).toLocaleString()} without stars` : ''}
+        </Typography>
+      </Box>
+      <Stack spacing={0.5} sx={{ flex: 1, maxWidth: 420 }}>
+        {[...s.stars].reverse().map(({ stars, count }) => (
+          <Stack key={stars} direction="row" spacing={1} alignItems="center">
+            <Typography variant="caption" sx={{ width: 14 }}>{stars}</Typography>
+            <LinearProgress variant="determinate" value={s.rated ? (count / s.rated) * 100 : 0} sx={{ flex: 1, height: 8, borderRadius: 4 }} />
+            <Typography variant="caption" sx={{ width: 32, textAlign: 'right' }}>{count}</Typography>
+          </Stack>
+        ))}
       </Stack>
-    </Section>
+    </Stack>
   );
+}
+
+/** One CSV cell; a text starting like a formula is kept a text in Excel and Sheets (students wrote it). */
+const cell = (v: unknown) => {
+  const s = String(v ?? '');
+  return `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`;
+};
+const EXPORT_MAX = 20_000;
+
+/** Every record of the filtered list (the list API gives at most 200 at a time), with names instead of ids. */
+function ExportAll({ kind }: { kind: Kind }) {
+  const { filterValues, sort, total } = useListContext();
+  const notify = useNotify();
+  const [busy, setBusy] = useState(false);
+  const k = KIND[kind];
+  const run = async () => {
+    setBusy(true);
+    try {
+      const rows = await fetchAll(kind, filterValues, EXPORT_MAX, sort);
+      const what: [string, (r: Rec) => unknown][] =
+        kind === 'ratings' ? [['Stars', (r) => r.rate]]
+          : kind === 'share_records' ? [['Shared', shared], ['XP given', (r) => r.xp ?? 0]]
+            : [[kind === 'feedback' ? 'Feedback' : 'Reasons', (r) => r[k.text!]]];
+      const columns: [string, (r: Rec) => unknown][] = [
+        ['ID', (r) => r.id], ['Received', (r) => fmtDateTime(r.createdAt)], ['Student', (r) => studentName(r, k.student)],
+        ['Flow', (r) => nameOf(FLOW_CHOICES, r.flow)], ['Activity', (r) => r.activity ?? r.lessonIdLabel],
+        ...(kind === 'report_problems' ? [['About', (r: Rec) => nameOf(REPORT_TARGET_CHOICES, r.target)] as [string, (r: Rec) => unknown]] : []),
+        ...(kind === 'report_problems' || kind === 'share_records' ? [['Exercise', (r: Rec) => r.exerciseIdLabel ?? r.exerciseId] as [string, (r: Rec) => unknown]] : []),
+        ['Micro lesson', (r) => r.microLessonIdLabel], ...what,
+        ...(kind === 'report_problems' ? [['Status', (r: Rec) => nameOf(REPORT_STATUSES, r.status)] as [string, (r: Rec) => unknown]] : []),
+      ];
+      downloadCSV(`\uFEFF${[columns.map(([h]) => cell(h)), ...rows.map((r) => columns.map(([, get]) => cell(get(r))))].map((l) => l.join(',')).join('\r\n')}`, `student-${k.title.toLowerCase()}`);
+      if ((total ?? 0) > rows.length) notify(`Only the first ${rows.length.toLocaleString()} records were exported. Use the filters to export the rest.`, { type: 'warning' });
+    } catch (e) {
+      notify((e as Error).message || 'The export failed', { type: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <Button label="Export" onClick={run} disabled={busy || !total}><DownloadIcon /></Button>;
 }
 
 function InboxList({ kind }: { kind: Kind }) {
   const k = KIND[kind];
   return (
-    <Box>
-      {kind === 'ratings' && <Box sx={{ mt: 1 }}><RatingSummary /></Box>}
-      <List
-        resource={kind}
-        filters={filtersFor(kind)}
-        actions={<ListToolbar canCreate={kind !== 'ratings'} createLabel="New" />}
-        sort={{ field: 'id', order: 'DESC' }}
-        perPage={25}
-        title={k.title}
-        empty={<EmptyState title={k.empty} text={k.intro} canCreate={false} />}
-      >
+    <List
+      resource={kind}
+      filters={filtersFor(kind)}
+      filterDefaultValues={kind === 'report_problems' ? { status: 'new' } : undefined}
+      actions={<TopToolbar><FilterButton /><ExportAll kind={kind} /></TopToolbar>}
+      sort={{ field: 'createdAt', order: 'DESC' }}
+      perPage={25}
+      title={k.title}
+      empty={<EmptyState title={k.empty} text={k.intro} canCreate={false} />}
+    >
+      <>
+        {kind === 'ratings' && <RatingSummary />}
         <Datagrid rowClick="show" bulkActionButtons={false} sx={{ '& .RaDatagrid-rowCell': { verticalAlign: 'top', py: 1 } }}>
-          <FunctionField label="Received" sortBy="createdAt" render={(r: Rec) => <Typography variant="body2" sx={{ whiteSpace: 'nowrap' }}>{fmtDateTime(r.createdAt)}</Typography>} />
+          <FunctionField label="Received" sortBy="createdAt" render={(r: Rec) => (
+            <Box sx={{ whiteSpace: 'nowrap' }}>
+              <Typography variant="body2">{fmtDateTime(r.createdAt)}</Typography>
+              {kind === 'report_problems' && r.flow !== 'previous_app' && fmtDateTime(r.updatedAt) !== fmtDateTime(r.createdAt) && <Typography variant="caption" color="text.secondary">Updated {fmtDateTime(r.updatedAt)}</Typography>}
+            </Box>
+          )} />
           <FunctionField label="Student" sortable={false} render={(r: Rec) => studentLink(r, k.student)} />
-          <FunctionField label="Lesson" sortable={false} render={(r: Rec) => <Where r={r} />} />
-          {kind === 'ratings'
-            ? <FunctionField label="Stars" sortBy="rate" render={(r: Rec) => <Stars value={r.rate} />} />
-            : <FunctionField label={kind === 'feedback' ? 'Feedback' : 'Problem'} sortable={false} render={(r: Rec) => (
-              <Typography variant="body2" sx={{ maxWidth: 480, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{r[k.text!] || <Muted>Empty</Muted>}</Typography>
-            )} />}
+          <FunctionField label="Flow" sortBy="flow" render={(r: Rec) => <Flow r={r} />} />
+          <FunctionField label={kind === 'report_problems' ? 'Where' : 'Activity'} sortable={false} render={(r: Rec) => <Where r={r} />} />
+          {k.text && (
+            <FunctionField label={kind === 'feedback' ? 'Feedback' : 'Reasons'} sortable={false} render={(r: Rec) => (
+              <Typography variant="body2" sx={{ maxWidth: 480, whiteSpace: 'pre-line', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', wordBreak: 'break-word' }}>{r[k.text!] || <Muted>Empty</Muted>}</Typography>
+            )} />
+          )}
+          {kind === 'ratings' && <FunctionField label="Stars" sortBy="rate" render={(r: Rec) => <Stars value={r.rate} />} />}
+          {kind === 'share_records' && <FunctionField label="Shared" sortBy="shareRecordType" render={(r: Rec) => shared(r) ?? <Muted>—</Muted>} />}
+          {kind === 'share_records' && <FunctionField label="XP given" sortBy="xp" render={(r: Rec) => (r.xp ? `+${r.xp}` : <Muted>None</Muted>)} />}
+          {kind === 'report_problems' && <FunctionField label="Status" sortBy="status" render={(r: Rec) => <Status value={r.status} />} />}
         </Datagrid>
-      </List>
-    </Box>
+      </>
+    </List>
   );
 }
 
 export const ProblemReportList = () => <InboxList kind="report_problems" />;
 export const FeedbackList = () => <InboxList kind="feedback" />;
 export const RatingList = () => <InboxList kind="ratings" />;
+export const ShareList = () => <InboxList kind="share_records" />;
+
+/** New, In progress, Resolved: saved as soon as it is picked. Shown as a chip to who may not change it. */
+function StatusControl({ r }: { r: Rec }) {
+  const { canAccess } = useCanAccess({ resource: 'report_problems', action: 'edit' });
+  const [update, { isPending }] = useUpdate();
+  const notify = useNotify();
+  if (!r.status) return null;
+  if (!canAccess) return <Status value={r.status} />;
+  return (
+    <ToggleButtonGroup
+      size="small" exclusive color="primary" value={r.status} disabled={isPending} aria-label="Status"
+      onChange={(_, status: string | null) => {
+        if (!status) return;
+        void update('report_problems', { id: r.id, data: { status }, previousData: r as Rec & { id: number } }, {
+          onSuccess: () => notify(`Status changed to ${nameOf(REPORT_STATUSES, status)}`, { type: 'success' }),
+          onError: (e) => notify((e as Error).message || 'The status was not saved', { type: 'error' }),
+        });
+      }}
+    >
+      {REPORT_STATUSES.map((s) => <ToggleButton key={s.id} value={s.id} sx={{ textTransform: 'none', px: 1.5 }}>{s.name}</ToggleButton>)}
+    </ToggleButtonGroup>
+  );
+}
 
 function InboxDetails() {
   const r = useRecordContext<Rec>();
   const kind = useResourceContext() as Kind;
   const k = KIND[kind];
+  const { canAccess: canDelete } = useCanAccess({ resource: kind, action: 'delete' });
   if (!r) return null;
   return (
     <Box sx={{ maxWidth: 1100 }}>
       <DetailHeader
         crumb={{ label: k.title, to: `/${kind}` }}
         id={r.id}
-        title={kind === 'ratings' ? <Stars value={r.rate} /> : `${k.one} from ${r[`${k.student}Label`] || (r[k.student] ? `student #${r[k.student]}` : 'a student')}`}
+        title={kind === 'ratings' ? <Stars value={r.rate} /> : `${k.one} from ${studentName(r, k.student)}`}
         note={`Received ${fmtDateTime(r.createdAt)}`}
-        actions={kind === 'ratings' ? undefined : (
+        actions={k.text ? (
           <>
-            <EditButton />
-            <SafeDelete confirmTitle={`Delete this ${k.one.toLowerCase()}?`} confirmContent="It is removed for good." />
+            {kind === 'report_problems' && <StatusControl r={r} />}
+            {canDelete && <SafeDelete confirmTitle={`Delete this ${k.one.toLowerCase()}?`} confirmContent="It is removed for good. The student keeps the XP, and cannot earn it again." />}
           </>
-        )}
+        ) : undefined}
       />
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '2fr 1fr' }, gap: 2, alignItems: 'start' }}>
-        <Section title={kind === 'ratings' ? 'Rating' : kind === 'feedback' ? 'Feedback' : 'Problem'}>
-          {kind === 'ratings' ? <Stars value={r.rate} /> : (
-            <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{r[k.text!] || <Muted>Empty</Muted>}</Typography>
-          )}
+        <Section title={kind === 'report_problems' ? 'Reasons' : k.one}>
+          {kind === 'ratings' && <Stars value={r.rate} />}
+          {kind === 'share_records' && <Facts items={[['Shared', shared(r) ?? '—'], ['XP given', r.xp ? `+${r.xp}` : 'None']]} />}
+          {k.text && <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{r[k.text] || <Muted>Empty</Muted>}</Typography>}
         </Section>
         <Box>
           <Section title="Where">
             <Facts columns={1} items={[
               ['Student', studentLink(r, k.student)],
-              ['Lesson', <Where key="w" r={r} />],
+              ['Flow', nameOf(FLOW_CHOICES, r.flow) ?? '—'],
+              ...(r.target ? [['About', nameOf(REPORT_TARGET_CHOICES, r.target)] as [string, ReactNode]] : []),
+              ['Activity', <Where key="w" r={r} />],
             ]} />
           </Section>
           <Section title="Record">
             <Facts items={[
               ['Received', fmtDateTime(r.createdAt)],
               ['Last updated', fmtDateTime(r.updatedAt)],
-              ...(r.lessonSessionId != null ? [['Lesson session', `#${r.lessonSessionId}`] as [string, ReactNode]] : []),
+              ...(r.sessionId != null ? [['Session', `#${r.sessionId}`] as [string, ReactNode]]
+                : r.lessonSessionId != null ? [['Lesson session', `#${r.lessonSessionId}`] as [string, ReactNode]] : []),
               ...(r.lessonAttemptId != null ? [['Lesson attempt', `#${r.lessonAttemptId}`] as [string, ReactNode]] : []),
-              ...(r.accountEventPointId != null ? [['Event point', `#${r.accountEventPointId}`] as [string, ReactNode]] : []),
+              ...(kind !== 'share_records' ? [['XP given', r.xp ? `+${r.xp}` : 'None'] as [string, ReactNode]] : []),
               ['ID', `#${r.id}`],
             ]} />
           </Section>

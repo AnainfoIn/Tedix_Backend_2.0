@@ -74,6 +74,9 @@ const CHECKS: Record<string, string> = {
   // 036: no billing_test_accounts and no billing_prices.audience: every price on sale is for every student, free ones too; needs 032
   plansForEveryone: `SELECT to_regclass('billing_prices') IS NOT NULL AND to_regclass('billing_test_accounts') IS NULL
     AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'billing_prices' AND column_name = 'audience') AS ok`,
+  // 037: report_problems / ratings / feedback_records .flow, .session_id (+ exercise_id and status of reports): reports, ratings and feedback of every flow
+  studentFeedback: `SELECT (SELECT COUNT(*) = 3 FROM information_schema.columns WHERE table_schema = current_schema() AND column_name = 'flow'
+    AND table_name IN ('bx_block_request_management_report_problems', 'ratings', 'feedback_records')) AS ok`,
   // 028: shadows.display_pattern / display_line and session_shadow_displays: the Shadow a session shows (display only)
   shadowDisplay: `SELECT to_regclass('session_shadow_displays') IS NOT NULL AS ok`,
 };

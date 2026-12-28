@@ -31,7 +31,7 @@ import { RewardGiftCreate, RewardGiftEdit, RewardGiftList, RewardGiftShow } from
 /** Hand-built pages that replace the generic ones for these resources. */
 import { CityCreate, CityEdit, CityList, CityShow, SchoolCreate, SchoolEdit, SchoolList, SchoolShow } from './resources/general/places';
 import { LanguageCreate, LanguageEdit, LanguageList, LanguageShow } from './resources/general/languages';
-import { FeedbackList, InboxShow, ProblemReportList, RatingList } from './resources/general/feedback';
+import { FeedbackList, InboxShow, ProblemReportList, RatingList, ShareList } from './resources/general/feedback';
 import {
   AboutUsCreate, AboutUsEdit, AboutUsList, AboutUsShow, AuthorsCreate, AuthorsEdit, AuthorsList, AuthorsShow, TermsCreate, TermsEdit, TermsList, TermsShow,
 } from './resources/general/legal';
@@ -84,14 +84,15 @@ const AppUserShow = lazyPage(() => import('./resources/appUsers').then((m) => m.
 const CUSTOM_PAGES: Record<string, object> = {
   // App Users: list, page and edit (no create: students and teachers sign up in the app).
   app_users: { list: AppUserList, show: AppUserShow, edit: AppUserEdit, create: undefined },
-  // Cities & Schools, Languages, Student Feedback, Legal & About. Problem reports and feedback keep
-  // the generic create / edit forms; ratings are read-only.
+  // Cities & Schools, Languages, Student Feedback, Legal & About. Student
+  // Feedback has no forms: only the status of a report changes, on its page.
   cities: { list: CityList, show: CityShow, create: CityCreate, edit: CityEdit },
   schools: { list: SchoolList, show: SchoolShow, create: SchoolCreate, edit: SchoolEdit },
   languages: { list: LanguageList, show: LanguageShow, create: LanguageCreate, edit: LanguageEdit },
-  report_problems: { list: ProblemReportList, show: InboxShow },
+  report_problems: { list: ProblemReportList, show: InboxShow, edit: undefined },
   feedback: { list: FeedbackList, show: InboxShow },
   ratings: { list: RatingList, show: InboxShow },
+  share_records: { list: ShareList, show: InboxShow },
   terms_and_conditions: { list: TermsList, show: TermsShow, create: TermsCreate, edit: TermsEdit },
   authors_and_contributors: { list: AuthorsList, show: AuthorsShow, create: AuthorsCreate, edit: AuthorsEdit },
   about_us: { list: AboutUsList, show: AboutUsShow, create: AboutUsCreate, edit: AboutUsEdit },

@@ -53,7 +53,8 @@ const SECTIONS: Array<{ name: string; resources: string[] }> = [
   { name: 'Competitions', resources: ['campaigns', 'weekly_challenges', 'tip_competitions', 'sponsors'] },
   { name: 'Rewards', resources: ['monthly_reward_configs', 'reward_gifts', 'avatar_accessories'] },
   { name: 'Shields & Shadows', resources: ['shields', 'shadow_categories', 'shadows'] },
-  // Student Feedback (report_problems, feedback, ratings) is hidden for now; its pages still open by address.
+  // What students send from the six flows.
+  { name: 'Student Feedback', resources: ['report_problems', 'feedback', 'ratings', 'share_records'] },
   { name: 'Cities & Schools', resources: ['cities', 'schools'] },
   { name: 'Legal & About', resources: ['terms_and_conditions', 'about_us', 'authors_and_contributors', 'contact_messages'] },
   // A section with one page is shown as a plain link, without a dropdown.
@@ -67,8 +68,7 @@ const REPLACED_GROUPS = new Set(['Leadership', 'Cities and Schools', 'Languages'
 export const RESOURCE_LABELS: Record<string, string> = {
   monthly_reward_configs: 'Monthly Rewards',
   reward_gifts: 'Gift Catalog',
-  report_problems: 'Problem Reports',
-  ratings: 'Lesson Ratings',
+  report_problems: 'Reports',
   terms_and_conditions: 'Terms & Conditions',
   authors_and_contributors: 'Authors & Contributors',
 };

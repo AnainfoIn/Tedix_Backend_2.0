@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
+import { findActivitySession, findSessionExercise } from '../common/activity-session';
 import { AppError } from '../common/app-error';
 import { XpService } from '../xp/xp.service';
 import { eventKeyOf, FLOWS, RAILS_SHARE_TYPE, rewardKeyOf, ShareFlow, ShareType } from './sharing.rules';
@@ -53,35 +54,21 @@ export class SharingService {
       }
 
       // The session: the student's own, of this flow; a result only once it is finished; an image of one of its exercises.
-      const [session] = await tx.$queryRaw<Row[]>`
-        SELECT s.id, s.status, ${flow.sessions === 'lesson_sessions' ? Prisma.sql`s.lesson_id` : Prisma.sql`NULL::bigint`} AS lesson_id,
-          ${flow.sessions === 'weekly_challenge_sessions' ? Prisma.sql`s.weekly_challenge_id` : Prisma.sql`NULL::bigint`} AS weekly_challenge_id,
-          ${flow.sessions === 'arena_sessions' ? Prisma.sql`s.campaign_id` : Prisma.sql`NULL::bigint`} AS campaign_id
-        FROM ${Prisma.raw(flow.sessions)} s
-        WHERE s.id = ${BigInt(body.sessionId)} AND s.account_id = ${accountId}
-          ${flow.arenaType !== undefined ? Prisma.sql`AND s.arena_type = ${flow.arenaType}` : Prisma.empty}`;
-      if (!session) throw new AppError(404, 'NOT_FOUND', 'Session not found for this flow');
+      const session = await findActivitySession(tx, accountId, body.flow, BigInt(body.sessionId));
       let microLessonId: bigint | null = null;
-      if (exerciseId !== null) {
-        const [item] = await tx.$queryRaw<Row[]>`
-          SELECT micro_lesson_id FROM ${Prisma.raw(flow.items)} WHERE ${Prisma.raw(flow.itemColumn)} = ${session.id} AND exercise_id = ${exerciseId} ORDER BY position LIMIT 1`;
-        if (!item) throw new AppError(404, 'NOT_FOUND', 'This exercise is not in the session');
-        microLessonId = item.micro_lesson_id;
-      } else if (Number(session.status) === 0) {
-        throw new AppError(409, 'SESSION_NOT_COMPLETED', 'The result can be shared once the session is finished');
-      }
+      if (exerciseId !== null) microLessonId = (await findSessionExercise(tx, session, exerciseId)).microLessonId;
+      else if (!session.finished) throw new AppError(409, 'SESSION_NOT_COMPLETED', 'The result can be shared once the session is finished');
 
-      const rewardKey = rewardKeyOf(body.type, body.flow, body.sessionId, exerciseId);
-      const [done] = await tx.$queryRaw<Row[]>`
-        SELECT 1 FROM share_records WHERE account_id = ${accountId} AND reward_key = ${rewardKey} AND account_event_point_id IS NOT NULL LIMIT 1`;
+      const rewardKey = rewardKeyOf(body.type, body.flow, session.activityId, exerciseId);
+      const done = await this.earnedBefore(tx, accountId, body, session.activityId, exerciseId);
       const railsSession = (column: string) => (flow.railsSessionColumn === column ? session.id : null);
       const [row] = await tx.$queryRaw<{ id: bigint }[]>`
         INSERT INTO share_records (account_id, share_record_type, flow_type, challenge_type, lesson_id, micro_lesson_id,
           lesson_session_id, puzzle_mix_session_id, arena_session_id, weekly_challenge_id, campaign_id,
           request_id, flow, session_id, exercise_id, reward_key, created_at, updated_at)
-        VALUES (${accountId}, ${RAILS_SHARE_TYPE[body.type]}, ${flow.flowType}, ${flow.challengeType}, ${session.lesson_id}, ${microLessonId},
+        VALUES (${accountId}, ${RAILS_SHARE_TYPE[body.type]}, ${flow.flowType}, ${flow.challengeType}, ${session.lessonId}, ${microLessonId},
           ${railsSession('lesson_session_id')}, ${railsSession('puzzle_mix_session_id')}, ${railsSession('arena_session_id')},
-          ${session.weekly_challenge_id}, ${session.campaign_id},
+          ${session.weeklyChallengeId}, ${session.campaignId},
           ${body.requestId}::uuid, ${body.flow}, ${BigInt(body.sessionId)}, ${exerciseId}, ${done ? null : rewardKey}, ${NOW}, ${NOW})
         RETURNING id`;
       if (done) return this.answer(row.id, body, exerciseId, false, true, 0, 0, false);
@@ -96,6 +83,33 @@ export class SharingService {
       const rewarded = !!award.accountsEventPointId;
       return this.answer(row.id, body, exerciseId, rewarded, false, award.baseXp, award.creditedXp, false);
     });
+  }
+
+  /**
+   * Whether this exercise (of the flow) or this activity's result already earned its share XP, in any session, whatever the
+   * reward key of that row. Results by the Rails columns, which both apps fill, so the previous app's shares count too.
+   */
+  private async earnedBefore(tx: Prisma.TransactionClient, accountId: bigint, body: ShareRequest, activityId: bigint, exerciseId: bigint | null): Promise<boolean> {
+    const { flowType, challengeType } = FLOWS[body.flow];
+    const sameItem = {
+      lesson: Prisma.sql`r.lesson_id = ${activityId}`,
+      puzzle_mix: Prisma.sql`EXISTS (SELECT 1 FROM puzzle_mix_sessions p JOIN bx_block_profile_lessons l ON l.id = p.lesson_id WHERE p.id = r.puzzle_mix_session_id AND l.unit_id = ${activityId})`,
+      training_arena: Prisma.sql`EXISTS (SELECT 1 FROM arena_sessions a WHERE a.id = r.arena_session_id AND a.unit_id = ${activityId})`,
+      weekly_challenge: Prisma.sql`r.weekly_challenge_id = ${activityId}`,
+      periodic_arena: Prisma.sql`r.campaign_id = ${activityId}`,
+      special_arena: Prisma.sql`r.campaign_id = ${activityId}`,
+    }[body.flow];
+    const [row] = await tx.$queryRaw<{ found: boolean }[]>`
+      SELECT EXISTS (
+        SELECT 1 FROM share_records r
+        WHERE r.account_id = ${accountId} AND r.account_event_point_id IS NOT NULL AND r.share_record_type = ${RAILS_SHARE_TYPE[body.type]}
+          AND ${
+            exerciseId !== null
+              ? Prisma.sql`r.flow = ${body.flow} AND r.exercise_id = ${exerciseId}`
+              : Prisma.sql`COALESCE(r.flow_type, 0) = ${flowType} AND r.challenge_type IS NOT DISTINCT FROM ${challengeType}::int AND ${sameItem}`
+          }
+      ) AS found`;
+    return !!row?.found;
   }
 
   private answer(id: bigint, b: ShareRequest, exerciseId: bigint | null, rewarded: boolean, alreadyRewarded: boolean, xpAwarded: number, xpCredited: number, replayed: boolean) {

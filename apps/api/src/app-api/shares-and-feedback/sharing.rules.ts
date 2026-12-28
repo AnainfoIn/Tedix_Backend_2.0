@@ -4,8 +4,9 @@
  * - RESULT: the result screen of a finished session (Rails share_record_type scorecard).
  * XP: the Rails events and their XP (10, socializer): lesson_question_shared / lesson_scorecard_shared for the Lesson,
  * competition_question_shared / competition_scorecard_shared for the challenges and arenas. One reward per student and item:
- * an exercise image once per flow, session and exercise; a result once per flow and session. Sharing the same thing again is
- * saved, without XP. No daily cap and no other limit (to discuss with the client later). A repeated request (the same
+ * an exercise image once per flow and exercise; a result once per flow and activity (the lesson, the unit of a Puzzle Mix or a
+ * Training Arena, the weekly challenge, the campaign). Another session of the same activity earns nothing more. Sharing the
+ * same thing again is saved, without XP. No daily cap and no other limit (to discuss with the client later). A repeated request (the same
  * requestId) is answered once: never two rows, never twice the XP.
  */
 export const SHARE_TYPES = ['EXERCISE_IMAGE', 'RESULT'] as const;
@@ -44,9 +45,13 @@ export const FLOWS: Record<ShareFlow, FlowInfo> = {
 /** Rails share_records.share_record_type: 0 exercise, 1 scorecard. */
 export const RAILS_SHARE_TYPE: Record<ShareType, number> = { EXERCISE_IMAGE: 0, RESULT: 1 };
 
-/** What the XP is given for: the same key never earns twice. */
-export function rewardKeyOf(type: ShareType, flow: ShareFlow, sessionId: bigint | number, exerciseId?: bigint | number | null): string {
-  return type === 'EXERCISE_IMAGE' ? `image:${flow}:${sessionId}:${exerciseId}` : `result:${flow}:${sessionId}`;
+/**
+ * What the XP is given for: the same key never earns twice. `activityId`: ActivitySession.activityId. (Rows from before change
+ * 037 hold the older keys `image:<flow>:<session>:<exercise>` and `result:<flow>:<session>`; SharingService.earnedBefore
+ * counts them too.)
+ */
+export function rewardKeyOf(type: ShareType, flow: ShareFlow, activityId: bigint | number, exerciseId?: bigint | number | null): string {
+  return type === 'EXERCISE_IMAGE' ? `image:${flow}:exercise:${exerciseId}` : `result:${flow}:activity:${activityId}`;
 }
 
 /** The XP event of a share. */

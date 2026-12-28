@@ -36,6 +36,8 @@ export interface FieldDef {
   column?: string;
   /** Read-only SQL expression over the resource's FROM (alias `t` is the main table). */
   expr?: string;
+  /** With `expr`: a column of the main table the expression uses; the field is skipped while the database doesn't have it. */
+  needsColumn?: string;
   label?: string;
   type: FieldType;
   /** For references: the panel resource it points at, its table and the column shown. */

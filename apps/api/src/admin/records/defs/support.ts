@@ -1,10 +1,56 @@
 import { REF, ref } from './refs';
-import { ResourceDef, timestamps } from './types';
+import { FieldDef, ResourceDef, timestamps } from './types';
 
 const LESSON_LINKS = [
   ref('accountId', REF.account, { label: 'Account' }),
   ref('lessonId', REF.lesson, { label: 'Lesson' }),
   ref('microLessonId', REF.microLesson, { label: 'Micro lesson' }),
+];
+
+/** The six flows as the app sends them (db changes 021 and 037); rows without one come from the previous app. */
+export const FLOW_CHOICES = [
+  { id: 'lesson', name: 'Lesson' },
+  { id: 'puzzle_mix', name: 'Puzzle Mix' },
+  { id: 'weekly_challenge', name: 'Weekly Challenge' },
+  { id: 'training_arena', name: 'Training Arena' },
+  { id: 'periodic_arena', name: 'Periodic Arena' },
+  { id: 'special_arena', name: 'Special Arena' },
+  { id: 'previous_app', name: 'Previous app' },
+];
+
+/** The activity of a row, read from its session: the lesson, the unit, the weekly challenge or the campaign. */
+const activityOf = (column: 'id' | 'name') => `CASE t.flow
+  WHEN 'lesson' THEN (SELECT l.${column} FROM lesson_sessions s JOIN bx_block_profile_lessons l ON l.id = s.lesson_id WHERE s.id = t.session_id)
+  WHEN 'puzzle_mix' THEN (SELECT u.${column} FROM puzzle_mix_sessions s JOIN bx_block_profile_lessons l ON l.id = s.lesson_id JOIN bx_block_profile_units u ON u.id = l.unit_id WHERE s.id = t.session_id)
+  WHEN 'weekly_challenge' THEN (SELECT w.${column === 'name' ? 'title' : 'id'} FROM weekly_challenge_sessions s JOIN weekly_challenges w ON w.id = s.weekly_challenge_id WHERE s.id = t.session_id)
+  WHEN 'training_arena' THEN (SELECT u.${column} FROM arena_sessions s JOIN bx_block_profile_units u ON u.id = s.unit_id WHERE s.id = t.session_id)
+  ELSE (SELECT c.${column} FROM arena_sessions s JOIN campaigns c ON c.id = s.campaign_id WHERE s.id = t.session_id) END`;
+
+/** Flow, session and activity of what a student sent (skipped while the database has no `flow` column). */
+const ACTIVITY_FIELDS: FieldDef[] = [
+  { name: 'flow', type: 'enum', choices: FLOW_CHOICES, expr: "COALESCE(t.flow, 'previous_app')", needsColumn: 'flow', form: false, filter: true },
+  { name: 'activityId', label: 'Activity ID', type: 'integer', expr: activityOf('id'), needsColumn: 'flow', form: false, list: false },
+  { name: 'activity', type: 'string', expr: activityOf('name'), needsColumn: 'flow', form: false },
+  { name: 'sessionId', label: 'Session ID', type: 'integer', form: false, list: false },
+];
+
+/** XP the student got for it (empty: none, e.g. sent again or past the daily limit). */
+const XP_GIVEN: FieldDef = {
+  name: 'xp', label: 'XP given', type: 'integer', form: false,
+  expr: 'SELECT ap.xp FROM bx_block_educational_gamification_accounts_event_points ap WHERE ap.id = t.account_event_point_id',
+};
+/** Shares of the previous app have no session here: a challenge or arena is named by Rails' own columns. */
+const SHARE_ACTIVITY = `COALESCE(${activityOf('name')}, (SELECT w.title FROM weekly_challenges w WHERE w.id = t.weekly_challenge_id), (SELECT c.name FROM campaigns c WHERE c.id = t.campaign_id))`;
+
+export const REPORT_STATUSES = [
+  { id: 'new', name: 'New' },
+  { id: 'in_progress', name: 'In progress' },
+  { id: 'resolved', name: 'Resolved' },
+];
+export const REPORT_TARGET_CHOICES = [
+  { id: 'exercise', name: 'Exercise' },
+  { id: 'micro_lesson_summary', name: 'Micro-lesson summary' },
+  { id: 'lesson_summary', name: 'Lesson summary' },
 ];
 
 export const SUPPORT: ResourceDef[] = [
@@ -48,14 +94,22 @@ export const SUPPORT: ResourceDef[] = [
     group: 'Support and Legal',
     priority: 1,
     permission: 'report_problems',
-    actions: ['create', 'edit', 'delete'],
+    // What the student sent is never changed: only the status is edited.
+    actions: ['edit', 'delete'],
+    refuseLocked: true,
     search: ['problem'],
-    defaultSort: { field: 'id', order: 'DESC' },
+    defaultSort: { field: 'createdAt', order: 'DESC' },
     fields: [
-      ref('userId', REF.account, { label: 'User', required: true }),
-      ref('lessonId', REF.lesson, { label: 'Lesson' }),
-      ref('microLessonId', REF.microLesson, { label: 'Micro lesson' }),
-      { name: 'problem', type: 'text', filter: true },
+      ref('userId', REF.account, { label: 'User', form: false }),
+      { name: 'status', type: 'enum', choices: REPORT_STATUSES, required: true, form: 'edit', filter: true },
+      ...ACTIVITY_FIELDS,
+      { name: 'target', label: 'About', type: 'enum', choices: REPORT_TARGET_CHOICES, needsColumn: 'flow', form: false, filter: true,
+        expr: "CASE WHEN t.flow IS NULL THEN NULL WHEN t.exercise_id IS NOT NULL THEN 'exercise' WHEN t.micro_lesson_id IS NOT NULL THEN 'micro_lesson_summary' ELSE 'lesson_summary' END" },
+      ref('exerciseId', REF.exercise, { label: 'Exercise', form: false }),
+      ref('lessonId', REF.lesson, { label: 'Lesson', form: false }),
+      ref('microLessonId', REF.microLesson, { label: 'Micro lesson', form: false }),
+      { name: 'problem', type: 'text', form: false, filter: true, hint: 'One reason per line; "Other: " is the student\'s own text' },
+      { ...XP_GIVEN, list: false },
       { name: 'lessonAttemptId', type: 'integer', form: false, list: false },
       { name: 'accountEventPointId', label: 'Event point ID', type: 'integer', form: false, list: false },
       ...timestamps(),
@@ -69,10 +123,11 @@ export const SUPPORT: ResourceDef[] = [
     group: 'Support and Legal',
     priority: 2,
     permission: 'feedback_records',
-    actions: ['create', 'edit', 'delete'],
+    // The student's own words: read or delete, never changed.
+    actions: ['delete'],
     search: ['opinionMatter'],
-    defaultSort: { field: 'id', order: 'DESC' },
-    fields: [...LESSON_LINKS, { name: 'opinionMatter', type: 'text', filter: true }, { ...timestamps()[0], list: true }, timestamps()[1]],
+    defaultSort: { field: 'createdAt', order: 'DESC' },
+    fields: [...LESSON_LINKS, ...ACTIVITY_FIELDS, { name: 'opinionMatter', type: 'text', filter: true }, { ...XP_GIVEN, list: false }, { ...timestamps()[0], list: true }, timestamps()[1]],
   },
   {
     key: 'ratings',
@@ -83,13 +138,36 @@ export const SUPPORT: ResourceDef[] = [
     priority: 4,
     permission: 'ratings',
     actions: [],
-    defaultSort: { field: 'id', order: 'DESC' },
+    defaultSort: { field: 'createdAt', order: 'DESC' },
     fields: [
       ...LESSON_LINKS,
+      ...ACTIVITY_FIELDS,
       { name: 'rate', type: 'integer', filter: true, hint: 'Out of 5' },
+      { ...XP_GIVEN, list: false },
       { name: 'lessonAttemptId', label: 'Lesson attempt ID', type: 'integer', filter: true },
       { name: 'lessonSessionId', label: 'Lesson session ID', type: 'integer', filter: true },
       { name: 'accountEventPointId', label: 'Event point ID', type: 'integer' },
+      { ...timestamps()[0], list: true },
+      timestamps()[1],
+    ],
+  },
+  {
+    // Shares from the app (POST /api/v1/shares) and the previous app: read-only, a share is the record of its XP.
+    key: 'share_records',
+    table: 'share_records',
+    label: 'Shares',
+    singular: 'Share',
+    group: 'Support and Legal',
+    priority: 4.5,
+    permission: 'share_records',
+    actions: [],
+    defaultSort: { field: 'createdAt', order: 'DESC' },
+    fields: [
+      ...LESSON_LINKS,
+      ...ACTIVITY_FIELDS.map((f) => (f.name === 'activity' ? { ...f, expr: SHARE_ACTIVITY } : f)),
+      { name: 'shareRecordType', label: 'Shared', type: 'enum', choices: [{ id: 0, name: 'Exercise' }, { id: 1, name: 'Result' }], filter: true },
+      ref('exerciseId', REF.exercise, { label: 'Exercise' }),
+      XP_GIVEN,
       { ...timestamps()[0], list: true },
       timestamps()[1],
     ],

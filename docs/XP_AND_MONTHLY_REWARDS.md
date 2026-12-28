@@ -27,7 +27,9 @@ credited; Shadow fallback, Campaign and TIP XP move to the common XP function in
 | Periodic / Special entry | 50 | first entry of a campaign | **yes** | at once | once per campaign |
 | Daily goal | 10 / 20 / 30 / 40 | goal of 1–4 distinct lessons reached | no | at once | once a day |
 | Streak goal | 20 / 50 / 100 / 150 | 2 / 4 / 7 / 10 days in a row | no | at once | once per streak |
-| Share | 10 | first share of an item | no | at once | once per item |
+| Share | 10 | first share of an item | no | at once | once per exercise of a flow, once per activity for a result |
+| Report | 10 | first report of an exercise or summary | no | at once | once per item, 5 different items a day (India) |
+| Rating, feedback | 10 each | first one of an activity | no | at once | once per activity |
 | Guest AHA | 50 | guest solves the AHA exercise | no | at once | once per account |
 | Shadow fallback | 50 | Shadow claim when no Shadow is left | no | at the claim (tap) | session `shadow_unlocked` |
 | Campaign XP prize | set by Admin | campaign results | no | **claim** once 026 is applied; else at results | allocation `credited_at` + one history row (§10) |
@@ -106,14 +108,15 @@ applies. *History*: a row in the XP history. *Once*: how a second credit is prev
 | 8 | `special_arena_competition_joined` (50) | First entry of a Special Arena | same | Auto | yes | yes | same |
 | 9 | `daily_goal_1_lesson` … `_4_lessons` (10/20/30/40) | Daily goal reached (distinct lessons completed) | `streak.afterLearningCompleted` from the 5 completion hooks | Auto | no | yes | once per India day, advisory lock `streak:<id>` |
 | 10 | `streak_goal_2_days` … `_10_days` (20/50/100/150) | Streak goal reached | same | Auto | no | yes | once per streak, same lock |
-| 11 | `lesson_question_shared`, `lesson_scorecard_shared`, `competition_question_shared`, `competition_scorecard_shared` (10 each) | A share | `SharingService.share` (POST `/shares`) | Auto | no | yes | `share_records.reward_key` once per item, `requestId` |
+| 11 | `lesson_question_shared`, `lesson_scorecard_shared`, `competition_question_shared`, `competition_scorecard_shared` (10 each) | A share | `SharingService.share` (POST `/shares`) | Auto | no | yes | rewarded `share_records` of the same exercise (per flow) or activity, `reward_key`, `requestId` |
 | 12 | `guest_aha_completed` (50) | Guest solves the AHA exercise | `GuestService.ahaCompleted` (POST `/guest/aha/answer`, or `/guest/aha-completed` for the app's own exercise) | Auto | no | yes | `hasAward` (once per account) |
 | 13 | `week_of_inactivity` (−100, capped at the balance) | Sign-in after 7+ days away (balance above 0; with 0, a log line only) | `LoginEffectsService.inactivityPenalty` → `XpService.award` *(step 1)* | Auto | n/a | yes | once per absence |
 | 14 | `shadow_fallback_xp` (50) *(step 1)* | Shadow claim when every Shadow is already unlocked | `ShadowRewardService.unlockNext` → `XpService.awardReward` (Puzzle Mix, Training, Weekly claim) | **Tap** (the Shadow claim) | no | **yes** | session `shadow_unlocked` (Puzzle Mix: also once a day) |
 | 15 | `campaign_reward_xp` (prize amount) *(step 1)* | Periodic/Special results | `CampaignResultsService.givePrize` → `XpService.awardReward` (background) | Auto | no | **yes** | results built once per campaign (campaign row locked), allocation row |
 | 16 | `tip_reward_xp` (prize amount) *(step 1)* | Admin › TIP › Finalize | `TipRewardsService.finalize` → `XpService.awardReward` (Admin API) | Auto | no | **yes** | allocation status pending → credited, under the competition lock |
 | 17 | *(none)* Monthly XP prize | – | not built in Node; Rails marks it credited **without adding XP** | – | – | – | – |
-| – | `rate`, `report_a_problem`, `feedback` (10 each) | Rails only (rating, problem report, feedback) | not migrated to Node yet | – | – | – | – |
+| 18 | `report_a_problem` (10) | First report of an exercise or a summary | `StudentFeedbackService.report` (POST `/reports`) | Auto | no | yes | XP history `metadata.item`; at most 5 a day (India day) |
+| 19 | `rate`, `feedback` (10 each) | First rating / feedback of an activity | `StudentFeedbackService` (POST `/ratings`, `/feedback`) | Auto | no | yes | XP history `metadata.activity`; the previous app's rewarded lesson rows |
 | – | `onboarding_challenge_completed` (20) | Rails only: the old app's onboarding challenge (`AccountsController`, once per account) | not migrated (the 2.0 equivalent is the guest AHA, #12) | – | – | – | – |
 | – | `lesson_summary_video_viewed` (20) | Defined, **credited by no code** (Rails only reads it in a report) | – | – | – | – | – |
 
@@ -137,7 +140,7 @@ Old event keys that Rails realigned (`good_answer_on_lesson_quiz`, `finish_lesso
 7. **Rails monthly metric bugs** (reference for the new code): `best_focused_student` reads `arena_attempts.is_correct`,
    a column that does not exist (the metric always fails and is skipped); gift claims set a status `approved` the
    allocation enum does not have (claiming fails); no thresholds, arbitrary ties, no backfill after skipping a winner.
-8. **Not migrated yet**: rating / problem report / feedback XP (Rails only). Out of this scope.
+8. Rating / problem report / feedback XP: in Node since DB change 037 (#18, #19).
 
 No duplicate-credit path was found in the session flows (#1–#13): each credit is tied to an item state, a request id,
 an advisory lock or a "has award" check.

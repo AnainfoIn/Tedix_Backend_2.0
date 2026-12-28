@@ -1,0 +1,527 @@
+/**
+ * End-to-end tests of what students send from the six flows and what Admin does with it, against a real Postgres: reports
+ * (Flag), ratings, feedback and shares: who may send, what is saved, when XP is given (repeats, daily limit, deleted rows,
+ * the previous app's rows, a running Shield), and Admin > Student Feedback. The app first runs without db change 037, then
+ * with it. Needs TEST_DATABASE_URL pointing at a throwaway database: the Rails tables are recreated from
+ * db/rails-full-schema.sql and every db/changes/<nnn>/up.sql is applied.
+ */
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { PrismaClient } from '@prisma/client';
+import { randomUUID } from 'crypto';
+import { readdirSync, readFileSync } from 'fs';
+import * as jwt from 'jsonwebtoken';
+import { join } from 'path';
+import request from 'supertest';
+import { AppModule } from '../src/app.module';
+import { RateLimiterService } from '../src/app-api/common/rate-limiter.service';
+import { setupApp } from '../src/setup-app';
+
+const DB = process.env.TEST_DATABASE_URL;
+const describeDb = DB ? describe : describe.skip;
+const ROOT = join(__dirname, '..', '..', '..');
+/** bcrypt of "secret123". */
+const HASH = '$2a$04$aEX3E3SpgSkH/LW7CJH.puiX6W7gGQNNJ0Z3i/qm49cfgsfih/mUO';
+
+/** Splits a SQL file into statements, keeping $$ ... $$ blocks whole; BEGIN / COMMIT / SET LOCAL dropped. */
+function statements(sql: string): string[] {
+  const out: string[] = [];
+  let current = '';
+  let inDollar = false;
+  for (const line of sql.replace(/^\s*--.*$/gm, '').split('\n')) {
+    current += `${line}\n`;
+    if ((line.match(/\$\$/g) ?? []).length % 2 === 1) inDollar = !inDollar;
+    if (!inDollar && line.trim().endsWith(';')) {
+      const s = current.trim().replace(/;$/, '').trim();
+      if (s && !/^(BEGIN|COMMIT|SET LOCAL)/i.test(s)) out.push(s);
+      current = '';
+    }
+  }
+  return out;
+}
+
+const subOf = (accessToken: string) => BigInt((jwt.decode(accessToken) as { sub: string }).sub);
+jest.setTimeout(90_000);
+
+/** Who plays: a guest (its id from the token) or a registered student. */
+interface Player {
+  name: string;
+  token: string;
+  id: bigint;
+  guest: boolean;
+}
+
+describeDb('Reports, ratings, feedback and shares of the six flows (e2e)', () => {
+  let app: INestApplication;
+  let prisma: PrismaClient;
+  const adminTokens: Record<string, string> = {};
+  let weeks = 0;
+  let rate: RateLimiterService;
+  const ex: Record<number, number[]> = {};
+  const accountIds: Record<string, bigint> = {};
+  const x = (sql: string, ...v: unknown[]) => prisma.$executeRawUnsafe(sql, ...v);
+  const q = <T = any>(sql: string, ...v: unknown[]) => prisma.$queryRawUnsafe<T[]>(sql, ...v);
+  const http = () => request(app.getHttpServer());
+  const as = (p: Player | string) => {
+    const token = typeof p === 'string' ? p : p.token;
+    return {
+      get: (url: string) => http().get(`/api/v1${url}`).set('Authorization', `Bearer ${token}`),
+      post: (url: string, body: object = {}) => http().post(`/api/v1${url}`).set('Authorization', `Bearer ${token}`).send(body),
+      patch: (url: string, body: object = {}) => http().patch(`/api/v1${url}`).set('Authorization', `Bearer ${token}`).send(body),
+    };
+  };
+  const now = "(now() AT TIME ZONE 'UTC')";
+  const totalXp = async (id: bigint) => Number((await q('SELECT total_xp FROM accounts WHERE id = $1', id))[0]?.total_xp ?? 0);
+  const shadowsOf = async (id: bigint) => Number((await q('SELECT COUNT(*)::int AS n FROM account_shadows WHERE account_id = $1', id))[0].n);
+
+  async function newGuest(name: string): Promise<Player> {
+    const r = await http().post('/api/v1/guest/start').send({ deviceId: `dev-${randomUUID()}` });
+    expect([r.status, r.body.code]).toEqual([200, undefined]);
+    const s = r.body.data.session;
+    return { name, token: s.accessToken, id: subOf(s.accessToken), guest: true };
+  }
+  async function login(name: string): Promise<Player> {
+    const r = await http().post('/api/v1/auth/login').send({ email: `${name}@tedix.test`, password: 'secret123' });
+    expect([r.status, r.body.code]).toEqual([200, undefined]);
+    return { name, token: r.body.data.accessToken, id: accountIds[name], guest: false };
+  }
+  /** The option key of "Yes" (right) or "No" (wrong) of an exercise as the app shows it. */
+  const keyOf = (item: any, right: boolean) => item.content.options.find((o: any) => (o.text === 'Yes') === right).key;
+  const act = (p: Player, base: string, sessionId: number, exerciseId: number, action: string, body: object = {}) =>
+    as(p).post(`${base}/${sessionId}/exercises/${exerciseId}/${action}`, { requestId: randomUUID(), ...body });
+
+  /** Plays a run to its end, each question right at once (Lesson: `microLessons`; the others: `exercises`). */
+  async function play(p: Player, base: string, view: any) {
+    let session = view.session;
+    const items = view.exercises ?? view.microLessons.flatMap((m: any) => m.exercises);
+    while (session.status === 'started' && session.nextExerciseId) {
+      const item = items.find((e: any) => e.position === session.nextPosition && e.exerciseId === session.nextExerciseId) ?? items.find((e: any) => e.exerciseId === session.nextExerciseId);
+      const r = await act(p, base, session.sessionId, item.exerciseId, 'answer', { answer: { optionKeys: [keyOf(item, true)] } });
+      expect([r.status, r.body.message]).toEqual([200, undefined]);
+      session = r.body.data.session;
+    }
+    return session;
+  }
+
+  /** A live weekly challenge of grade 1 with ONE exercise, written straight to the table (as the admin publishes it). */
+  async function liveChallenge(title: string) {
+    const [{ id }] = await q<{ id: bigint }>(`INSERT INTO weekly_challenges (title, country_id, category_id, sub_category_id, course_id, main_id, unit_id, lesson_id, week_start_date, week_end_date, status, exercise_ids, created_at, updated_at)
+      VALUES ('${title}', 1, 1, 1, 1, 1, 2, 1, ${now} - interval '1 minute', ${now} + interval '6 days', 1, ARRAY[${ex[1][0]}]::bigint[], ${now}, ${now}) RETURNING id`);
+    return Number(id);
+  }
+  /** An open session of a flow for the student: its id, two of its exercises and how to finish it. */
+  async function open(p: Player, flow: string, lesson = 1): Promise<{ flow: string; sessionId: number; exercises: number[]; finish: () => Promise<unknown> }> {
+    if (flow === 'periodic_arena' || flow === 'special_arena') {
+      // The arenas' own rules (Premium, Shadows, clocks) have their spec: here a session as they save it, with the questions of a Training run.
+      const training = await open(p, 'training_arena');
+      const [campaign] = await q<{ id: bigint }>(`INSERT INTO campaigns (name, arena_type, from_date, to_date, country_ids, grade_ids, lesson_selection_mode, status, created_at, updated_at)
+        VALUES ('${flow} cup', '${flow.split('_')[0]}', ${now} - interval '1 hour', ${now} + interval '2 days', '{1}', '{1}', 'manual', 1, ${now}, ${now}) RETURNING id`);
+      const [s] = await q<{ id: bigint }>(`INSERT INTO arena_sessions (account_id, campaign_id, arena_type, status, started_at, created_at, updated_at, flow_version)
+        VALUES (${p.id}, ${campaign.id}, ${flow === 'periodic_arena' ? 1 : 2}, 0, ${now}, ${now}, ${now}, 2) RETURNING id`);
+      await x(`UPDATE arena_session_items SET arena_session_id = ${s.id} WHERE arena_session_id = ${training.sessionId}`);
+      await x(`UPDATE arena_sessions SET status = 2 WHERE id = ${training.sessionId}`);
+      return { flow, sessionId: Number(s.id), exercises: training.exercises, finish: () => x(`UPDATE arena_sessions SET status = 1, completed_at = ${now} WHERE id = ${s.id}`) };
+    }
+    const [url, base] = {
+      lesson: [`/lessons/${lesson}/sessions`, '/lesson-sessions'],
+      puzzle_mix: [`/puzzle-mix/${lesson}/sessions`, '/puzzle-mix-sessions'],
+      training_arena: ['/training-arena/2/sessions', '/training-arena-sessions'],
+      weekly_challenge: [`/weekly-challenges/${flow === 'weekly_challenge' ? await liveChallenge(`Week of ${p.name} ${++weeks}`) : 0}/sessions`, '/weekly-challenge-sessions'],
+    }[flow]!;
+    const r = await as(p).post(url);
+    expect([flow, [200, 201].includes(r.status), r.body.message]).toEqual([flow, true, undefined]); // 200: the open one goes on
+    const items = r.body.data.exercises ?? r.body.data.microLessons.flatMap((m: any) => m.exercises);
+    return { flow, sessionId: r.body.data.session.sessionId, exercises: items.map((e: any) => e.exerciseId), finish: () => play(p, base, r.body.data) };
+  }
+  const at = (s: { flow: string; sessionId: number }) => ({ flow: s.flow, sessionId: s.sessionId });
+  const report = (p: Player, s: { flow: string; sessionId: number }, exerciseId: number, reasons: string[] = ['HINT_UNCLEAR'], otherText?: string) =>
+    as(p).post('/reports', { ...at(s), target: 'EXERCISE', exerciseId, reasons, ...(otherText ? { otherText } : {}) });
+  const share = (p: Player, s: { flow: string; sessionId: number }, exerciseId?: number) =>
+    as(p).post('/shares', { ...at(s), requestId: randomUUID(), type: exerciseId ? 'EXERCISE_IMAGE' : 'RESULT', ...(exerciseId ? { exerciseId } : {}) });
+  /** XP history rows of one event. */
+  const awards = (id: bigint, key: string) =>
+    q(`SELECT ap.id, ap.xp, ap.metadata, e.category_type FROM bx_block_educational_gamification_accounts_event_points ap
+       JOIN bx_block_educational_gamification_event_points e ON e.id = ap.event_point_id WHERE ap.account_id = ${id} AND e.key = '${key}' ORDER BY ap.id`);
+  const admin = (role: string) => ({
+    get: (url: string) => http().get(`/admin/api${url}`).set('Authorization', `Bearer ${adminTokens[role]}`),
+    post: (url: string, body: object) => http().post(`/admin/api${url}`).set('Authorization', `Bearer ${adminTokens[role]}`).send(body),
+    put: (url: string, body: object) => http().put(`/admin/api${url}`).set('Authorization', `Bearer ${adminTokens[role]}`).send(body),
+    del: (url: string) => http().delete(`/admin/api${url}`).set('Authorization', `Bearer ${adminTokens[role]}`),
+  });
+  const REPORTS = 'bx_block_request_management_report_problems';
+
+  /** The API as it starts (what it knows of the database's columns is read once per start). */
+  async function startApp() {
+    await app?.close();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication();
+    setupApp(app, { serveAdmin: false });
+    await app.init();
+    rate = app.get(RateLimiterService);
+  }
+  const applyChange = async (change: string) => {
+    await prisma.$transaction(statements(readFileSync(join(ROOT, 'db', 'changes', change, 'up.sql'), 'utf8')).map((s) => prisma.$executeRawUnsafe(s)));
+  };
+
+  beforeAll(async () => {
+    process.env.DATABASE_URL = DB;
+    process.env.ADMIN_JWT_SECRET = 'test-secret-test-secret-test-secret';
+    process.env.APP_JWT_SECRET = 'app-test-secret-app-test-secret-app-test-secret';
+    process.env.APP_WEB_URL = 'https://app.tedix.test/';
+    process.env.MAIL_TRANSPORT = 'memory';
+    process.env.STORAGE_SERVICE = 'memory';
+    // The consecutive Weekly Shadow rule from long ago (outside production a test can move its start).
+    process.env.WEEKLY_SHADOW_RULE_FROM = '2000-01-03T18:30:00Z';
+    prisma = new PrismaClient({ datasourceUrl: DB });
+    await x('DROP SCHEMA public CASCADE');
+    await x('CREATE SCHEMA public');
+    for (const s of statements(readFileSync(join(ROOT, 'db', 'rails-full-schema.sql'), 'utf8'))) await x(s);
+    await x('CREATE UNIQUE INDEX IF NOT EXISTS index_accounts_on_email ON accounts (email)');
+
+    // Romania grade "9", Matematica, Algebra; unit 2 (the guest's unit, first in curriculum order) with lessons 1 and 2,
+    // unit 1 with lesson 3. Each lesson: 10 true/false exercises ("Yes" is right) for lessons and challenges (category both).
+    await x(`INSERT INTO account_block_countries (id, name, alpha2, alpha3, country_code, created_at, updated_at) VALUES (1, 'Romania', 'RO', 'ROU', '40', ${now}, ${now})`);
+    await x(`INSERT INTO bx_block_language_options_languages (id, name, language_code, emoji_flag, created_at, updated_at) VALUES (1, 'Romanian', 'ROU', 'x', ${now}, ${now})`);
+    await x(`INSERT INTO categories (id, name, country_id, created_at, updated_at) VALUES (1, '9', 1, ${now}, ${now})`);
+    await x(`INSERT INTO sub_categories (id, name, country_id, created_at, updated_at) VALUES (1, 'Matematica', 1, ${now}, ${now})`);
+    await x(`INSERT INTO bx_block_profile_courses (id, course_name, category_id, sub_category_id, country_id, created_at, updated_at) VALUES (1, 'Algebra', 1, 1, 1, ${now}, ${now})`);
+    await x(`INSERT INTO bx_block_profile_mains (id, name, course_id, category_id, sub_category_id, country_id, created_at, updated_at) VALUES (1, '1 Multimi', 1, 1, 1, 1, ${now}, ${now})`);
+    await x(`INSERT INTO bx_block_profile_units (id, name, main_id, course_id, category_id, sub_category_id, country_id, created_at, updated_at)
+             VALUES (1, '2 Propozitii', 1, 1, 1, 1, 1, ${now}, ${now}), (2, '1 Multimea numerelor reale', 1, 1, 1, 1, 1, ${now}, ${now})`);
+    for (const [lesson, unit] of [[1, 2], [2, 2], [3, 1]]) {
+      await x(`INSERT INTO bx_block_profile_lessons (id, name, position, unit_id, course_id, category_id, sub_category_id, main_id, country_id, start_date, end_date, created_at, updated_at)
+               VALUES (${lesson}, 'Lesson ${lesson}', ${lesson}, ${unit}, 1, 1, 1, 1, 1, now(), now(), ${now}, ${now})`);
+      await x(`INSERT INTO bx_block_profile_micro_lessons (id, name, lesson_id, course_id, category_id, sub_category_id, main_id, unit_id, micro_lesson_type, country_id, created_at, updated_at)
+               VALUES (${lesson}, 'Micro ${lesson}', ${lesson}, 1, 1, 1, 1, ${unit}, 1, 1, ${now}, ${now})`);
+      ex[lesson] = [];
+      for (let i = 1; i <= 10; i++) {
+        const [a] = await q<{ id: bigint }>(`INSERT INTO bx_block_assessmenttest_assessments (name, lesson_id, micro_lesson_id, category_type, category_id, sub_category_id, course_id, main_id, unit_id, country_id, created_at, updated_at)
+          VALUES ('L${lesson}E${i}', ${lesson}, ${lesson}, 2, 1, 1, 1, 1, ${unit}, 1, ${now}, ${now}) RETURNING id`);
+        ex[lesson].push(Number(a.id));
+        const [qb] = await q<{ id: bigint }>(`INSERT INTO bx_block_assessmenttest_questionbanks (assessment_id, question, solution, hint, question_type, questionbank_type, created_at, updated_at)
+          VALUES (${a.id}, 'L${lesson}E${i}?', 'Yes it is', 'Think', 2, 'regular', ${now}, ${now}) RETURNING id`);
+        const [g] = await q<{ id: bigint }>(`INSERT INTO answer_option_groups (questionbank_id, created_at, updated_at) VALUES (${qb.id}, ${now}, ${now}) RETURNING id`);
+        await x(`INSERT INTO bx_block_assessmenttest_answer_options (answer_option_group_id, option, is_correct, sequence_number, created_at, updated_at)
+                 VALUES (${g.id}, 'Yes', true, 1, ${now}, ${now}), (${g.id}, 'No', false, 2, ${now}, ${now})`);
+      }
+    }
+    await x(`INSERT INTO bx_block_educational_gamification_event_points (category_type, key, description, xp, created_at, updated_at) VALUES
+      (0, 'lesson_question_correct_first_attempt', 'Lesson correct', 10, ${now}, ${now}), (0, 'lesson_question_correct_after_retry', 'Lesson after retry', 5, ${now}, ${now}),
+      (0, 'competition_question_correct_first_attempt', 'Correct', 10, ${now}, ${now}), (0, 'competition_question_correct_after_retry', 'Correct after retry', 5, ${now}, ${now}),
+      (0, 'training_competition_joined', 'Joined Training', 20, ${now}, ${now}),
+      (0, 'main_stage_competition_joined', 'Joined Periodic', 50, ${now}, ${now}), (0, 'special_arena_competition_joined', 'Joined Special', 50, ${now}, ${now})`);
+    // Ten Shadows to unlock, in one active Shield.
+    await x(`INSERT INTO shields (id, name, content, xp_multiplier, duration_value, duration_unit, active, created_at, updated_at) VALUES (1, 'S', 'c', 1, 1, 0, true, ${now}, ${now})`);
+    await x(`INSERT INTO shadow_categories (id, shield_id, name, position, created_at, updated_at) VALUES (1, 1, 'Speed', 1, ${now}, ${now})`);
+    for (let i = 1; i <= 10; i++) await x(`INSERT INTO shadows (id, shadow_category_id, name, tagline, content, created_at, updated_at) VALUES (${i}, 1, 'Shadow ${i}', 't', 'c', ${now}, ${now})`);
+    await x(`INSERT INTO roles (id, name, created_at, updated_at) VALUES (1, 'Admin', ${now}, ${now}), (2, 'Student', ${now}, ${now})`);
+    // Registered students of grade 9 with a complete profile (the arenas need it).
+    for (const who of ['ana', 'bea', 'cai', 'dor', 'eli']) {
+      const [a] = await q<{ id: bigint }>(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, created_at, updated_at)
+        VALUES ('${who}@tedix.test', '${HASH}', true, 'EmailAccount', 2, 1, 0, 0, ${now}, ${now}) RETURNING id`);
+      accountIds[who] = a.id;
+      await x(`INSERT INTO bx_block_profile_profiles (account_id, user_name, first_name, last_name, city, school, category_id, country_id, created_at, updated_at)
+        VALUES (${a.id}, '${who}', 'First', 'Last', 'Cluj-Napoca', 'School 1', 1, 1, ${now}, ${now})`);
+    }
+
+    await x(`INSERT INTO roles (id, name, created_at, updated_at) VALUES (3, 'Viewer', ${now}, ${now}), (4, 'sub_admin', ${now}, ${now})`);
+    for (const [who, role] of [['admin', 1], ['viewer', 3], ['sub', 4]]) {
+      await x(`INSERT INTO admin_users (email, encrypted_password, role_id, created_at, updated_at) VALUES ('${who}@tedix.test', '${HASH}', ${role}, ${now}, ${now})`);
+    }
+    // The previous app: eli rated lesson 2 and shared its result, with their XP; dor reported a problem.
+    await x(`INSERT INTO bx_block_educational_gamification_event_points (category_type, key, description, xp, created_at, updated_at) VALUES (2, 'rate', 'Rate Stars', 10, ${now}, ${now})`);
+    const old = async (key: string) => (await q<{ id: bigint }>(`INSERT INTO bx_block_educational_gamification_accounts_event_points (account_id, event_point_id, xp, created_at, updated_at)
+      SELECT ${accountIds.eli}, id, 10, ${now} - interval '30 days', ${now} - interval '30 days' FROM bx_block_educational_gamification_event_points WHERE key = '${key}' RETURNING id`))[0].id;
+    await x(`INSERT INTO ratings (account_id, lesson_id, rate, account_event_point_id, created_at, updated_at) VALUES (${accountIds.eli}, 2, 3, ${await old('rate')}, ${now} - interval '30 days', ${now} - interval '30 days'), (${accountIds.dor}, 2, 0, NULL, ${now} - interval '30 days', ${now} - interval '30 days')`);
+    await x(`INSERT INTO ${REPORTS} (user_id, problem, lesson_id, micro_lesson_id, created_at, updated_at) VALUES (${accountIds.dor}, 'The audio is missing., My name is Dor', 2, 2, ${now} - interval '30 days', ${now} - interval '30 days')`);
+
+    for (const change of readdirSync(join(ROOT, 'db', 'changes')).filter((d) => /^\d{3}-/.test(d) && !d.startsWith('037-')).sort()) await applyChange(change);
+    await x(`INSERT INTO share_records (account_id, share_record_type, flow_type, lesson_id, account_event_point_id, created_at, updated_at) VALUES (${accountIds.eli}, 1, 0, 2, ${await old('lesson_scorecard_shared')}, ${now}, ${now})`);
+    await startApp();
+    for (const who of ['admin', 'viewer', 'sub']) adminTokens[who] = (await http().post('/admin/api/auth/login').send({ email: `${who}@tedix.test`, password: 'secret123' })).body.data.token;
+  }, 180_000);
+
+  beforeEach(() => (rate as unknown as { buckets: Map<string, unknown> }).buckets.clear());
+
+  afterAll(async () => {
+    await app?.close();
+    await prisma?.$disconnect();
+  });
+
+  // ------------------------------------------------------------------ db change 037
+
+  it('without change 037: only the new routes answer 503; shares, the lesson and the Admin lists work; then 037 keeps every row', async () => {
+    const dor = await login('dor');
+    const s = await open(dor, 'lesson', 3);
+    for (const r of [await report(dor, s, s.exercises[0]), await as(dor).post('/ratings', { ...at(s), rate: 5 }), await as(dor).post('/feedback', { ...at(s), text: 'x' })]) {
+      expect([r.status, r.body.code]).toEqual([503, 'NEEDS_DB_CHANGE']);
+    }
+    expect((await share(dor, s, s.exercises[0])).body.data.rewarded).toBe(true);
+    for (const [list, total] of [['report_problems', 1], ['ratings', 2], ['feedback', 0], ['share_records', 2]] as const) {
+      const r = await admin('admin').get(`/${list}?status=new`);
+      expect([list, r.status, r.body.total]).toEqual([list, 200, total]);
+    }
+    await applyChange('037-student-feedback');
+    await startApp();
+    expect(await q(`SELECT problem, status, flow FROM ${REPORTS}`)).toEqual([{ problem: 'The audio is missing., My name is Dor', status: 'new', flow: null }]);
+    expect(await q(`SELECT key, xp, category_type FROM bx_block_educational_gamification_event_points WHERE key IN ('rate', 'feedback', 'report_a_problem') ORDER BY key`)).toEqual(
+      ['feedback', 'rate', 'report_a_problem'].map((key) => ({ key, xp: 10, category_type: 2 })),
+    );
+  });
+
+  // ------------------------------------------------------------------ the six flows
+
+  const FLOW_LIST = ['lesson', 'puzzle_mix', 'training_arena', 'weekly_challenge', 'periodic_arena', 'special_arena'];
+
+  it.each(FLOW_LIST)('%s: report and share an exercise while playing; rating, feedback and the result only once finished; 10 XP each, once', async (flow) => {
+    const ana = await login('ana');
+    const s = await open(ana, flow, 1);
+    // Reports of the earlier flows of this test do not count here: they are moved to yesterday (5 a day), their items freed.
+    await x(`DELETE FROM ${REPORTS} WHERE user_id = ${ana.id}`);
+    await x(`UPDATE bx_block_educational_gamification_accounts_event_points SET created_at = created_at - interval '2 days', metadata = metadata - 'item' WHERE account_id = ${ana.id} AND metadata ? 'item'`);
+    const before = await totalXp(ana.id);
+    expect((await report(ana, s, s.exercises[0])).body.data).toEqual({ id: expect.any(Number), created: true, xpAwarded: 10, alreadyRewarded: false, dailyLimitReached: false });
+    expect((await share(ana, s, s.exercises[0])).body.data).toMatchObject({ rewarded: true, xpCredited: 10 });
+    for (const r of [await as(ana).post('/ratings', { ...at(s), rate: 4 }), await as(ana).post('/feedback', { ...at(s), text: 'Nice' }), await share(ana, s)]) {
+      expect([flow, r.status, r.body.code]).toEqual([flow, 409, 'SESSION_NOT_COMPLETED']);
+    }
+    expect(await totalXp(ana.id)).toBe(before + 20);
+    await s.finish();
+    const done = await totalXp(ana.id);
+    expect((await as(ana).post('/ratings', { ...at(s), rate: 4 })).body.data).toEqual({ id: expect.any(Number), created: true, xpAwarded: 10, alreadyRewarded: false });
+    expect((await as(ana).post('/feedback', { ...at(s), text: '  Nice  ' })).body.data).toMatchObject({ created: true, xpAwarded: 10 });
+    expect((await share(ana, s)).body.data).toMatchObject({ rewarded: true, xpCredited: 10 });
+    expect(await totalXp(ana.id)).toBe(done + 30);
+    // Again: the saved one changes, no XP.
+    expect((await as(ana).post('/ratings', { ...at(s), rate: 2 })).body.data).toMatchObject({ created: false, xpAwarded: 0, alreadyRewarded: true });
+    expect((await as(ana).post('/feedback', { ...at(s), text: 'Nicer' })).body.data).toMatchObject({ created: false, xpAwarded: 0, alreadyRewarded: true });
+    expect((await share(ana, s)).body.data).toMatchObject({ rewarded: false, alreadyRewarded: true });
+    expect(await totalXp(ana.id)).toBe(done + 30);
+    expect(await q(`SELECT rate, flow, lesson_id FROM ratings WHERE account_id = ${ana.id} AND flow = '${flow}' AND session_id = ${s.sessionId}`)).toEqual([{ rate: 2, flow, lesson_id: flow === 'lesson' ? 1n : null }]);
+    expect(await q(`SELECT opinion_matter FROM feedback_records WHERE account_id = ${ana.id} AND flow = '${flow}'`)).toEqual([{ opinion_matter: 'Nicer' }]);
+  });
+
+  it('another session of the same activity: a new rating, feedback and share are saved, without XP (Lesson, Puzzle Mix, Training Arena)', async () => {
+    const bea = await login('bea');
+    for (const flow of ['lesson', 'puzzle_mix', 'training_arena']) {
+      const rewarded: boolean[][] = [];
+      for (let run = 0; run < 2; run++) {
+        // Puzzle Mix: another lesson of the same unit is the same activity.
+        const s = await open(bea, flow, flow === 'puzzle_mix' ? run + 1 : 1);
+        const image = flow === 'puzzle_mix' ? null : await share(bea, s, ex[1][0]);
+        await s.finish();
+        rewarded.push([
+          (await as(bea).post('/ratings', { ...at(s), rate: 5 })).body.data.xpAwarded === 10,
+          (await as(bea).post('/feedback', { ...at(s), text: `Run ${run}` })).body.data.xpAwarded === 10,
+          (await share(bea, s)).body.data.rewarded,
+          ...(image && image.status === 200 ? [image.body.data.rewarded] : []),
+        ]);
+      }
+      expect([flow, rewarded[0].every(Boolean), rewarded[1].some(Boolean)]).toEqual([flow, true, false]);
+      expect((await q(`SELECT COUNT(*)::int AS n FROM ratings WHERE account_id = ${bea.id} AND flow = '${flow}'`))[0].n).toBe(2);
+    }
+    // Another lesson is another activity.
+    const other = await open(bea, 'lesson', 3);
+    await other.finish();
+    expect((await as(bea).post('/ratings', { ...at(other), rate: 5 })).body.data.xpAwarded).toBe(10);
+    expect((await awards(bea.id, 'rate')).map((a: any) => [a.xp, a.category_type, a.metadata.activity])).toEqual([
+      [10, 2, 'lesson:1'], [10, 2, 'puzzle_mix:2'], [10, 2, 'training_arena:2'], [10, 2, 'lesson:3'],
+    ]);
+  });
+
+  it('XP earned in the previous app, or under the older share rule, is not earned again', async () => {
+    const eli = await login('eli');
+    const s = await open(eli, 'lesson', 2);
+    // A share of before 037, of another session: rewarded with the older key.
+    const [{ id }] = await q<{ id: bigint }>(`INSERT INTO bx_block_educational_gamification_accounts_event_points (account_id, event_point_id, xp, created_at, updated_at)
+      SELECT ${eli.id}, id, 10, ${now}, ${now} FROM bx_block_educational_gamification_event_points WHERE key = 'lesson_question_shared' RETURNING id`);
+    await x(`INSERT INTO share_records (account_id, share_record_type, flow_type, lesson_id, flow, session_id, exercise_id, reward_key, account_event_point_id, created_at, updated_at)
+      VALUES (${eli.id}, 0, 0, 2, 'lesson', 999999, ${s.exercises[0]}, 'image:lesson:999999:${s.exercises[0]}', ${id}, ${now}, ${now})`);
+    expect((await share(eli, s, s.exercises[0])).body.data).toMatchObject({ rewarded: false, alreadyRewarded: true });
+    await s.finish();
+    expect((await as(eli).post('/ratings', { ...at(s), rate: 5 })).body.data).toMatchObject({ created: true, xpAwarded: 0, alreadyRewarded: true });
+    expect((await share(eli, s)).body.data).toMatchObject({ rewarded: false, alreadyRewarded: true });
+    expect((await as(eli).post('/feedback', { ...at(s), text: 'First feedback' })).body.data.xpAwarded).toBe(10);
+  });
+
+  // ------------------------------------------------------------------ reports
+
+  it('reports: one per item, updated with no XP; at most 5 different items a day earn XP; a deleted report never earns again', async () => {
+    const cai = await login('cai');
+    const s = await open(cai, 'lesson', 1);
+    const [a, b, c, d, e, f, g] = s.exercises;
+    const get = async (session: { flow: string; sessionId: number }, id: number) => (await as(cai).get(`/reports?flow=${session.flow}&sessionId=${session.sessionId}&target=EXERCISE&exerciseId=${id}`)).body.data;
+    const row = async (id: number) => (await q(`SELECT id, problem, status, flow, session_id::int AS session, exercise_id::int AS exercise, micro_lesson_id::int AS ml, lesson_id::int AS lesson FROM ${REPORTS} WHERE user_id = ${cai.id} AND exercise_id = ${id}`));
+    expect(await get(s, a)).toBeNull();
+    // Two taps at once: one report, one award.
+    const taps = await Promise.all([report(cai, s, a), report(cai, s, a)]);
+    expect(taps.map((r) => r.body.data.xpAwarded).sort()).toEqual([0, 10]);
+    expect(await row(a)).toEqual([expect.objectContaining({ problem: 'The hint is not clear', status: 'new', flow: 'lesson', session: s.sessionId, ml: 1, lesson: 1 })]);
+    const [{ id }] = await row(a);
+
+    // The same reasons: nothing changes, also when Admin resolved it. Another reason: updated, New again, no XP.
+    await admin('admin').put(`/report_problems/${id}`, { status: 'resolved' }).expect(200);
+    expect((await report(cai, s, a)).body.data).toEqual({ id: Number(id), created: false, xpAwarded: 0, alreadyRewarded: true, dailyLimitReached: false });
+    expect((await row(a))[0].status).toBe('resolved');
+    expect((await report(cai, s, a, ['OTHER', 'HINT_UNCLEAR'], ' The drawing\n is   wrong ')).body.data).toMatchObject({ id: Number(id), created: false, xpAwarded: 0 });
+    expect((await row(a))[0]).toMatchObject({ status: 'new', problem: 'The hint is not clear\nOther: The drawing is wrong' });
+    expect(await get(s, a)).toEqual({ id: Number(id), reasons: ['HINT_UNCLEAR', 'OTHER'], otherText: 'The drawing is wrong' });
+
+    // A reason and the own text taken out, another changed: exactly the new choice is saved, no XP; an empty choice is refused.
+    expect((await report(cai, s, a, ['QUESTION_UNCLEAR'])).body.data).toMatchObject({ id: Number(id), created: false, xpAwarded: 0 });
+    expect(await get(s, a)).toEqual({ id: Number(id), reasons: ['QUESTION_UNCLEAR'], otherText: null });
+    expect((await report(cai, s, a, [])).status).toBe(422);
+    expect((await row(a))[0]).toMatchObject({ status: 'new', problem: 'The question is difficult to understand' });
+
+    // The same exercise from another flow: the same report, no XP.
+    const training = await open(cai, 'training_arena');
+    const same = training.exercises.find((n) => n === a);
+    if (same) {
+      expect((await report(cai, training, a, ['SOLUTION_UNCLEAR'])).body.data).toMatchObject({ id: Number(id), created: false, xpAwarded: 0 });
+      expect(await row(a)).toEqual([expect.objectContaining({ flow: 'training_arena', session: training.sessionId, problem: 'The solution is not clear' })]);
+      expect(await get(s, a)).toMatchObject({ reasons: ['SOLUTION_UNCLEAR'] });
+    }
+
+    // 5 different items a day; the sixth is saved without XP and never earns it by an update, also the next day.
+    for (const n of [b, c, d, e]) expect((await report(cai, s, n)).body.data.xpAwarded).toBe(10);
+    expect((await report(cai, s, f)).body.data).toMatchObject({ created: true, xpAwarded: 0, alreadyRewarded: false, dailyLimitReached: true });
+    expect(await awards(cai.id, 'report_a_problem')).toHaveLength(5);
+    await x(`UPDATE bx_block_educational_gamification_accounts_event_points SET created_at = created_at - interval '1 day' WHERE account_id = ${cai.id}`);
+    expect((await report(cai, s, f, ['QUESTION_UNCLEAR'])).body.data).toMatchObject({ created: false, xpAwarded: 0 });
+    expect((await report(cai, s, g)).body.data.xpAwarded).toBe(10);
+
+    // Deleted in Admin, then reported again: a new report, no XP.
+    await admin('admin').del(`/report_problems/${id}`).expect(200);
+    expect((await report(cai, s, a)).body.data).toMatchObject({ created: true, xpAwarded: 0, alreadyRewarded: true, dailyLimitReached: false });
+    expect((await awards(cai.id, 'report_a_problem')).map((x: any) => [x.xp, x.category_type, x.metadata.item])).toEqual([a, b, c, d, e, g].map((n) => [10, 2, `exercise:${n}`]));
+  });
+
+  it('reports of summaries: each micro lesson and the lesson are items of their own, from a lesson only', async () => {
+    const dor = await login('dor');
+    const s = await open(dor, 'lesson', 1);
+    const send = (body: object, session = s) => as(dor).post('/reports', { ...at(session), reasons: ['AUDIO_MISSING'], ...body });
+    expect((await send({ target: 'MICRO_LESSON_SUMMARY', microLessonId: 1 })).body.data).toMatchObject({ created: true, xpAwarded: 10 });
+    expect((await send({ target: 'LESSON_SUMMARY' })).body.data).toMatchObject({ created: true, xpAwarded: 10 });
+    expect((await send({ target: 'LESSON_SUMMARY', reasons: ['VIDEO_NOT_LOADING', 'AUDIO_MISSING'] })).body.data).toMatchObject({ created: false, xpAwarded: 0 });
+    expect((await as(dor).get(`/reports?flow=lesson&sessionId=${s.sessionId}&target=LESSON_SUMMARY`)).body.data).toMatchObject({ reasons: ['VIDEO_NOT_LOADING', 'AUDIO_MISSING'], otherText: null });
+    expect((await send({ target: 'MICRO_LESSON_SUMMARY', microLessonId: 2 })).status).toBe(404);
+    expect((await send({ target: 'LESSON_SUMMARY', flow: 'puzzle_mix' })).body.errors.target).toBeDefined();
+    const list = (await admin('admin').get('/report_problems?flow=lesson&userId=' + dor.id)).body.data;
+    expect(list.map((r: any) => [r.target, r.activity, r.microLessonIdLabel ?? null, r.problem])).toEqual([
+      ['lesson_summary', 'Lesson 1', null, 'The video is not loading\nThe audio is missing'], ['micro_lesson_summary', 'Lesson 1', 'Micro 1', 'The audio is missing'],
+    ]);
+  });
+
+  it('refuses a guest, another student\'s session, another flow\'s, an exercise of another session, and wrong bodies', async () => {
+    const guest = await newGuest('guest');
+    const g = await open(guest, 'lesson', 1);
+    for (const r of [await report(guest, g, g.exercises[0]), await as(guest).post('/ratings', { ...at(g), rate: 5 }), await as(guest).post('/feedback', { ...at(g), text: 'x' }), await as(guest).get(`/reports?flow=lesson&sessionId=${g.sessionId}&target=LESSON_SUMMARY`)]) {
+      expect([r.status, r.body.code]).toEqual([403, 'ACCOUNT_REQUIRED']);
+    }
+    expect((await share(guest, g, g.exercises[0])).body.data.rewarded).toBe(true);
+    const ana = await login('ana');
+    const bea = await login('bea');
+    const s = await open(ana, 'lesson', 3);
+    expect((await report(bea, s, s.exercises[0])).status).toBe(404);
+    expect((await report(ana, { ...s, flow: 'training_arena' }, s.exercises[0])).status).toBe(404);
+    expect((await report(ana, s, ex[1][0])).status).toBe(404);
+    expect((await http().post('/api/v1/reports').send({})).status).toBe(401);
+    const bad = async (body: object) => Object.keys((await as(ana).post('/reports', { ...at(s), target: 'EXERCISE', exerciseId: s.exercises[0], reasons: ['OTHER'], otherText: 'x', ...body }).expect(422)).body.errors);
+    expect(await bad({ reasons: [] })).toContain('reasons');
+    expect(await bad({ reasons: ['AUDIO_MISSING'], otherText: undefined })).toEqual(['reasons']);
+    expect(await bad({ otherText: '  ' })).toEqual(['otherText']);
+    expect(await bad({ otherText: 'x'.repeat(501) })).toEqual(['otherText']);
+    expect(await bad({ reasons: ['HINT_UNCLEAR'] })).toEqual(['otherText']);
+    expect(await bad({ exerciseId: undefined })).toEqual(['exerciseId']);
+    for (const rate of [0, 6, 2.5, '5']) expect((await as(ana).post('/ratings', { ...at(s), rate })).status).toBe(422);
+    for (const text of ['   ', 'x'.repeat(1001)]) expect((await as(ana).post('/feedback', { ...at(s), text })).status).toBe(422);
+  });
+
+  it('a running Shield multiplies answers, never reports, ratings, feedback or shares', async () => {
+    const dor = await login('dor');
+    await x(`UPDATE shields SET xp_multiplier = 3 WHERE id = 1`);
+    await x(`INSERT INTO account_shields (account_id, shield_id, xp_multiplier, active, activated_at, active_until, created_at, updated_at) VALUES (${dor.id}, 1, 3, true, ${now}, ${now} + interval '1 day', ${now}, ${now})`);
+    const s = await open(dor, 'weekly_challenge');
+    const start = await totalXp(dor.id);
+    expect((await report(dor, s, s.exercises[0])).body.data.xpAwarded).toBe(10);
+    expect(await totalXp(dor.id)).toBe(start + 10);
+    await s.finish();
+    expect(await totalXp(dor.id)).toBe(start + 10 + 30); // one right answer, 10 x 3
+    expect((await as(dor).post('/ratings', { ...at(s), rate: 5 })).body.data.xpAwarded).toBe(10);
+    expect((await as(dor).post('/feedback', { ...at(s), text: 'Great' })).body.data.xpAwarded).toBe(10);
+    expect((await share(dor, s)).body.data.xpCredited).toBe(10);
+    expect(await totalXp(dor.id)).toBe(start + 70);
+  });
+
+  // ------------------------------------------------------------------ Admin
+
+  it('Admin: lists with flow, activity and exercise; filters; the status only; no create, no text edit; delete', async () => {
+    const a = admin('admin');
+    const ana = await login('ana');
+    // Every flow, with the name of its activity.
+    const ratings = (await a.get(`/ratings?accountId=${ana.id}&perPage=100`)).body.data;
+    expect(Object.fromEntries(ratings.map((r: any) => [r.flow, r.activity]))).toEqual({
+      lesson: 'Lesson 1', puzzle_mix: '1 Multimea numerelor reale', training_arena: '1 Multimea numerelor reale', weekly_challenge: expect.stringContaining('Week of ana'),
+      periodic_arena: 'periodic_arena cup', special_arena: 'special_arena cup',
+    });
+    expect(ratings.every((r: any) => r.activityId > 0 && r.accountIdLabel === 'ana@tedix.test')).toBe(true);
+    expect((await a.get('/ratings?flow=previous_app')).body.total).toBe(2);
+    expect((await a.get('/ratings?flow=lesson&rate=5')).body.data.every((r: any) => r.flow === 'lesson' && r.rate === 5)).toBe(true);
+    const shares = (await a.get(`/share_records?accountId=${ana.id}&flow=weekly_challenge&sort=id&order=ASC`)).body.data;
+    expect(shares.map((r: any) => [r.shareRecordType, r.exerciseIdLabel ?? null, r.xp])).toEqual([[0, 'L1E1', 10], [1, null, 10], [1, null, null]]);
+
+    // The summary: counted in the database, by the same filters.
+    const [n] = await q(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE rate > 0)::int AS rated, ROUND(AVG(rate) FILTER (WHERE rate > 0), 2)::float AS average FROM ratings`);
+    expect((await a.get('/ratings_summary')).body.data).toMatchObject(n);
+    expect((await a.get(`/ratings_summary?accountId=${ana.id}&flow=lesson`)).body.data).toEqual({ total: 1, rated: 1, average: 2, stars: [1, 2, 3, 4, 5].map((stars) => ({ stars, count: stars === 2 ? 1 : 0 })) });
+
+    // Reports: by status, reason, target, text; only the status changes.
+    const reports = async (query: string) => (await a.get(`/report_problems?perPage=100&${query}`)).body;
+    const [first] = (await reports('flow=lesson&target=exercise')).data;
+    expect(first).toMatchObject({ status: 'new', target: 'exercise', exerciseIdLabel: expect.stringMatching(/^L\d+E\d+$/) });
+    expect((await a.put(`/report_problems/${first.id}`, { status: 'in_progress' })).body.data).toMatchObject({ status: 'in_progress', problem: first.problem });
+    expect((await reports('status=in_progress')).data.map((r: any) => r.id)).toEqual([first.id]);
+    expect((await a.put(`/report_problems/${first.id}`, { problem: 'changed' })).status).toBe(422);
+    expect((await a.put(`/report_problems/${first.id}`, { status: 'done' })).status).toBe(422);
+    expect((await reports(`problem=${encodeURIComponent('The audio is missing')}`)).total).toBe(3); // two summaries and the previous app's
+    expect((await reports('flow=previous_app')).data).toEqual([expect.objectContaining({ target: null, lessonIdLabel: 'Lesson 2', status: 'new' })]);
+    expect((await a.post('/report_problems', { userId: Number(ana.id), problem: 'x' })).status).toBe(405);
+
+    const [feedback] = (await a.get(`/feedback?accountId=${ana.id}&flow=lesson&q=nicer`)).body.data;
+    expect(feedback).toMatchObject({ opinionMatter: 'Nicer', activity: 'Lesson 1', xp: 10 });
+    // A share of the previous app in a challenge: named by Rails' own column.
+    await x(`INSERT INTO share_records (account_id, share_record_type, flow_type, challenge_type, weekly_challenge_id, created_at, updated_at) SELECT ${ana.id}, 1, 1, 1, MIN(id), ${now}, ${now} FROM weekly_challenges`);
+    expect((await a.get(`/share_records?accountId=${ana.id}&flow=previous_app`)).body.data).toEqual([expect.objectContaining({ activity: expect.stringContaining('Week of'), xp: null })]);
+    expect((await a.put(`/feedback/${feedback.id}`, { opinionMatter: 'x' })).status).toBe(405);
+    expect((await a.post('/feedback', { opinionMatter: 'x' })).status).toBe(405);
+    await a.del(`/feedback/${feedback.id}`).expect(200);
+    // Sent again after the delete: saved, no XP.
+    const [{ session_id: sessionId }] = await q(`SELECT session_id FROM ratings WHERE account_id = ${ana.id} AND flow = 'lesson'`);
+    expect((await as(ana).post('/feedback', { flow: 'lesson', sessionId: Number(sessionId), text: 'Again' })).body.data).toMatchObject({ created: true, xpAwarded: 0, alreadyRewarded: true });
+    // Ratings and shares are read-only.
+    for (const list of ['ratings', 'share_records']) {
+      const [{ id }] = (await a.get(`/${list}`)).body.data;
+      expect([(await a.del(`/${list}/${id}`)).status, (await a.put(`/${list}/${id}`, {})).status, (await a.post(`/${list}`, {})).status]).toEqual([405, 405, 405]);
+    }
+
+    // Read-only roles look, sub admins don't get in.
+    expect((await admin('viewer').get('/report_problems')).status).toBe(200);
+    expect((await admin('viewer').get('/share_records')).status).toBe(200);
+    expect((await admin('viewer').put(`/report_problems/${first.id}`, { status: 'resolved' })).status).toBe(403);
+    expect((await admin('viewer').del(`/report_problems/${first.id}`)).status).toBe(403);
+    for (const list of ['report_problems', 'feedback', 'ratings', 'share_records', 'ratings_summary']) expect([list, (await admin('sub').get(`/${list}`)).status]).toEqual([list, 403]);
+  });
+
+  it('a deleted account: what the student wrote is removed, the chosen reasons and stars stay', async () => {
+    const dor = await login('dor');
+    const s = await open(dor, 'lesson', 3);
+    await report(dor, s, s.exercises[1], ['HINT_UNCLEAR', 'OTHER'], 'I am Dor from Cluj');
+    await as(dor).post('/me/delete', { password: 'secret123' }).expect(200);
+    expect((await q(`SELECT problem FROM ${REPORTS} WHERE user_id = ${dor.id} ORDER BY id`)).map((r: any) => r.problem)).toEqual(
+      expect.arrayContaining(['[removed: account deleted]', 'The hint is not clear\nOther: [removed: account deleted]', 'The audio is missing']),
+    );
+    expect(await q(`SELECT 1 FROM ${REPORTS} WHERE user_id = ${dor.id} AND problem LIKE '%Dor%'`)).toEqual([]);
+    expect((await q(`SELECT DISTINCT opinion_matter FROM feedback_records WHERE account_id = ${dor.id}`))).toEqual([{ opinion_matter: '[removed: account deleted]' }]);
+    expect((await q(`SELECT rate FROM ratings WHERE account_id = ${dor.id} AND flow = 'weekly_challenge'`))).toEqual([{ rate: 5 }]);
+  });
+});

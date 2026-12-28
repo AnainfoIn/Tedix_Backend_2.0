@@ -10,7 +10,7 @@ import { SharingService } from './sharing.service';
 const EXAMPLE = { shareId: 120, type: 'RESULT', flow: 'weekly_challenge', sessionId: 4001, exerciseId: null, rewarded: true, alreadyRewarded: false, xpAwarded: 10, xpCredited: 10, replayed: false };
 
 /** Sharing: an exercise image or a result screen, from any flow; XP once per item. */
-@AppApiController('', APP_TAGS.sharing)
+@AppApiController('', APP_TAGS.sharesAndFeedback)
 @AppAuth()
 export class SharingController {
   constructor(private readonly sharing: SharingService) {}
@@ -23,7 +23,7 @@ export class SharingController {
     description:
       'Call it when the student has shared (the app opens the share sheet itself; nothing is uploaded). Two events, the same for every flow (Lesson, Puzzle Mix, Training Arena, Weekly Challenge, Periodic Arena, Special Arena): ' +
       '`EXERCISE_IMAGE` (an exercise of the session, `exerciseId`) and `RESULT` (the result screen, once the session is finished). ' +
-      'XP: the Rails event of the flow (10): once per student for the same exercise of the same session, and once for the result of the same session; sharing it again is saved without XP (`alreadyRewarded`). ' +
+      'XP: the Rails event of the flow (10): once per student for the same exercise in the same flow, and once for the result of the same activity (the lesson, the unit of a Puzzle Mix or Training Arena, the weekly challenge, the campaign), however many sessions; sharing it again is saved without XP (`alreadyRewarded`). ' +
       'No daily cap. A retry with the same `requestId` answers the first answer (`replayed`), never twice the XP; the same `requestId` for another share: REQUEST_ID_REUSED.',
   })
   @ApiJsonBody(shareSchema)

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { hashPassword } from '../../admin/auth/password';
 import { MailService } from '../../mail/mail.service';
 import { baseError } from '../../common/validation-error';
+import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccountsRepository } from '../accounts/accounts.repository';
 import { GoogleIdTokenService } from '../auth/google-id-token.service';
@@ -36,7 +37,7 @@ const PRIZE_TABLES = ['tip_competition_reward_allocations', 'campaign_reward_all
  * prize records (without name, address or contact), subscriptions (billing history), the country and grade (statistics).
  * Removed: email (replaced by deleted-<id>@deleted.invalid, so the address can sign up again), password, names, phones,
  * parent and teacher emails, date of birth, city, school, photo and social links, the Google link, saved cards, delivery
- * addresses, contact-form details, every session and link. The Rails status becomes "deleted".
+ * addresses, contact-form details, the texts of feedback and problem reports, every session and link. The Rails status becomes "deleted".
  *
  * Refused while a subscription still renews or a payment page can still be paid (in either system), and while a physical prize is claimed but not
  * delivered yet (its address is needed to ship it).
@@ -199,6 +200,15 @@ export class AccountDeletionService {
     }
     if (tables.has('bx_block_stripe_integration_payment_cards')) await tx.$executeRaw`DELETE FROM bx_block_stripe_integration_payment_cards WHERE account_id = ${accountId}`;
     if (tables.has('social_identities')) await tx.$executeRaw`DELETE FROM social_identities WHERE account_id = ${accountId}`;
+    // What the student wrote to Tedix: feedback texts, and the free text of problem reports (the chosen reasons of a 2.0 report stay;
+    // a report of the previous app is one text). Ratings hold no text.
+    if (tables.has('feedback_records')) await tx.$executeRaw`UPDATE feedback_records SET opinion_matter = '[removed: account deleted]', updated_at = now() WHERE account_id = ${accountId} AND opinion_matter IS NOT NULL`;
+    if (tables.has('bx_block_request_management_report_problems')) {
+      const text = (await hasDbChange(this.prisma, 'studentFeedback'))
+        ? Prisma.sql`CASE WHEN flow IS NULL THEN '[removed: account deleted]' ELSE regexp_replace(problem, 'Other: [^\n]*', 'Other: [removed: account deleted]') END`
+        : Prisma.sql`'[removed: account deleted]'`;
+      await tx.$executeRaw`UPDATE bx_block_request_management_report_problems SET problem = ${text}, updated_at = now() WHERE user_id = ${accountId} AND problem IS NOT NULL`;
+    }
     // The parent's email and phone of a prize consent (db change 022). TIP votes stay: they name no one.
     if (tables.has('parent_consents')) await tx.$executeRaw`DELETE FROM parent_consents WHERE account_id = ${accountId}`;
     // Sessions and links: the hashes are of no use any more.
@@ -207,7 +217,7 @@ export class AccountDeletionService {
 
   /** The optional Rails tables this touches (all exist where Rails ran its migrations; checked to be safe). */
   private async existingTables(): Promise<Set<string>> {
-    const names = [...PRIZE_TABLES, 'bx_block_stripe_integration_subscriptions', 'delivery_addresses', 'contacts', 'bx_block_stripe_integration_payment_cards', 'social_identities', 'parent_consents', 'billing_subscriptions', 'billing_checkouts'];
+    const names = [...PRIZE_TABLES, 'bx_block_stripe_integration_subscriptions', 'delivery_addresses', 'contacts', 'bx_block_stripe_integration_payment_cards', 'social_identities', 'parent_consents', 'billing_subscriptions', 'billing_checkouts', 'feedback_records', 'bx_block_request_management_report_problems'];
     const rows = await this.prisma.$queryRaw<{ name: string }[]>`
       SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name IN (${Prisma.join(names)})`;
     return new Set(rows.map((r) => r.name));
