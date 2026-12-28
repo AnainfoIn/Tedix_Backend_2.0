@@ -38,6 +38,7 @@ import { GenerateQuestionService } from '../generate-question/generate-question.
 import { ExerciseWriter } from '../generate-question/exercise-writer';
 import { RolesController } from './roles/roles.controller';
 import { RolesService } from './roles/roles.service';
+import { RatingSummaryController } from './records/rating-summary.controller';
 import { RECORD_CONTROLLERS } from './records/records.controller';
 import { RecordsService } from './records/records.service';
 import { TipRewardsController } from './tip-rewards/tip-rewards.controller';
@@ -61,7 +62,7 @@ import { BillingSubscribersService } from './billing/billing-subscribers.service
 @Module({
   // App Users reuse the app's account services (exported by AppApiModule).
   imports: [MailModule, AppApiModule],
-  controllers: [AdminAuthController, AccountController, DashboardController, AnalyticsController, RolesController, AdminUsersController, NotificationsController, LatexController, TranslationsController, PageTranslationsController, ExerciseEditorController, GenerateQuestionController, CurriculumController, WeeklyChallengeExercisesController, CampaignPlanController, TipRewardsController, CampaignRewardsController, MonthlyRewardWinnersController, MonthlyJobAdminController, BillingCatalogueController, BillingSubscribersController, BillingPriceChangesController, BillingPremiumController, LanguageUsageController, AppUsersController, ...CONTENT_CONTROLLERS, ...RECORD_CONTROLLERS],
+  controllers: [AdminAuthController, AccountController, DashboardController, AnalyticsController, RolesController, AdminUsersController, NotificationsController, LatexController, TranslationsController, PageTranslationsController, ExerciseEditorController, GenerateQuestionController, CurriculumController, WeeklyChallengeExercisesController, CampaignPlanController, TipRewardsController, CampaignRewardsController, MonthlyRewardWinnersController, MonthlyJobAdminController, BillingCatalogueController, BillingSubscribersController, BillingPriceChangesController, BillingPremiumController, LanguageUsageController, AppUsersController, RatingSummaryController, ...CONTENT_CONTROLLERS, ...RECORD_CONTROLLERS],
   providers: [AdminTokenService, AdminAuthGuard, AdminAuthService, LoginRateLimiter, RolesService, AdminUsersService, ContentsService, RecordsService, NotificationsService, LatexService, TranslationsService, ExerciseEditorService, GenerateQuestionService, ExerciseWriter, CurriculumService, WeeklyChallengeExercisesService, CampaignPlanService, ContentStatsService, TipRewardsService, RewardClaimsService, LanguageUsageService, PageTranslationsService, AccountService, AppUsersService, MonthlyJobAdminService, BillingCatalogueService, BillingSubscribersService, BillingPriceChangesService, BillingPremiumService],
 })
 export class AdminModule {}

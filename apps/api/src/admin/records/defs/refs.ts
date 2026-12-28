@@ -13,6 +13,7 @@ export const REF = {
   unit: { resource: 'units', table: 'bx_block_profile_units', labelColumn: 'name' },
   lesson: { resource: 'lessons', table: 'bx_block_profile_lessons', labelColumn: 'name' },
   microLesson: { resource: 'micro_lessons', table: 'bx_block_profile_micro_lessons', labelColumn: 'name' },
+  exercise: { resource: 'exercises', table: 'bx_block_assessmenttest_assessments', labelColumn: 'name' },
   language: { resource: 'languages', table: 'bx_block_language_options_languages', labelColumn: 'name' },
   role: { resource: 'roles', table: 'roles', labelColumn: 'name' },
   rewardGift: { resource: 'reward_gifts', table: 'reward_gifts', labelColumn: 'name' },

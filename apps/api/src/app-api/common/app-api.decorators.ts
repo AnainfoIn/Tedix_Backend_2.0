@@ -19,7 +19,7 @@ export const APP_TAGS = {
   collection: 'App - Collection',
   stats: 'App - Stats',
   bananaRewards: 'App - Banana Rewards',
-  sharing: 'App - Sharing',
+  sharesAndFeedback: 'App - Shares, Reports, Ratings and Feedback',
   curriculum: 'App - Curriculum',
   lesson: 'App - Lesson',
   puzzleMix: 'App - Puzzle Mix',

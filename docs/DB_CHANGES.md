@@ -52,6 +52,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 034 | Bank disputes, and renewals to switch off when an account is blocked (needs 033) | not applied yet | not applied yet |
 | 035 | Price increases for subscribers: what each one was told, and the answer (needs 034) | not applied yet | not applied yet |
 | 036 | Every price on sale is for every student, free ones too: the list of test accounts and its rules are removed (needs 032) | not applied yet | not applied yet |
+| 037 | Student feedback in all six flows: flow and session of reports, ratings and feedback; exercise and status of reports (+ 5 unique indexes) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1924,3 +1925,45 @@ and as another user than the API's also run the GRANTs of 032 for `billing_test_
 `up` without 032 and as a user without the rights (refused), `check-before`, `up`, `verify`, a second `up` (refused), `down` with a free price on sale (refused)
 and without one, `up` again, on a throwaway database with the Rails schema. Both Stripe e2e suites run it on a running API, with both prices on sale for every student.
 Not yet run on a copy of the Dev or prod data.
+
+## 037 Student feedback (reports, ratings, feedback)
+
+What students send from the six flows (`POST /reports`, `/ratings`, `/feedback`) and Admin › Student Feedback. **Needs no other change.** No new table;
+nothing of Rails is removed or renamed.
+
+| Table | New columns |
+| --- | --- |
+| `bx_block_request_management_report_problems` | `flow`, `session_id`, `exercise_id`, `status` (`new`, `in_progress`, `resolved`; the rows already there become `new`) |
+| `ratings` | `flow`, `session_id` |
+| `feedback_records` | `flow`, `session_id` |
+
+Five unique indexes, only for rows with a `flow` (the 2.0 app): one report per student and exercise, micro-lesson summary or lesson summary; one rating
+and one feedback per student and session. The XP events `report_a_problem`, `rate` and `feedback` (10 XP) are added only when missing.
+
+**Order: any.** Before it, the three new routes answer 503, Admin shows the lists without flow and status, everything else works. **Restart the API
+after it**: Admin reads the tables' columns once per start.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/037-student-feedback
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-037-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): three rows, ready_not_applied_yet, can_alter_table, api_can_write, api_can_use_sequence all t; note the rows
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the owner of the tables)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only): 8 | 5 | 3 | 0 | t; then the same rows as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+No GRANT is needed: the columns belong to tables the API already writes. Undo: `down.sql` (every row stays, without its flow, session, exercise and
+status), then restart the API.
+
+### How it was tested
+
+`check-before`, `up`, `verify`, a second `up` (refused), `up` as a user without the rights (refused), `down`, `up` again, on a throwaway database with the
+Rails schema and rows of the previous app. `test/student-feedback.e2e-spec.ts` runs the API without 037, then with it. Not yet run on a copy of the Dev or
+prod data.

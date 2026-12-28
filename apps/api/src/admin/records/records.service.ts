@@ -74,7 +74,7 @@ export class RecordsService {
   /** Fields whose column is really in the database (a column missing there is skipped, not fatal). */
   private async liveFields(def: ResourceDef): Promise<FieldDef[]> {
     const cols = await this.tableColumns(def.table);
-    return def.fields.filter((f) => f.expr || isFile(f) || f.through || cols.has(columnOf(f)));
+    return def.fields.filter((f) => (f.expr ? !f.needsColumn || cols.has(f.needsColumn) : isFile(f) || f.through || cols.has(columnOf(f))));
   }
 
   async list(def: ResourceDef, query: RecordListQuery) {
@@ -93,6 +93,20 @@ export class RecordsService {
       ),
     ]);
     return { data: await this.present(def, fields, rows), total: Number(count) };
+  }
+
+  /** How many records of the filtered list have each value of a field (e.g. ratings per number of stars). */
+  async countsBy(def: ResourceDef, fieldName: string, query: Pick<RecordListQuery, 'q' | 'filters'>): Promise<{ value: unknown; count: number }[]> {
+    const fields = await this.liveFields(def);
+    const field = fields.find((f) => f.name === fieldName);
+    if (!field) throw new NotFoundException();
+    const params: unknown[] = [];
+    const where = this.whereClause(def, fields, { ...query, skip: 0, take: 0, sortField: 'id', sortOrder: 'asc' }, params);
+    const rows = await this.prisma.$queryRawUnsafe<{ value: unknown; count: bigint }[]>(
+      `SELECT ${sqlOf(field)} AS value, COUNT(*)::bigint AS count FROM ${quote(def.table)} t ${def.joins ?? ''} ${where} GROUP BY 1 ORDER BY 1`,
+      ...params,
+    );
+    return rows.map((r) => ({ value: plain(r.value), count: Number(r.count) }));
   }
 
   async many(def: ResourceDef, ids: bigint[]) {

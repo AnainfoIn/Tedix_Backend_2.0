@@ -12,10 +12,10 @@ describe('sharing XP rules', () => {
     expect(SHARE_FLOWS.map((f) => FLOWS[f].challengeType)).toEqual([null, 0, 2, 1, 3, 4]);
   });
 
-  it('one reward per exercise of a session, and one per result of a session', () => {
-    expect(rewardKeyOf('EXERCISE_IMAGE', 'weekly_challenge', 4001, 812)).toBe('image:weekly_challenge:4001:812');
-    expect(rewardKeyOf('RESULT', 'weekly_challenge', 4001)).toBe('result:weekly_challenge:4001');
-    expect(rewardKeyOf('RESULT', 'lesson', 4001)).not.toBe(rewardKeyOf('RESULT', 'weekly_challenge', 4001));
+  it('one reward per exercise of a flow and one per result of an activity, never the same key as the older per-session ones', () => {
+    expect(rewardKeyOf('EXERCISE_IMAGE', 'weekly_challenge', 30, 812)).toBe('image:weekly_challenge:exercise:812');
+    expect(rewardKeyOf('RESULT', 'weekly_challenge', 30)).toBe('result:weekly_challenge:activity:30');
+    expect(rewardKeyOf('RESULT', 'lesson', 30)).not.toBe(rewardKeyOf('RESULT', 'weekly_challenge', 30));
   });
 
   it('needs the exerciseId of an image, a UUID request id and a known flow', () => {

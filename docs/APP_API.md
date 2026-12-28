@@ -822,7 +822,7 @@ After a completed **Lesson** (no other flow) the result screen sometimes shows a
 
 ## Sharing (XP for shares)
 
-`POST /shares` ("App - Sharing" in Swagger; guests too, while their 3 minutes run). Needs DB change 021. The app opens the share
+`POST /shares` ("App - Shares, Reports, Ratings and Feedback" in Swagger; guests too, while their 3 minutes run). Needs DB change 021. The app opens the share
 sheet itself and calls this once the student has shared; nothing is uploaded.
 
 | Body | |
@@ -839,13 +839,49 @@ session of that flow, or the exercise is not in it), `409 SESSION_NOT_COMPLETED`
 
 - **XP**: the Rails share events and their XP (10, socializer): `lesson_question_shared` / `lesson_scorecard_shared` for the Lesson,
   `competition_question_shared` / `competition_scorecard_shared` for the other flows. Not multiplied by a Shield.
-- **Once per item**: an exercise image earns once per student, flow, session and exercise; a result once per student, flow and
-  session. Sharing it again is saved without XP (`alreadyRewarded: true`). **No daily cap** and no other limit for now.
+- **Once per item**: an exercise image earns once per student, flow and exercise; a result once per student, flow and activity (the
+  lesson, the unit of a Puzzle Mix or Training Arena, the weekly challenge, the campaign), however many sessions. Shares rewarded
+  before (previous app, or the older once-per-session rule) count. Sharing it again is saved without XP (`alreadyRewarded: true`).
+  **No daily cap** and no other limit for now.
 - **Retries**: the same `requestId` answers the first answer (`replayed: true`): never two rows, never twice the XP. Shares of one
   student are serialised: two taps or two devices give the XP once.
 - **Rails rows**: one `share_records` row per share (`share_record_type`, `flow_type`, `challenge_type`, the session, lesson, micro
   lesson, weekly challenge or campaign, and `account_event_point_id` when rewarded), plus 021's `request_id`, `flow`, `session_id`,
   `exercise_id` and `reward_key` (on the rewarded one).
+
+## Reports, ratings and feedback
+
+"App - Shares, Reports, Ratings and Feedback" in Swagger, with `POST /shares`. The same calls for all six flows (`lesson`, `puzzle_mix`, `training_arena`,
+`weekly_challenge`, `periodic_arena`, `special_arena`). Needs DB change 037 (`503 NEEDS_DB_CHANGE` until then). A guest gets
+`403 ACCOUNT_REQUIRED`. The app decides when to show each button (Flag and Share after an answer, Flag after a summary was watched);
+whether the answer was right is neither asked nor stored.
+
+| Call | Body | When |
+| --- | --- | --- |
+| `POST /reports` | `flow`, `sessionId`, `target`, `reasons` (one or more), `otherText` (with `OTHER`, up to 500) | Any time in the session or after it |
+| `GET /reports` | the same `flow`, `sessionId`, `target` and id as query | When Flag is opened: the saved `{ id, reasons, otherText }`, or `null` |
+| `POST /ratings` | `flow`, `sessionId`, `rate` (1 to 5) | The session has ended (else `409 SESSION_NOT_COMPLETED`) |
+| `POST /feedback` | `flow`, `sessionId`, `text` (up to 1,000) | The same |
+
+| `target` | Also send | Reasons |
+| --- | --- | --- |
+| `EXERCISE` | `exerciseId` | `QUESTION_UNCLEAR`, `CORRECT_ANSWER_MISSING`, `MARKED_ANSWER_WRONG`, `SOLUTION_UNCLEAR`, `HINT_UNCLEAR`, `CONTENT_NOT_DISPLAYED`, `OTHER` |
+| `MICRO_LESSON_SUMMARY` (Lesson only) | `microLessonId` | `VIDEO_NOT_LOADING`, `VIDEO_POOR_QUALITY`, `AUDIO_MISSING`, `AUDIO_INCORRECT`, `AUDIO_OUT_OF_SYNC`, `DISPLAY_PROBLEM`, `OTHER` |
+| `LESSON_SUMMARY` (Lesson only) | nothing | the same as a micro lesson's |
+
+- **One report per student and item**, whatever the session or flow. The student can see, add, change and remove reasons: load the
+  saved ones with `GET /reports`, then send the **full** new choice, which **replaces** the saved one (a reason left out is removed; at
+  least one stays). A changed report is New again for Admin; an unchanged one keeps its status.
+- **One rating and one feedback per session**: sending it again replaces it.
+- **XP**: 10 each (`report_a_problem`, `rate`, `feedback`, philantropist), never multiplied by a Shield, only when something is sent for
+  the first time. Report: once per item, for at most **5 different items a day** (India time); past that a report is saved without XP
+  (`dailyLimitReached`) and an update never earns it later. Rating and feedback: once per activity, as a shared result.
+- **Answer**: `id`, `created`, `xpAwarded`, `alreadyRewarded` (reports: `dailyLimitReached` too). A second tap or a retry gives
+  `created: false, xpAwarded: 0`.
+- The XP history remembers what was rewarded (`metadata.item`, `metadata.activity`), so a record deleted in Admin never earns again. The
+  previous app's lesson ratings and feedback count; its reports do not say which exercise they were about, so they cannot.
+- **Admin**: Student Feedback (Reports with a status, Feedback, Ratings, Shares).
+- A deleted account keeps its reasons and stars; the texts it wrote are removed.
 
 ## Weekly Challenge
 
@@ -1558,6 +1594,7 @@ Counters are in memory (one server).
 - Stats (new, see "Stats"): the Collection tab's average grade from `GET /me/stats/overview`, "Detailed stats" from `GET /me/stats` with `period` and `date` (the arrows use `navigation`). Give `trend` `down` and `same` and the `null` values their own look; the prototype shows only "up".
 - Shadow display (new, see "Shadow display"): in the Weekly Challenge show the Shadow of `shadowDisplay` as its `pattern` says (five patterns). Separate from the Shadow reward.
 - Banana Rewards (new, see "Banana Rewards"): the Banana icon on the Lesson's result screen when `session.bananaReward` is not null, the accessories (`GET /accessories`), the claim, and in the Profile `PUT /me/avatar/accessory`; draw the avatar from `avatar.base` and `avatar.accessory` of `GET /me` (base avatar and overlay, default blue for now). Do not draw or count bananas in the app.
+- Reports, ratings and feedback (new, see that section): Flag on exercises and summaries of every flow with `POST /reports` (load the saved choice with `GET /reports`; the Lesson's Flag no longer uses `POST /contact`), stars and a text on every result screen with `POST /ratings` and `POST /feedback`.
 - Sharing (new, see "Sharing"): `POST /shares` for an exercise image or a result, from every flow, replaces Rails `share_records` (XP once per item, retries answered once).
 - Periodic Arena and Special Arena, 3 attempts (see "Periodic Arena and Special Arena"): the screen from `GET /{arena}/campaigns` `sections` ("Up next" = `liveNotAttempted` + `upcoming`, "My arenas" = `liveAttempted`, "My results" = `closed` and `GET /{arena}/results`); the next attempt is started with `{ "attemptNumber": attempts.next }`; the league from `league`, or `session.league` right after an attempt; `nextSeconds` to warn near the end; the gift claim. `canStart` is now true again after attempt 1. "New questions" is true for Templates only.
 - Periodic Arena and Special Arena (new, see "Periodic Arena and Special Arena"): the paywall from `/{arena}/access` (or `402 PAYMENT_REQUIRED`), the campaign list with the countdown to upcoming ones and their sponsors, start (`ALREADY_ATTEMPTED`, `CAMPAIGN_NOT_AVAILABLE`, `NO_QUESTIONS`), the 20 questions from the API (no more external `exeURL` question service, `campaign_type` MAINSTAGE / SPECIALARENA), `result: time_up` / `campaign_ended`, a countdown from `remainingSeconds` that does not stop on pause (the 300-second client timer goes), and the leaderboard. The paywall: Premium is Paid, or Learning (1000 XP); Special Arena also needs 5 Shadows (`SHADOWS_REQUIRED`); both arenas need a complete profile (`PROFILE_REQUIRED`); the leaderboard opens after the end (`LEADERBOARD_NOT_READY`). Sponsors from `GET /sponsors`. Rails `campaigns/*` arena routes are replaced.
