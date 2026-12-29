@@ -8,6 +8,7 @@
     "start:dev": "nest start --watch",
     "test": "jest",
     "test:e2e": "jest --config test/jest-e2e.json --runInBand",
+    "test:playwright": "playwright test",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "prisma:generate": "prisma generate",
     "prisma:pull": "prisma db pull",
@@ -49,6 +50,7 @@
   "devDependencies": {
     "@nestjs/schematics": "11.1.0",
     "@nestjs/testing": "11.2.11",
+    "@playwright/test": "1.66.1",
     "@types/jest": "29.5.14",
     "@types/supertest": "6.0.3",
     "jest": "29.7.0",

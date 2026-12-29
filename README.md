@@ -105,6 +105,23 @@ npm test                                         # unit tests
 TEST_DATABASE_URL=postgresql://... npm run test:e2e   # API tests on a throwaway Postgres database (tables are recreated)
 ```
 
+### Playwright API tests
+
+Calls to the built server over HTTP, by feature: access, sign-up, login, sessions, password reset, guest, home, lesson,
+Puzzle Mix, arenas, account, parent consent, contact, subscription and admin (`apps/api/playwright/tests`). They need
+an empty Postgres database whose name contains `test`: **everything in it is deleted** at each run.
+
+```bash
+export TEST_DATABASE_URL=postgresql://postgres@localhost:5432/tedix_test
+npm run test:playwright                          # everything
+npm run test:playwright -- --grep @lesson        # one feature
+npm run test:playwright -- --grep LESSON-03      # one case
+```
+
+Reports, in `apps/api/reports/playwright`: `features.md` (passed / failed by feature), `html` (every case; open it with
+`npx playwright show-report reports/playwright/html` in `apps/api`), `junit.xml` and `results.json`. A new test's name starts with its feature
+and number, like `LESSON-07`, so the report can group it. No payment, email or file leaves the machine.
+
 ## Safety rules while Rails is live
 
 - Never run `prisma migrate` or `prisma db push` against the shared database. Rails owns the schema until cutover.
