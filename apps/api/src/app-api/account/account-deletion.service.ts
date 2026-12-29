@@ -17,6 +17,7 @@ import { deleteAccountSchema } from './account.schemas';
 import { checkCurrentPassword } from './email-change.service';
 import { OPEN_STATUSES } from '../billing/subscription.rules';
 import { SubscriptionManageService } from '../billing/subscription-manage.service';
+import { ShareImagesService } from '../shares-and-feedback/share-images.service';
 import { StripeCustomerService } from './stripe-customer.service';
 
 type Tx = Prisma.TransactionClient;
@@ -35,7 +36,7 @@ const PRIZE_TABLES = ['tip_competition_reward_allocations', 'campaign_reward_all
  *
  * Kept (no personal data): XP, lessons, sessions and answers, Shadows, accessories, leaderboards (as "deleted_<id>"), TIP entries,
  * prize records (without name, address or contact), subscriptions (billing history), the country and grade (statistics).
- * Removed: email (replaced by deleted-<id>@deleted.invalid, so the address can sign up again), password, names, phones,
+ * Removed: shared images and their links, email (replaced by deleted-<id>@deleted.invalid, so the address can sign up again), password, names, phones,
  * parent and teacher emails, date of birth, city, school, photo and social links, the Google link, saved cards, delivery
  * addresses, contact-form details, the texts of feedback and problem reports, every session and link. The Rails status becomes "deleted".
  *
@@ -55,6 +56,7 @@ export class AccountDeletionService {
     private readonly rate: RateLimiterService,
     private readonly stripe: StripeCustomerService,
     private readonly subscriptions: SubscriptionManageService,
+    private readonly shareImages: ShareImagesService,
   ) {}
 
   async delete(accountId: bigint, input: z.output<typeof deleteAccountSchema>) {
@@ -78,10 +80,12 @@ export class AccountDeletionService {
       const [before] = await tx.$queryRaw<{ stripe_id: string | null; user_name: string | null }[]>`
         SELECT a.stripe_id, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS user_name
         FROM accounts a WHERE a.id = ${accountId}`;
-      await this.anonymise(tx, accountId, randomDigest, tables);
-      return { email: locked.email, stripeId: before.stripe_id, name: before.user_name?.trim() || 'there' };
+      const files = await this.anonymise(tx, accountId, randomDigest, tables);
+      return { files, email: locked.email, stripeId: before.stripe_id, name: before.user_name?.trim() || 'there' };
     });
 
+    // Not waited for: a file the storage does not delete now stays on the list, and is tried again.
+    void this.shareImages.files.remove(done.files);
     this.logger.log(`Account ${accountId} deleted (anonymised) at the student's request`);
     const sent = await this.mail.sendTemplate(done.email, 'account-deleted', { name: done.name, url: '', validFor: '' });
     if (!sent) this.logger.warn(`Account deletion notice for account ${accountId} not sent`);
@@ -97,15 +101,15 @@ export class AccountDeletionService {
     await this.tokens.ensureReady();
     const tables = await this.existingTables();
     const randomDigest = await hashPassword(randomBytes(32).toString('base64url'));
-    const stripeId = await this.prisma.$transaction(async (tx) => {
+    const { stripeId, files } = await this.prisma.$transaction(async (tx) => {
       const locked = await this.accounts.findById(tx, accountId, true);
       if (!locked) throw new AppError(404, 'NOT_FOUND', 'App user not found');
       if (locked.status === STATUS_DELETED) baseError('This account is already deleted.');
       await this.ensureDeletable(tx, accountId, tables, 'admin');
       const [before] = await tx.$queryRaw<{ stripe_id: string | null }[]>`SELECT stripe_id FROM accounts WHERE id = ${accountId}`;
-      await this.anonymise(tx, accountId, randomDigest, tables);
-      return before.stripe_id;
+      return { files: await this.anonymise(tx, accountId, randomDigest, tables), stripeId: before.stripe_id };
     });
+    void this.shareImages.files.remove(files);
     this.logger.log(`Account ${accountId} deleted (anonymised) by an admin`);
     this.stripe.anonymise(stripeId, accountId).catch(() => undefined);
   }
@@ -163,7 +167,8 @@ export class AccountDeletionService {
     return ending;
   }
 
-  private async anonymise(tx: Tx, accountId: bigint, randomDigest: string, tables: Set<string>) {
+  /** Answers the files of the shared images, to delete once the transaction is done. */
+  private async anonymise(tx: Tx, accountId: bigint, randomDigest: string, tables: Set<string>): Promise<bigint[]> {
     const uniqueAuthId = await this.accounts.newUniqueAuthId(tx);
     await tx.$executeRaw`
       UPDATE accounts SET
@@ -213,11 +218,13 @@ export class AccountDeletionService {
     if (tables.has('parent_consents')) await tx.$executeRaw`DELETE FROM parent_consents WHERE account_id = ${accountId}`;
     // Sessions and links: the hashes are of no use any more.
     await tx.$executeRaw`DELETE FROM app_auth_tokens WHERE account_id = ${accountId}`;
+    // Shared images and their public links.
+    return tables.has('active_storage_attachments') && tables.has('share_records') ? this.shareImages.releaseAll(tx, accountId) : [];
   }
 
   /** The optional Rails tables this touches (all exist where Rails ran its migrations; checked to be safe). */
   private async existingTables(): Promise<Set<string>> {
-    const names = [...PRIZE_TABLES, 'bx_block_stripe_integration_subscriptions', 'delivery_addresses', 'contacts', 'bx_block_stripe_integration_payment_cards', 'social_identities', 'parent_consents', 'billing_subscriptions', 'billing_checkouts', 'feedback_records', 'bx_block_request_management_report_problems'];
+    const names = [...PRIZE_TABLES, 'bx_block_stripe_integration_subscriptions', 'delivery_addresses', 'contacts', 'bx_block_stripe_integration_payment_cards', 'social_identities', 'parent_consents', 'billing_subscriptions', 'billing_checkouts', 'feedback_records', 'bx_block_request_management_report_problems', 'share_records', 'active_storage_attachments'];
     const rows = await this.prisma.$queryRaw<{ name: string }[]>`
       SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name IN (${Prisma.join(names)})`;
     return new Set(rows.map((r) => r.name));

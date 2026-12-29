@@ -24,6 +24,7 @@ start days, the streak and the daily goal, admin date filters, analytics. Times 
 | `MAIL_FOOTER_ADDRESS`, `MAIL_TIKTOK_URL`, `MAIL_X_URL`, `MAIL_INSTAGRAM_URL` | email footer; a social icon is shown only when its link is set |
 | `MAIL_REDIRECT_ALL_TO` | local only: every email goes to this inbox (ignored when `NODE_ENV=production`) |
 | `TRUST_PROXY` | behind nginx: `1`, so rate limits see the real client IP |
+| `API_PUBLIC_URL` | optional: this API's public address, for share links (`https://api.example.com`). Unset = the host of the request; only needed where the proxy does not pass the host on |
 | `GOOGLE_CLIENT_ID` | Google sign-in: the OAuth **Web** client ID of the web app (`…apps.googleusercontent.com`; not a secret, no client secret needed). Without it the Google endpoints answer 503. In Google Cloud Console, the client's "Authorized JavaScript origins" must list the web app address |
 | `STRIPE_SECRET_KEY` | The Stripe key of one account, Test or Live (`sk_...`, or better a restricted `rk_...`). Never sent to a browser or the app. For the catalogue it needs only **read** on Products, Prices and Subscriptions; for buying also **read** on Invoices, Payment Methods, Setup Intents, Charges and Disputes and **write** on Customers, Checkout Sessions, Subscriptions and (only for "New amount" in Admin) Prices |
 | `STRIPE_WEBHOOK_SECRET` | The signing secret (`whsec_...`) of the webhook address `/api/v1/webhooks/stripe`. Without it that address answers 503 and the catalogue is updated once a day or by hand; buying stays closed |
@@ -845,7 +846,7 @@ After a completed **Lesson** (no other flow) the result screen sometimes shows a
 ## Sharing (XP for shares)
 
 `POST /shares` ("App - Shares, Reports, Ratings and Feedback" in Swagger; guests too, while their 3 minutes run). Needs DB change 021. The app opens the share
-sheet itself and calls this once the student has shared; nothing is uploaded.
+sheet itself and calls this once the student has shared; nothing is uploaded here (a public link: see "Share images" below).
 
 | Body | |
 | --- | --- |
@@ -870,6 +871,82 @@ session of that flow, or the exercise is not in it), `409 SESSION_NOT_COMPLETED`
 - **Rails rows**: one `share_records` row per share (`share_record_type`, `flow_type`, `challenge_type`, the session, lesson, micro
   lesson, weekly challenge or campaign, and `account_event_point_id` when rewarded), plus 021's `request_id`, `flow`, `session_id`,
   `exercise_id` and `reward_key` (on the rewarded one).
+
+### Share images (public links)
+
+The app makes the picture. Where the share sheet takes files (`navigator.canShare({ files })`: most phones), it shares the file itself
+and calls `POST /shares`. For "Copy link", Facebook, X or a desktop browser it needs a public address:
+
+1. **Ask first** (`Authorization: Bearer <accessToken>` on both calls; `exerciseId` only for `EXERCISE_IMAGE`):
+
+   ```
+   GET /api/v1/share-images?type=EXERCISE_IMAGE&flow=lesson&sessionId=4001&exerciseId=812
+   GET /api/v1/share-images?type=RESULT&flow=lesson&sessionId=4001
+   ```
+
+   `200` with the links: go to step 3 and make no image. `200` with `{ "data": null }`: step 2.
+
+   ```json
+   { "data": { "shareUrl": "https://<api>/api/v1/s/k3f9x0c1m8q2v7b5n4t6w1z0a9d8", "imageUrl": "https://<api>/api/v1/s/k3f9x0c1m8q2v7b5n4t6w1z0a9d8.jpg", "width": 1200, "height": 630 } }
+   ```
+
+2. **Make the image and send it** as `multipart/form-data` (let the browser set `Content-Type`; do not set it by hand):
+
+   ```js
+   const form = new FormData();
+   form.append('type', 'EXERCISE_IMAGE');   // or 'RESULT', without exerciseId
+   form.append('flow', 'lesson');
+   form.append('sessionId', '4001');
+   form.append('exerciseId', '812');
+   form.append('image', blob, 'share.jpg'); // the field must be named "image"
+   await fetch(`${API}/api/v1/share-images`, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` }, body: form });
+   ```
+
+   `201` (stored) or `200` (there was one already; the image sent now is not used):
+
+   ```json
+   { "data": { "shareUrl": "https://<api>/api/v1/s/k3f9x0c1m8q2v7b5n4t6w1z0a9d8", "imageUrl": "https://<api>/api/v1/s/k3f9x0c1m8q2v7b5n4t6w1z0a9d8.jpg", "width": 1200, "height": 630, "created": true } }
+   ```
+
+3. **Share `shareUrl`**, then `POST /shares` for the XP. `share-images` gives no XP and saves no share.
+
+An error, as everywhere: `{ "statusCode": 422, "code": "VALIDATION_FAILED", "message": "The image must be a JPG or PNG", "errors": { "image": ["The image must be a JPG or PNG"] } }`.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `INVALID_REQUEST` | The file is in another field than `image`, or there is more than one |
+| 401 | `ACCESS_TOKEN_INVALID`, `SESSION_REVOKED` | Refresh the token, or sign in again |
+| 403 | `ACCOUNT_REQUIRED` | A guest: share the file directly |
+| 404 | `NOT_FOUND` | Not the student's session of that flow, or the exercise is not in it (POST only; GET answers `null`) |
+| 409 | `SESSION_NOT_COMPLETED` | `RESULT` before the session is finished |
+| 413 | `INVALID_REQUEST` | Over 1 MB |
+| 422 | `VALIDATION_FAILED` | A field is missing or wrong (`errors.<field>`), or the image: not JPG or PNG, cut off, or its sides out of range (`errors.image`) |
+| 429 | `RATE_LIMITED` | `retryAfterSeconds` (also in the `Retry-After` header) |
+| 500 | `INTERNAL_ERROR` | The storage did not take it: nothing was saved, send it again |
+| 503 | `SERVICE_NOT_CONFIGURED` | No file storage on this server |
+
+- **The image**: JPG or PNG by its content, up to 1 MB, each side 200 to 3000 px. Best for previews: 1200 x 630 JPG under 600 KB.
+  Anyone with the link sees it: **never the student's name, email or photo in it**.
+- **Once per item** (student, session, type, exercise): when there is an image already, its links are answered (`200`, `created: false`)
+  and nothing is stored, also for taps or devices at the same moment (the second one waits for the first upload, at most about 25 seconds). 50 new ones in 24 hours, 40 requests per 15 minutes.
+- **`shareUrl`** (`/api/v1/s/<code>`): a public page with the Open Graph and X tags, the picture and "Open Tedix" (`APP_WEB_URL`), in the
+  student's app language (Romanian or English), `noindex`. **`imageUrl`** (`.jpg` / `.png`): the picture, given by the API: the bucket stays private.
+- **Lifetime**: until the account is deleted or an admin removes the image (Admin › Shares: the share and its XP stay). The link stops at
+  once; a browser that saw the picture may show it for up to an hour, and social platforms may keep their own copy of a preview for a while.
+- **Storage**: no table: an Active Storage file with record type `ShareImage`, record id = the account, name `share_image:<flow>:<session>:<exercise or result>`;
+  the file's random 28-character key is the code.
+
+**Files to delete.** The file of a removed image, of a deleted account (also the previous app's share pictures and their resized copies) and of
+a failed upload is kept as record type `ShareImageCleanup` until the storage confirms that it is gone: tried at once, then every 5 minutes to 6
+hours, without end. (After a failed upload: first after 10 minutes, as the storage may still finish it.) Admin's
+`DELETE /share_records/{id}/image` answers `{ "data": { "removed": true, "fileDeleted": false } }` when the file is still pending. Each failure
+is logged as `[ShareImageFiles] File <key> ... is NOT deleted yet`. What is pending now (`deleting...`; `uploading:...` is an upload going on):
+
+```sql
+SELECT a.record_id AS account_id, a.name, a.created_at AS pending_since, b.key, b.service_name, b.metadata::json -> 'cleanup' AS cleanup
+FROM active_storage_attachments a JOIN active_storage_blobs b ON b.id = a.blob_id
+WHERE a.record_type = 'ShareImageCleanup' ORDER BY a.created_at;
+```
 
 ## Reports, ratings and feedback
 
@@ -1526,7 +1603,7 @@ Rules:
   transaction, never deleted (74 Rails tables refer to accounts): the email becomes `deleted-<id>@deleted.invalid` (the
   address can sign up again), the password is replaced, the Rails status becomes `deleted`; names, phones, parent and teacher
   emails, date of birth, city, school, photo and social links, prize delivery details, delivery addresses, contact-form
-  details, saved cards, the Google link and every session and link are removed. XP, lessons, answers, Shadows, results,
+  details, saved cards, the Google link and every session and link are removed, and so are shared images with their public links. XP, lessons, answers, Shadows, results,
   leaderboards (shown as `deleted_<id>`), TIP entries, prize records and subscriptions stay, without personal data. The
   address gets a goodbye email.
 - **Stripe**: when the account has a Stripe customer, a change of the email or a profile field Rails sends to Stripe updates
@@ -1617,7 +1694,7 @@ Counters are in memory (one server).
 - Shadow display (new, see "Shadow display"): in the Weekly Challenge show the Shadow of `shadowDisplay` as its `pattern` says (five patterns). Separate from the Shadow reward.
 - Banana Rewards (new, see "Banana Rewards"): the Banana icon on the Lesson's result screen when `session.bananaReward` is not null, the accessories (`GET /accessories`), the claim, and in the Profile `PUT /me/avatar/accessory`; draw the avatar from `avatar.base` and `avatar.accessory` of `GET /me` (base avatar and overlay, default blue for now). Do not draw or count bananas in the app.
 - Reports, ratings and feedback (new, see that section): Flag on exercises and summaries of every flow with `POST /reports` (load the saved choice with `GET /reports`; the Lesson's Flag no longer uses `POST /contact`), stars and a text on every result screen with `POST /ratings` and `POST /feedback`.
-- Sharing (new, see "Sharing"): `POST /shares` for an exercise image or a result, from every flow, replaces Rails `share_records` (XP once per item, retries answered once).
+- Sharing (new, see "Sharing"): `POST /shares` for an exercise image or a result, from every flow, replaces Rails `share_records` (XP once per item, retries answered once). Links for "Copy link" and social buttons: `GET` then `POST /share-images` (see "Share images").
 - Periodic Arena and Special Arena, 3 attempts (see "Periodic Arena and Special Arena"): the screen from `GET /{arena}/campaigns` `sections` ("Up next" = `liveNotAttempted` + `upcoming`, "My arenas" = `liveAttempted`, "My results" = `closed` and `GET /{arena}/results`); the next attempt is started with `{ "attemptNumber": attempts.next }`; the league from `league`, or `session.league` right after an attempt; `nextSeconds` to warn near the end; the gift claim. `canStart` is now true again after attempt 1. "New questions" is true for Templates only.
 - Periodic Arena and Special Arena (new, see "Periodic Arena and Special Arena"): the paywall from `/{arena}/access` (or `402 PAYMENT_REQUIRED`), the campaign list with the countdown to upcoming ones and their sponsors, start (`ALREADY_ATTEMPTED`, `CAMPAIGN_NOT_AVAILABLE`, `NO_QUESTIONS`), the 20 questions from the API (no more external `exeURL` question service, `campaign_type` MAINSTAGE / SPECIALARENA), `result: time_up` / `campaign_ended`, a countdown from `remainingSeconds` that does not stop on pause (the 300-second client timer goes), and the leaderboard. The paywall: Premium is Paid, or Learning (1000 XP); Special Arena also needs 5 Shadows (`SHADOWS_REQUIRED`); both arenas need a complete profile (`PROFILE_REQUIRED`); the leaderboard opens after the end (`LEADERBOARD_NOT_READY`). Sponsors from `GET /sponsors`. Rails `campaigns/*` arena routes are replaced.
 - TIP Competitions (new, see "TIP Competitions"): list, detail, one entry as multipart (`file`, `description`), others' entries after sending one (`TIP_ENTRIES_HIDDEN`), results only once `final`, the gift claim. Handle `TIP_COMPETITION_NOT_OPEN` (`errors.reason`) and `ALREADY_SUBMITTED`. Rails `tip_competitions`, `tip_competitions/leaderboards`, `tip_competitions/{id}/leaderboard`, `tip_submissions` and `reward_allocations/{type}/{id}/claim` (for TIP rewards) are replaced (the leaderboard is now `results`, empty until finalized).

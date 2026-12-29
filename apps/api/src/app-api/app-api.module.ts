@@ -42,6 +42,9 @@ import { BananaRewardsController, BaseAvatarController } from './banana-rewards/
 import { BananaRewardsService } from './banana-rewards/banana-rewards.service';
 import { ShadowDisplayService } from './shadow-display/shadow-display.service';
 import { CollectionController } from './collection/collection.controller';
+import { ShareImageFilesService } from './shares-and-feedback/share-image-files.service';
+import { PublicSharesController, ShareImagesController } from './shares-and-feedback/share-images.controller';
+import { ShareImagesService } from './shares-and-feedback/share-images.service';
 import { SharingController } from './shares-and-feedback/sharing.controller';
 import { SharingService } from './shares-and-feedback/sharing.service';
 import { StudentFeedbackController } from './shares-and-feedback/student-feedback.controller';
@@ -102,7 +105,7 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
  */
 @Module({
   imports: [MailModule],
-  controllers: [MasterDataController, SignupController, AuthController, ProfileController, EntitlementsController, StripeWebhookController, CheckoutController, StreakController, CurriculumController, LessonController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, StatsController, BananaRewardsController, BaseAvatarController, SharingController, StudentFeedbackController, MonthlyAchievementsController, CompetitionPrizesController, MonthlyPrizesController],
+  controllers: [MasterDataController, SignupController, AuthController, ProfileController, EntitlementsController, StripeWebhookController, CheckoutController, StreakController, CurriculumController, LessonController, PuzzleMixController, TrainingArenaController, WeeklyChallengeController, PeriodicArenaController, SpecialArenaController, SponsorsController, TipCompetitionsController, ParentConsentController, AccountController, EmailChangeLinkController, PagesController, ContactController, GuestController, CollectionController, StatsController, BananaRewardsController, BaseAvatarController, SharingController, ShareImagesController, PublicSharesController, StudentFeedbackController, MonthlyAchievementsController, CompetitionPrizesController, MonthlyPrizesController],
   providers: [
     AccountsRepository,
     DefaultUnitService,
@@ -159,6 +162,8 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
     ShadowDisplayService,
     StatsService,
     SharingService,
+    ShareImagesService,
+    ShareImageFilesService,
     StudentFeedbackService,
     MonthlyAchievementsService,
     MonthlyJobService,
@@ -174,6 +179,6 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
     GuestAhaService,
   ],
   // The admin panel's App Users reuse the account rules and flows of the app (one implementation of each).
-  exports: [EntitlementsService, PremiumGrantsService, StripeReader, StripeWriter, CatalogueSyncService, SubscriptionSyncService, SubscriptionManageService, CheckoutService, PriceChangeService, PreviousAppService, StripeEventsService, XpService, AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, StripeCustomerService, GuestAccountsRepository, MonthlyJobService],
+  exports: [EntitlementsService, PremiumGrantsService, StripeReader, StripeWriter, CatalogueSyncService, SubscriptionSyncService, SubscriptionManageService, CheckoutService, PriceChangeService, PreviousAppService, StripeEventsService, XpService, AccountsRepository, AuthTokensService, PasswordResetService, SignupService, AccountDeletionService, ShareImagesService, StripeCustomerService, GuestAccountsRepository, MonthlyJobService],
 })
 export class AppApiModule {}

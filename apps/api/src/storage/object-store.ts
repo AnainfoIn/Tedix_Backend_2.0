@@ -1,14 +1,20 @@
 import { createHash } from 'crypto';
-import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
-/** Where file bytes live. Rails Active Storage keeps them in an S3 bucket (Hetzner Object Storage). */
+/** Where file bytes live. Rails Active Storage keeps them in an S3 bucket (Hetzner Object Storage). `timeoutMs`: give up after it (default: no limit). */
 export interface ObjectStore {
   readonly configured: boolean;
   /** Checks that the bucket answers with these keys (for /healthcheck/storage). */
   check(): Promise<void>;
-  put(key: string, body: Buffer, contentType: string, filename: string): Promise<void>;
-  remove(key: string): Promise<void>;
+  put(key: string, body: Buffer, contentType: string, filename: string, timeoutMs?: number): Promise<void>;
+  remove(key: string, timeoutMs?: number): Promise<void>;
+  /** The file's bytes, or null when it is not there (small files the API serves itself). */
+  get(key: string, timeoutMs?: number): Promise<Buffer | null>;
+  /** Whether the file is there; throws when the storage does not say. */
+  exists(key: string, timeoutMs?: number): Promise<boolean>;
+  /** The keys that start with this. */
+  list(prefix: string, timeoutMs?: number): Promise<string[]>;
   /** A temporary link to view or download the file. */
   url(key: string, filename: string, contentType: string | null): Promise<string | null>;
 }
@@ -51,7 +57,7 @@ export class S3ObjectStore implements ObjectStore {
     await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }));
   }
 
-  async put(key: string, body: Buffer, contentType: string, filename: string): Promise<void> {
+  async put(key: string, body: Buffer, contentType: string, filename: string, timeoutMs?: number): Promise<void> {
     await this.client.send(
       new PutObjectCommand({
         Bucket: this.bucket,
@@ -61,11 +67,43 @@ export class S3ObjectStore implements ObjectStore {
         ContentMD5: md5Base64(body),
         ContentDisposition: `inline; filename="${asciiFilename(filename)}"`,
       }),
+      within(timeoutMs),
     );
   }
 
-  async remove(key: string): Promise<void> {
-    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+  async remove(key: string, timeoutMs?: number): Promise<void> {
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }), within(timeoutMs));
+  }
+
+  async exists(key: string, timeoutMs?: number): Promise<boolean> {
+    try {
+      await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }), within(timeoutMs));
+      return true;
+    } catch (error) {
+      if ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404) return false;
+      throw error;
+    }
+  }
+
+  async list(prefix: string, timeoutMs?: number): Promise<string[]> {
+    const keys: string[] = [];
+    let token: string | undefined;
+    do {
+      const page = await this.client.send(new ListObjectsV2Command({ Bucket: this.bucket, Prefix: prefix, ContinuationToken: token }), within(timeoutMs));
+      keys.push(...(page.Contents ?? []).flatMap((o) => (o.Key ? [o.Key] : [])));
+      token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (token);
+    return keys;
+  }
+
+  async get(key: string, timeoutMs?: number): Promise<Buffer | null> {
+    try {
+      const { Body } = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }), within(timeoutMs));
+      return Body ? Buffer.from(await Body.transformToByteArray()) : null;
+    } catch (error) {
+      if ((error as { name?: string }).name === 'NoSuchKey') return null;
+      throw error;
+    }
   }
 
   url(key: string, filename: string, contentType: string | null): Promise<string> {
@@ -93,6 +131,15 @@ export class MemoryObjectStore implements ObjectStore {
   async remove(key: string): Promise<void> {
     this.files.delete(key);
   }
+  async get(key: string): Promise<Buffer | null> {
+    return this.files.get(key) ?? null;
+  }
+  async exists(key: string): Promise<boolean> {
+    return this.files.has(key);
+  }
+  async list(prefix: string): Promise<string[]> {
+    return [...this.files.keys()].filter((k) => k.startsWith(prefix));
+  }
   async url(key: string): Promise<string> {
     return `memory://${key}`;
   }
@@ -108,6 +155,15 @@ export class MissingObjectStore implements ObjectStore {
     throw new Error('File storage is not configured (set the STORAGE_* environment variables)');
   }
   async remove(): Promise<void> {}
+  async get(): Promise<null> {
+    return null;
+  }
+  async exists(): Promise<boolean> {
+    throw new Error('File storage is not configured');
+  }
+  async list(): Promise<string[]> {
+    throw new Error('File storage is not configured');
+  }
   async url(): Promise<null> {
     return null;
   }
@@ -145,6 +201,8 @@ export function objectStoreFromEnv(env: NodeJS.ProcessEnv = process.env): Object
 export function md5Base64(body: Buffer): string {
   return createHash('md5').update(body).digest('base64');
 }
+
+const within = (timeoutMs?: number) => (timeoutMs ? { abortSignal: AbortSignal.timeout(timeoutMs) } : {});
 
 function asciiFilename(name: string): string {
   return name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');

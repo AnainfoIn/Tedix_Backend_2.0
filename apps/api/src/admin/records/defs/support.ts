@@ -1,3 +1,4 @@
+import { SHARE_IMAGE_CODE_SQL } from '../../../app-api/shares-and-feedback/share-images.rules';
 import { REF, ref } from './refs';
 import { FieldDef, ResourceDef, timestamps } from './types';
 
@@ -153,6 +154,7 @@ export const SUPPORT: ResourceDef[] = [
   },
   {
     // Shares from the app (POST /api/v1/shares) and the previous app: read-only, a share is the record of its XP.
+    // Its image, when it has a public link, can be removed (share-image.controller.ts).
     key: 'share_records',
     table: 'share_records',
     label: 'Shares',
@@ -167,6 +169,7 @@ export const SUPPORT: ResourceDef[] = [
       ...ACTIVITY_FIELDS.map((f) => (f.name === 'activity' ? { ...f, expr: SHARE_ACTIVITY } : f)),
       { name: 'shareRecordType', label: 'Shared', type: 'enum', choices: [{ id: 0, name: 'Exercise' }, { id: 1, name: 'Result' }], filter: true },
       ref('exerciseId', REF.exercise, { label: 'Exercise' }),
+      { name: 'imageCode', label: 'Image code', type: 'string', expr: SHARE_IMAGE_CODE_SQL, needsColumn: 'flow', form: false, sortable: false },
       XP_GIVEN,
       { ...timestamps()[0], list: true },
       timestamps()[1],
