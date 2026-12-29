@@ -5,6 +5,7 @@ import { ListQuery } from '../../common/list-query';
 import { baseError, FieldErrors, throwIfErrors } from '../../common/validation-error';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService, UploadedFile } from '../../storage/storage.service';
+import { imageSize } from '../records/rules/image-size';
 import {
   ALL_FILE_FIELDS, FILE_FIELDS, FILE_RULES, FileField, IdField, LEVEL_OF_FIELD, LevelConfig, LevelKey, LEVELS, SCOPE_WORD,
 } from './levels';
@@ -364,6 +365,14 @@ export class ContentsService {
       const label = FILE_FIELDS[field].label;
       if (!(rule.types as readonly string[]).includes(file.mimetype)) add(field, `${label} ${rule.typeError}`);
       else if (file.size > rule.maxBytes) add(field, `${label} size must be less than ${rule.maxBytes / 1024 / 1024}MB`);
+      else if (field === 'backgroundImage') {
+        const size = imageSize(file.buffer);
+        const min = FILE_FIELDS[field].portraitMin;
+        if (!size) add(field, `${label} could not be processed. Please upload a valid image`);
+        else if (size.height <= size.width || size.width < min.width || size.height < min.height) {
+          add(field, `${label} must be a portrait image of at least ${min.width}×${min.height} pixels. Uploaded image: ${size.width}×${size.height} pixels`);
+        }
+      }
     }
 
     throwIfErrors(errors);

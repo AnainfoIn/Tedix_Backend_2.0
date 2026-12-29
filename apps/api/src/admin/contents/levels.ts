@@ -12,6 +12,8 @@ export const FILE_FIELDS = {
   cheatsheetPdf: { attachment: 'cheatsheet_pdf', label: 'Cheatsheet (PDF)', kind: 'pdf' },
   summaryPdf: { attachment: 'summary_pdf', label: 'Summary (PDF)', kind: 'pdf' },
   summaryVideo: { attachment: 'summary_video', label: 'Summary (video)', kind: 'video' },
+  /** Units only: behind the lesson list of the app, a phone screen (9:16, best 1080 x 1920). */
+  backgroundImage: { attachment: 'background_image', label: 'Background image', kind: 'image', portraitMin: { width: 720, height: 1280 } },
 } as const;
 export type FileField = keyof typeof FILE_FIELDS;
 export const ALL_FILE_FIELDS = Object.keys(FILE_FIELDS) as FileField[];
@@ -121,7 +123,7 @@ export const LEVELS: Record<LevelKey, LevelConfig> = {
     key: 'units', resource: 'units', singular: 'Unit', plural: 'Units', model: 'unit',
     recordType: 'BxBlockProfile::Unit', ownIdField: 'unitId', parent: { level: 'mains', field: 'mainId' },
     ancestors: ['countryId', 'gradeId', 'subjectId', 'masterId', 'mainId'], uniqueWithin: 'mainId', positionScope: 'mainId', nameMin: 2,
-    files: MATERIALS, defaultIcon: 'unit_icon.jpeg', child: 'lessons',
+    files: [...MATERIALS, 'backgroundImage'], defaultIcon: 'unit_icon.jpeg', child: 'lessons',
     dependents: below('unit_id', 5),
   },
   lessons: {
