@@ -5,6 +5,8 @@ import { AppApiController, AppAuth, APP_TAGS, GuestAccess } from '../common/app-
 import { AppPrincipal, CurrentPrincipal } from '../common/app-auth.guard';
 import { idName } from '../common/schemas';
 import { ApiData, ApiErrors, parseOrThrow } from '../common/validation';
+import { curriculumSearchExample, curriculumSearchQuery, curriculumSearchSchema, RESULTS_PER_LEVEL, SEARCH_LEVELS } from './curriculum-search.schemas';
+import { CurriculumSearchService } from './curriculum-search.service';
 import { CurriculumService } from './curriculum.service';
 
 const querySchema = z.object({
@@ -62,7 +64,10 @@ const curriculumSchema = z.object({
 @AppAuth()
 @GuestAccess()
 export class CurriculumController {
-  constructor(private readonly curriculum: CurriculumService) {}
+  constructor(
+    private readonly curriculum: CurriculumService,
+    private readonly searches: CurriculumSearchService,
+  ) {}
 
   @Get()
   @ApiOperation({
@@ -79,5 +84,27 @@ export class CurriculumController {
   async get(@Query() query: Record<string, string>, @CurrentPrincipal() me: AppPrincipal) {
     const q = parseOrThrow(querySchema, query);
     return { data: await this.curriculum.get(me.accountId, q.gradeId, q.includeMaterials) };
+  }
+
+  @Get('search')
+  @ApiOperation({
+    summary: 'Search the curriculum, from grade to lesson',
+    description:
+      'Every grade, subject, master, main, unit and lesson of the student\'s country whose name has all the words of `q` (capital letters, accents and ' +
+      `word order do not matter). Without \`type\`: the ${RESULTS_PER_LEVEL} best matches of each level and its total. With \`type\`: that level only, in pages. Best ` +
+      'match first, then the grade the student is on (as `GET /curriculum` opens), then the curriculum\'s order. Nothing found: `groups` is empty. ' +
+      'Micro lessons are not searched.',
+  })
+  @ApiQuery({ name: 'q', description: '1 to 100 characters', example: 'mat' })
+  @ApiQuery({ name: 'type', required: false, enum: SEARCH_LEVELS, description: 'Only this level ("see all")' })
+  @ApiQuery({ name: 'page', required: false, type: 'integer', description: 'With `type`: from 1 (default)' })
+  @ApiQuery({ name: 'perPage', required: false, type: 'integer', description: 'With `type`: 1 to 50, default 10' })
+  @ApiData(200, 'What was found', curriculumSearchSchema, curriculumSearchExample)
+  @ApiErrors([
+    [404, 'NOT_FOUND', 'No country on the profile'],
+    [422, 'VALIDATION_FAILED', '`q` empty or too long, an unknown `type`, a wrong page'],
+  ])
+  async search(@Query() query: Record<string, string>, @CurrentPrincipal() me: AppPrincipal) {
+    return { data: await this.searches.search(me.accountId, parseOrThrow(curriculumSearchQuery, query)) };
   }
 }

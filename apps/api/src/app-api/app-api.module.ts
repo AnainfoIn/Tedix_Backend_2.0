@@ -27,6 +27,7 @@ import { LessonController } from './lesson/lesson.controller';
 import { LessonService } from './lesson/lesson.service';
 import { XpService } from './xp/xp.service';
 import { CurriculumController } from './curriculum/curriculum.controller';
+import { CurriculumSearchService } from './curriculum/curriculum-search.service';
 import { CurriculumService } from './curriculum/curriculum.service';
 import { AccountDeletionService } from './account/account-deletion.service';
 import { AccountController, EmailChangeLinkController } from './account/account.controller';
@@ -165,6 +166,7 @@ import { CompetitionPrizesController, MonthlyPrizesController } from './prizes/p
     CompetitionPrizesService,
     MonthlyPrizesService,
     CurriculumService,
+    CurriculumSearchService,
     GuestAccountsRepository,
     GuestDefaultsService,
     GuestCleanupService,

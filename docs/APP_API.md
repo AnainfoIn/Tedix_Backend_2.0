@@ -169,6 +169,24 @@ screen) → email opens `{APP_WEB_URL}/CreateNewPassword?token=pr_...` → `POST
    Grade 9 student picks a Grade 12 unit). The account grade stays as it is.
 5. Start a lesson: `POST /lessons/{lessonId}/sessions` (below). Only lessons of the student's country.
 
+### Search (the magnifier on Home)
+
+`GET /curriculum/search?q=&type=&page=&perPage=`: the names of every grade, subject, master, main, unit and lesson of the student's
+country (from the profile, never from the request; all its grades). Guests too. Micro lessons are not searched.
+
+- **Match**: every word of `q` (1 to 100 characters, so "9" finds Grade 9) is in the item's own name; capital letters, accents and
+  word order do not matter ("multimi" finds "Mulțimi").
+- **Answer**: `{ query, total, groups: [{ type, total, page, perPage, hasMore, items }] }`, the groups from grade to lesson, without the
+  empty ones; nothing found is `groups: []`, not an error. Without `type` each group has its 3 best matches; "see all" is the same
+  call with `type` (`page`, `perPage` up to 50).
+- **Item**: `id`, `name`, `path` (`{ id, name }` of each level above, `null` for the others) and, for lessons, `playable` (as in
+  `GET /curriculum`; `false`: no exercises yet).
+- **Order in a group**: the exact name, names that start with the text, names with a word that starts with it, the others; then the grade
+  `GET /curriculum` opens by default; then the curriculum's order. A subject taught in several grades is one result per grade.
+- **What a tap can do**: a grade to a main: open the curriculum there; a unit: `PUT /me/unit` (not for guests); a lesson: its `path.unit`,
+  then start it. Search while typing with a short wait (about 300 ms) and drop answers of an older text.
+- No DB change: it reads the curriculum tables as they are.
+
 ## Streak and daily goal
 
 The profile's "Your streak" screen (the flame). No DB change: the days come from the completed sessions themselves.
