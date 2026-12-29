@@ -18,10 +18,13 @@ describe('app API building blocks', () => {
   it('applies the app password rules', () => {
     expect(passwordProblems('Tedix2026')).toEqual([]);
     expect(passwordProblems('short1A')).toEqual(['Password must be at least 8 characters']);
-    expect(passwordProblems('lowercase1')).toEqual(['Password must contain at least one uppercase letter']);
+    expect(passwordProblems('lowercase1')).toEqual([]); // uppercase is optional
+    expect(passwordProblems('UPPERCASE1')).toEqual([]);
+    expect(passwordProblems('12345678')).toEqual(['Password must contain at least one letter']);
+    expect(passwordProblems('1234567!')).toEqual(['Password must contain at least one letter']);
     expect(passwordProblems('NoNumbersHere')).toEqual(['Password must contain at least one number']);
     expect(passwordProblems(' Tedix2026')).toEqual(['Password must not start or end with a space']);
-    expect(passwordProblems('Ăăăăăă1x')).toEqual([]); // non-Latin uppercase counts
+    expect(passwordProblems('ășțîâăă1')).toEqual([]); // letters of any alphabet count
     expect(passwordProblems('A1' + 'é'.repeat(36))).toEqual(['Password is too long (at most 72 characters)']); // 74 bytes
     expect(passwordProblems('Maria2024!', 'maria@tedix.test')).toEqual(['Password must not contain your email address']);
     expect(passwordProblems('Ana2024!xy', 'ana@tedix.test')).toEqual([]); // short local parts are not checked

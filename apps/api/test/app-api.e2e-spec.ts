@@ -188,11 +188,11 @@ describeDb('app API (e2e)', () => {
     const bad = await api().post('/api/v1/signup/start').send({ email: 'not-an-email', password: 'short', passwordConfirmation: 'other' }).expect(422);
     expect(bad.body.code).toBe('VALIDATION_FAILED');
     expect(bad.body.errors.email).toEqual(['Enter a valid email address']);
-    expect(bad.body.errors.password).toEqual(
-      expect.arrayContaining(['Password must be at least 8 characters', 'Password must contain at least one uppercase letter', 'Password must contain at least one number']),
-    );
+    expect(bad.body.errors.password).toEqual(['Password must be at least 8 characters', 'Password must contain at least one number']);
     expect(bad.body.errors.passwordConfirmation).toEqual(["Passwords don't match"]);
 
+    const digits = await api().post('/api/v1/signup/start').send({ email: 'digits@tedix.test', password: '12345678', passwordConfirmation: '12345678' }).expect(422);
+    expect(digits.body.errors.password).toEqual(['Password must contain at least one letter']);
     const own = await api().post('/api/v1/signup/start').send({ email: 'maria.ionescu@tedix.test', password: 'Maria.Ionescu1', passwordConfirmation: 'Maria.Ionescu1' }).expect(422);
     expect(own.body.errors.password).toEqual(['Password must not contain your email address']);
     const empty = await api().post('/api/v1/signup/start').send({}).expect(422);
@@ -379,6 +379,11 @@ describeDb('app API (e2e)', () => {
     expect(await one(`SELECT COUNT(*)::int AS n FROM bx_block_educational_gamification_accounts_event_points WHERE account_id = ${id}`)).toEqual({ n: 1 });
   });
 
+  it('signs up and in with a password without an uppercase letter', async () => {
+    await signUpVerified('mica@tedix.test', 'parola2026');
+    await api().post('/api/v1/auth/login').send({ email: 'mica@tedix.test', password: 'parola2026' }).expect(200);
+  });
+
   it('rejects missing, forged and admin tokens on protected routes', async () => {
     expect((await api().get('/api/v1/auth/me').expect(401)).body).toEqual({ statusCode: 401, code: 'ACCESS_TOKEN_INVALID', message: expect.any(String) });
     await api().get('/api/v1/auth/me').set(bearer('not.a.jwt')).expect(401);
@@ -484,15 +489,18 @@ describeDb('app API (e2e)', () => {
 
     const weak = await api().post('/api/v1/auth/password/reset').send({ token, password: 'weak', passwordConfirmation: 'weak' }).expect(422);
     expect(weak.body.errors.password).toEqual(expect.arrayContaining(['Password must be at least 8 characters']));
+    const digits = await api().post('/api/v1/auth/password/reset').send({ token, password: '12345678', passwordConfirmation: '12345678' }).expect(422);
+    expect(digits.body.errors.password).toEqual(['Password must contain at least one letter']);
     await api().post('/api/v1/auth/password/reset').send({ token, password: 'Fresh2026', passwordConfirmation: 'Other2026' }).expect(422);
     expect((await api().post('/api/v1/auth/password/reset').send({ token, password: 'Tedix2026', passwordConfirmation: 'Tedix2026' }).expect(422)).body.code).toBe('SAME_PASSWORD');
-    await api().post('/api/v1/auth/password/reset').send({ token, password: 'Fresh2026', passwordConfirmation: 'Fresh2026' }).expect(200);
+    await api().post('/api/v1/auth/password/reset').send({ token, password: 'fresh2026', passwordConfirmation: 'fresh2026' }).expect(200);
 
     expect((await api().post('/api/v1/auth/password/reset').send({ token, password: 'Again2026', passwordConfirmation: 'Again2026' }).expect(400)).body.code).toBe('TOKEN_ALREADY_USED');
     await api().get('/api/v1/auth/me').set(bearer(session.accessToken)).expect(401);
     await api().post('/api/v1/auth/refresh').send({ refreshToken: session.refreshToken }).expect(401);
     await api().post('/api/v1/auth/login').send({ email, password: 'Tedix2026' }).expect(401);
-    await api().post('/api/v1/auth/login').send({ email, password: 'Fresh2026' }).expect(200);
+    await api().post('/api/v1/auth/login').send({ email, password: 'Fresh2026' }).expect(401); // upper and lower case still differ
+    await api().post('/api/v1/auth/login').send({ email, password: 'fresh2026' }).expect(200);
     expect(await one(`SELECT password_source FROM accounts WHERE email = '${email}'`)).toEqual({ password_source: 'user_set' });
   });
 
