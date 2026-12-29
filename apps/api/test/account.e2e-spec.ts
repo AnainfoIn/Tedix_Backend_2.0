@@ -276,20 +276,21 @@ describeDb('Account editing (e2e)', () => {
     const s1 = await login('eli@tedix.test');
     const other = await login('eli@tedix.test');
     const eli = as(s1.accessToken);
-    expect((await eli.post('/me/password', { currentPassword: 'nope', password: 'Better2026', passwordConfirmation: 'Better2026' }).expect(422)).body.errors.currentPassword).toBeDefined();
+    expect((await eli.post('/me/password', { currentPassword: 'nope', password: 'better2026', passwordConfirmation: 'better2026' }).expect(422)).body.errors.currentPassword).toBeDefined();
     expect((await eli.post('/me/password', { currentPassword: 'secret123', password: 'weak', passwordConfirmation: 'weak' }).expect(422)).body.errors.password).toBeDefined();
-    expect((await eli.post('/me/password', { currentPassword: 'secret123', password: 'Better2026', passwordConfirmation: 'Other2026' }).expect(422)).body.errors.passwordConfirmation).toBeDefined();
-    const fresh = (await eli.post('/me/password', { currentPassword: 'secret123', password: 'Better2026', passwordConfirmation: 'Better2026' }).expect(200)).body.data;
+    expect((await eli.post('/me/password', { currentPassword: 'secret123', password: 'better2026', passwordConfirmation: 'Other2026' }).expect(422)).body.errors.passwordConfirmation).toBeDefined();
+    expect((await eli.post('/me/password', { currentPassword: 'secret123', password: '12345678', passwordConfirmation: '12345678' }).expect(422)).body.errors.password).toEqual(['Password must contain at least one letter']);
+    const fresh = (await eli.post('/me/password', { currentPassword: 'secret123', password: 'better2026', passwordConfirmation: 'better2026' }).expect(200)).body.data;
     expect(fresh.accessToken).toBeDefined();
     expect((await eli.get('/me')).status).toBe(401); // the old access token
     expect((await http().post('/api/v1/auth/refresh').send({ refreshToken: other.refreshToken })).status).toBe(401);
     await as(fresh.accessToken).get('/me').expect(200);
-    await login('eli@tedix.test', 'Better2026');
+    await login('eli@tedix.test', 'better2026');
     expect(lastMail('eli@tedix.test')!.subject).toBe('Your Tedix password was changed');
-    expect((await as(fresh.accessToken).post('/me/password', { currentPassword: 'Better2026', password: 'Better2026', passwordConfirmation: 'Better2026' }).expect(422)).body.code).toBe('SAME_PASSWORD');
+    expect((await as(fresh.accessToken).post('/me/password', { currentPassword: 'better2026', password: 'better2026', passwordConfirmation: 'better2026' }).expect(422)).body.code).toBe('SAME_PASSWORD');
 
     for (let i = 0; i < 5; i++) await as(fresh.accessToken).post('/me/password', { currentPassword: `bad${i}`, password: 'Next2026A', passwordConfirmation: 'Next2026A' }).expect(422);
-    expect((await as(fresh.accessToken).post('/me/password', { currentPassword: 'Better2026', password: 'Next2026A', passwordConfirmation: 'Next2026A' }).expect(429)).body.code).toBe('RATE_LIMITED');
+    expect((await as(fresh.accessToken).post('/me/password', { currentPassword: 'better2026', password: 'Next2026A', passwordConfirmation: 'Next2026A' }).expect(429)).body.code).toBe('RATE_LIMITED');
   });
 
   // ------------------------------------------------------------------ deletion

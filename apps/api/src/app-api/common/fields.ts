@@ -7,7 +7,7 @@ export const PASSWORD_MIN = 8;
 /** bcrypt only uses the first 72 bytes; longer passwords would be silently cut. */
 export const PASSWORD_MAX_BYTES = 72;
 export const PASSWORD_RULES =
-  'At least 8 characters with one uppercase letter and one number; no spaces at the start or end; must not contain your email address.';
+  'At least 8 characters with one letter (uppercase or lowercase) and one number; no spaces at the start or end; must not contain your email address.';
 
 export const normalizeEmail = (value: string) => value.trim().toLowerCase();
 
@@ -26,7 +26,7 @@ export function passwordProblems(password: string, email?: string | null): strin
   const problems: string[] = [];
   if (password.length < PASSWORD_MIN) problems.push(`Password must be at least ${PASSWORD_MIN} characters`);
   if (Buffer.byteLength(password, 'utf8') > PASSWORD_MAX_BYTES) problems.push(`Password is too long (at most ${PASSWORD_MAX_BYTES} characters)`);
-  if (!/\p{Lu}/u.test(password)) problems.push('Password must contain at least one uppercase letter');
+  if (!/\p{L}/u.test(password)) problems.push('Password must contain at least one letter');
   if (!/\d/.test(password)) problems.push('Password must contain at least one number');
   if (password !== password.trim()) problems.push('Password must not start or end with a space');
   const mail = (email ?? '').trim().toLowerCase();
