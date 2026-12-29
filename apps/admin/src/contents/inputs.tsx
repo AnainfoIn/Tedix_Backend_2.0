@@ -106,3 +106,18 @@ export function MaterialInputs() {
     </>
   );
 }
+
+/** Units: the optional picture behind the unit's lesson list in the app (a phone screen). */
+export function BackgroundImageInput() {
+  return (
+    <ImageInput
+      source="backgroundImage"
+      label="Background image"
+      accept={{ 'image/jpeg': ['.jpg', '.jpeg'], 'image/png': ['.png'] }}
+      maxSize={5 * 1024 * 1024}
+      helperText="Optional: shown behind the unit's lessons in the app. Portrait JPEG or PNG for a phone screen (9:16), best 1080 × 1920 pixels, at least 720 × 1280, up to 5 MB."
+    >
+      <ImageField source="src" title="title" />
+    </ImageInput>
+  );
+}

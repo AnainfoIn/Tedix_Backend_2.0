@@ -36,6 +36,7 @@ const curriculumSchema = z.object({
             level.extend({
               units: z.array(
                 level.extend({
+                  backgroundImage: z.string().nullable().meta({ description: 'Portrait picture (9:16) for behind the lesson list of this unit; null: keep the normal background' }),
                   lessons: z.array(
                     level.extend({
                       microLessonCount: z.number().int(),
@@ -67,7 +68,7 @@ export class CurriculumController {
   @ApiOperation({
     summary: 'The curriculum of a grade',
     description:
-      'Grade > subjects > masters > mains > units > lessons, each level in position order (subjects by name), with an image, and with ' +
+      'Grade > subjects > masters > mains > units > lessons, each level in position order (subjects by name), with an image (a unit also with an optional `backgroundImage`), and with ' +
       '`includeMaterials=true` its cheatsheet, summary PDF and summary video (Materials section). Each lesson has its progress and whether it can ' +
       'be played. `selected` points at the current unit (GET /me/unit). Default grade: the student\'s; another grade must be of the same country.',
   })

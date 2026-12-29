@@ -13,12 +13,13 @@ import { LevelKey, SINGULAR } from './dialogs';
 import { LevelLanguageTabs, LevelTranslation, useLevelLanguages } from './LevelLanguages';
 
 type Rec = Record<string, any>;
-type FileKey = 'image' | 'cheatsheetPdf' | 'summaryPdf' | 'summaryVideo';
-const FILES: Array<{ key: FileKey; label: string; accept: string; removable: boolean }> = [
+type FileKey = 'image' | 'cheatsheetPdf' | 'summaryPdf' | 'summaryVideo' | 'backgroundImage';
+const FILES: Array<{ key: FileKey; label: string; accept: string; removable: boolean; hint?: string; only?: LevelKey }> = [
   { key: 'image', label: 'Display icon', accept: 'image/png,image/jpeg', removable: false },
   { key: 'cheatsheetPdf', label: 'Cheatsheet (PDF)', accept: 'application/pdf', removable: true },
   { key: 'summaryPdf', label: 'Summary (PDF)', accept: 'application/pdf', removable: true },
   { key: 'summaryVideo', label: 'Summary (video)', accept: 'video/mp4,video/3gpp,video/x-flv', removable: true },
+  { key: 'backgroundImage', label: 'Background image', accept: 'image/png,image/jpeg', removable: true, hint: 'Portrait, best 1080 × 1920 pixels', only: 'units' },
 ];
 const ORDERED: Record<LevelKey, boolean> = { grades: true, subjects: false, masters: true, mains: true, units: true, lessons: true };
 const CHILD: Record<LevelKey, string> = { grades: 'subject', subjects: 'master', masters: 'main', mains: 'unit', units: 'lesson', lessons: 'micro lesson' };
@@ -155,6 +156,7 @@ export function EditPanel(props: {
   };
 
   const child = CHILD[level];
+  const fileCards = FILES.filter((f) => !f.only || f.only === level);
   const where = props.parentName ? ` in ${props.parentName}` : '';
   return (
     <Box component="section" aria-label={`Selected ${SINGULAR[level].toLowerCase()}`}
@@ -192,7 +194,7 @@ export function EditPanel(props: {
       {!record && !error && <CircularProgress size={20} />}
       {lang == null && record && (
         <>
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(240px, 1.6fr) repeat(4, minmax(0, 1fr))' }, gap: 1.5, alignItems: 'start' }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: `minmax(240px, 1.6fr) repeat(${fileCards.length}, minmax(0, 1fr))` }, gap: 1.5, alignItems: 'start' }}>
             <Stack spacing={1.5}>
               <TextField label="Name" value={name} onChange={(e) => setName(e.target.value)} disabled={!props.canEdit} fullWidth
                 error={!!error?.fields.name} helperText={error?.fields.name} />
@@ -208,8 +210,8 @@ export function EditPanel(props: {
                 <Typography sx={{ fontSize: 12, color: C.muted }}>Taught in {record.gradeNames.join(', ')}. Change the grades under More settings.</Typography>
               )}
             </Stack>
-            {FILES.map((f) => (
-              <FileCard key={f.key} label={f.label} accept={f.accept} current={record[f.key]} staged={files[f.key]} removable={f.removable}
+            {fileCards.map((f) => (
+              <FileCard key={f.key} label={f.label} hint={f.hint} accept={f.accept} current={record[f.key]} staged={files[f.key]} removable={f.removable}
                 disabled={!props.canEdit} error={error?.fields[f.key]}
                 onPick={(file) => setFiles((s) => ({ ...s, [f.key]: file }))}
                 onUndo={() => setFiles((s) => { const n = { ...s }; delete n[f.key]; return n; })} />
@@ -233,7 +235,7 @@ export function EditPanel(props: {
 }
 
 function FileCard(props: {
-  label: string; accept: string; current?: { url?: string; filename?: string; byteSize?: number } | null; staged?: File | null;
+  label: string; hint?: string; accept: string; current?: { url?: string; filename?: string; byteSize?: number } | null; staged?: File | null;
   removable: boolean; disabled: boolean; error?: string; onPick: (f: File | null) => void; onUndo: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -271,6 +273,7 @@ function FileCard(props: {
       ) : (
         <MuiLink component="button" onClick={() => input.current?.click()} sx={{ fontSize: 13, fontWeight: 600, alignSelf: 'flex-start' }}>Upload</MuiLink>
       )}
+      {props.hint && !solid && !removing && <Typography sx={{ fontSize: 12, color: C.muted }}>{props.hint}</Typography>}
       {props.error && <Typography sx={{ fontSize: 12, color: '#d32f2f' }}>{props.error}</Typography>}
       <input ref={input} hidden type="file" accept={props.accept} onChange={(e) => { const f = e.target.files?.[0]; if (f) props.onPick(f); e.target.value = ''; }} />
     </Box>

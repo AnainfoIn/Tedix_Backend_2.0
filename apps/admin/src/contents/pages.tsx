@@ -13,7 +13,7 @@ import {
   useDataProvider, useNotify, useRecordContext, useRefresh,
 } from 'react-admin';
 import { Link } from 'react-router-dom';
-import { CascadePickers, GradesPicker, MaterialInputs } from './inputs';
+import { BackgroundImageInput, CascadePickers, GradesPicker, MaterialInputs } from './inputs';
 import { ANCESTORS, FIELD_LABEL, FIELD_LEVEL, IdField, Level, LevelKey, LEVELS } from './levels';
 
 type Rec = Record<string, any>;
@@ -123,13 +123,13 @@ function FileLink({ source, label }: { source: string; label: string }) {
   );
 }
 
-function Icon() {
+function Picture({ source, label, width, height }: { source: string; label: string; width: number; height: number }) {
   const record = useRecordContext<Rec>();
-  const image = record?.image;
+  const image = record?.[source];
   return (
-    <Labeled label="Display icon">
+    <Labeled label={label}>
       {image?.url ? (
-        <Box component="img" src={image.url} alt={image.filename} sx={{ width: 60, height: 60, objectFit: 'cover', borderRadius: 1 }} />
+        <Box component="img" src={image.url} alt={image.filename} sx={{ width, height, objectFit: 'cover', borderRadius: 1 }} />
       ) : (
         <Typography variant="body2" color="text.secondary">{image ? `${image.filename} (storage not connected)` : 'None'}</Typography>
       )}
@@ -288,10 +288,11 @@ export function makeShow(level: Level) {
             <CardContent>
               <Typography variant="h6" sx={{ mb: 1 }}>{level.singular} materials</Typography>
               <Stack direction={{ xs: 'column', md: 'row' }} spacing={4}>
-                <Icon />
+                <Picture source="image" label="Display icon" width={60} height={60} />
                 <FileLink source="cheatsheetPdf" label="Cheatsheet (PDF)" />
                 <FileLink source="summaryPdf" label="Summary (PDF)" />
                 <FileLink source="summaryVideo" label="Summary (video)" />
+                {level.key === 'units' && <Picture source="backgroundImage" label="Background image" width={90} height={160} />}
               </Stack>
             </CardContent>
           </Card>
@@ -340,6 +341,7 @@ function LevelFields({ level }: { level: Level }) {
         <Box sx={{ width: '100%', mt: 2 }}>
           <Typography variant="h6">{level.singular} materials</Typography>
           <MaterialInputs />
+          {level.key === 'units' && <BackgroundImageInput />}
         </Box>
       )}
     </>

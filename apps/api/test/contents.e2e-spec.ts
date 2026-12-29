@@ -23,6 +23,15 @@ const CONTENT_TABLES = [
   'active_storage_attachments', 'bx_block_profile_micro_lessons',
 ];
 
+/** The header of a PNG of this size: what the size check reads. */
+const png = (width: number, height: number) => {
+  const b = Buffer.alloc(33);
+  b.writeUInt32BE(0x89504e47, 0);
+  b.writeUInt32BE(width, 16);
+  b.writeUInt32BE(height, 20);
+  return b;
+};
+
 const runSql = async (prisma: PrismaClient, file: string) => {
   const ddl = readFileSync(file, 'utf8');
   for (const statement of ddl.replace(/--.*$/gm, '').split(';').map((s) => s.trim()).filter(Boolean)) {
@@ -187,6 +196,35 @@ describeDb('contents admin API (e2e)', () => {
     expect(store.files.has(blob!.key)).toBe(true);
     await api().put(`/units/${ids.unit}`, { removeCheatsheetPdf: true }).expect(200);
     expect(store.files.has(blob!.key)).toBe(false);
+  });
+
+  it('stores, replaces and removes the optional background image of a unit: portrait, phone size', async () => {
+    const upload = (file: Buffer, contentType = 'image/png', path = `/units/${ids.unit}`) =>
+      api().upload('put', path).attach('backgroundImage', file, { filename: 'bg.png', contentType });
+    expect((await api().get(`/units/${ids.unit}`).expect(200)).body.data.backgroundImage).toBeNull();
+    const message = async (file: Buffer, contentType?: string) => (await upload(file, contentType).expect(422)).body.errors.backgroundImage[0];
+    expect(await message(png(1920, 1080))).toBe('Background image must be a portrait image of at least 720×1280 pixels. Uploaded image: 1920×1080 pixels');
+    expect(await message(png(360, 640))).toMatch(/at least 720×1280/);
+    expect(await message(Buffer.from('not a picture'))).toMatch(/could not be processed/);
+    expect(await message(png(1080, 1920), 'image/gif')).toMatch(/valid image format/);
+
+    const before = store.files.size;
+    const icon = (await api().get(`/units/${ids.unit}`)).body.data.image;
+    const saved = (await upload(png(1080, 1920)).expect(200)).body.data;
+    expect(saved.backgroundImage).toMatchObject({ filename: 'bg.png', contentType: 'image/png' });
+    expect(saved.image).toEqual(icon); // the display icon is another file
+    const second = (await upload(png(720, 1280)).expect(200)).body.data.backgroundImage;
+    expect(second.id).not.toBe(saved.backgroundImage.id);
+    expect(store.files.size).toBe(before + 1); // replaced, not added
+    // A change of the name alone keeps it; removeBackgroundImage takes it away.
+    expect((await api().put(`/units/${ids.unit}`, { name: 'Linear equations' }).expect(200)).body.data.backgroundImage.id).toBe(second.id);
+    expect((await api().put(`/units/${ids.unit}`, { removeBackgroundImage: true }).expect(200)).body.data.backgroundImage).toBeNull();
+    expect(store.files.size).toBe(before);
+
+    // Units only.
+    const lesson = (await upload(png(1080, 1920), 'image/png', `/lessons/${ids.l1}`).expect(200)).body.data;
+    expect(lesson).not.toHaveProperty('backgroundImage');
+    expect(store.files.size).toBe(before);
   });
 
   it('refuses to delete while something depends on it', async () => {

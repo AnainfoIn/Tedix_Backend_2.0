@@ -107,6 +107,7 @@ export class CurriculumService {
                   .filter((u) => key(u.main_id) === key(mn.id))
                   .map((u) => ({
                     ...level('unit', u),
+                    backgroundImage: files.get(`unit:${u.id}`)?.background_image ?? null,
                     lessons: lessons
                       .filter((l) => key(l.unit_id) === key(u.id))
                       .map((l) => ({
@@ -122,7 +123,7 @@ export class CurriculumService {
     };
   }
 
-  /** Signed links of each level's image and, when asked, its materials (Rails: image + cheatsheet, summary PDF, summary video). */
+  /** Signed links of each level's image, a unit's background image and, when asked, its materials (Rails: image + cheatsheet, summary PDF, summary video). */
   private async files(levels: Record<keyof typeof RECORD, Row[]>, includeMaterials: boolean) {
     const names = includeMaterials ? ['image', ...MATERIALS] : ['image'];
     const out = new Map<string, Record<string, string | null>>();
@@ -130,7 +131,7 @@ export class CurriculumService {
       (Object.keys(levels) as Array<keyof typeof RECORD>).map(async (kind) => {
         const rows = levels[kind];
         if (!rows.length) return;
-        const found = await this.storage.filesForMany(RECORD[kind], rows.map((r) => BigInt(r.id)), names);
+        const found = await this.storage.filesForMany(RECORD[kind], rows.map((r) => BigInt(r.id)), kind === 'unit' ? [...names, 'background_image'] : names);
         for (const [id, byName] of found) {
           out.set(`${kind}:${id}`, Object.fromEntries(Object.entries(byName).map(([n, f]) => [n, f?.url ?? null])));
         }

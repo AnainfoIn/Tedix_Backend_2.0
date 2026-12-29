@@ -161,6 +161,10 @@ screen) → email opens `{APP_WEB_URL}/CreateNewPassword?token=pr_...` → `POST
    account grade), images, and with `includeMaterials=true` each level's cheatsheet, summary PDF and
    summary video (Materials section). `selected` points at the current unit. Per lesson: `playable`,
    `microLessonCount` and `progress` (`opened`, `completion`, `accuracy`, `status`, `activeSessionId`).
+   Each unit also has `backgroundImage`: a link, or `null` (optional; Admin › Curriculum › Unit › Background image). When there
+   is one, show it behind the unit's lesson list, filling the area without stretching (CSS `cover`, centred); with `null` keep the
+   normal background. It is a portrait JPG or PNG for a phone screen: 9:16, best 1080 × 1920 pixels, at least 720 × 1280, up to
+   5 MB. No DB change: it is a file of the unit, like its icon.
 4. `PUT /me/unit` `{ unitId }` when the student picks another unit: any grade of their country (e.g. a
    Grade 9 student picks a Grade 12 unit). The account grade stays as it is.
 5. Start a lesson: `POST /lessons/{lessonId}/sessions` (below). Only lessons of the student's country.
