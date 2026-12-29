@@ -1,3 +1,5 @@
+import { createServer } from 'http';
+import type { AddressInfo } from 'net';
 import { MemoryObjectStore, MissingObjectStore, objectStoreFromEnv, S3ObjectStore, s3SettingsFromEnv } from './object-store';
 
 const garage = {
@@ -54,5 +56,57 @@ describe('objectStoreFromEnv', () => {
     expect(url.startsWith('https://storage.anainfo.ai/tedix-dev/abc123?')).toBe(true);
     expect(url).toContain('X-Amz-Credential=GKtest%2F');
     expect(url).toContain('us-east-1');
+  });
+});
+
+describe('reading, looking for and listing files', () => {
+  const files = ['here', 'variants/here/1', 'variants/here/2'];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, 'http://x');
+    const key = url.pathname.replace(/^\/b\/?/, '');
+    if (key === 'slow') return;
+    if (!key) {
+      // Two pages of one file each.
+      const at = Number(url.searchParams.get('continuation-token') ?? 0);
+      const found = files.filter((f) => f.startsWith(url.searchParams.get('prefix')!));
+      const more = at + 1 < found.length;
+      return void res.end(`<?xml version="1.0"?><ListBucketResult><IsTruncated>${more}</IsTruncated>${more ? `<NextContinuationToken>${at + 1}</NextContinuationToken>` : ''}${found[at] ? `<Contents><Key>${found[at]}</Key></Contents>` : ''}</ListBucketResult>`);
+    }
+    if (files.includes(key)) return void res.end(Buffer.from([1, 2, 255]));
+    const code = key === 'gone' ? 'NoSuchKey' : 'AccessDenied';
+    res.writeHead(code === 'NoSuchKey' ? 404 : 403, { 'Content-Type': 'application/xml' }).end(req.method === 'HEAD' ? undefined : `<?xml version="1.0"?><Error><Code>${code}</Code><Message>x</Message></Error>`);
+  });
+  let store: S3ObjectStore;
+  beforeAll(async () => {
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    store = new S3ObjectStore({ bucket: 'b', endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, region: 'x', accessKeyId: 'k', secretAccessKey: 's', forcePathStyle: true });
+  });
+  afterAll(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+
+  it('gives the bytes, null when the file is not there, and does not hide other errors', async () => {
+    expect(await store.get('here')).toEqual(Buffer.from([1, 2, 255]));
+    expect(await store.get('gone')).toBeNull();
+    await expect(store.get('other')).rejects.toThrow();
+  });
+
+  it('says whether a file is there; "not allowed" is no answer', async () => {
+    expect([await store.exists('here'), await store.exists('gone')]).toEqual([true, false]);
+    await expect(store.exists('other')).rejects.toBeDefined();
+    await expect(new MissingObjectStore().exists()).rejects.toThrow('not configured');
+  });
+
+  it('lists every page of a prefix', async () => {
+    expect(await store.list('variants/here/')).toEqual(['variants/here/1', 'variants/here/2']);
+    expect(await store.list('variants/gone/')).toEqual([]);
+  });
+
+  it('gives up on a storage that does not answer', async () => {
+    const at = Date.now();
+    await expect(store.put('slow', Buffer.from('x'), 'image/png', 'x.png', 300)).rejects.toThrow();
+    await expect(store.exists('slow', 300)).rejects.toThrow();
+    expect(Date.now() - at).toBeLessThan(3000);
   });
 });

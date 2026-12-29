@@ -1,9 +1,9 @@
 import DownloadIcon from '@mui/icons-material/GetApp';
-import { Box, Chip, LinearProgress, Link as MuiLink, Rating as MuiRating, Stack, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material';
+import { Box, Button as MuiButton, Chip, LinearProgress, Link as MuiLink, Rating as MuiRating, Stack, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material';
 import { ReactElement, ReactNode, useEffect, useState } from 'react';
 import {
-  AutocompleteInput, Button, Datagrid, DateInput, downloadCSV, FilterButton, FunctionField, List, ReferenceInput, SearchInput, SelectInput, Show, TopToolbar,
-  useCanAccess, useListContext, useNotify, useRecordContext, useResourceContext, useUpdate,
+  AutocompleteInput, Button, Confirm, Datagrid, DateInput, downloadCSV, FilterButton, FunctionField, List, ReferenceInput, SearchInput, SelectInput, Show, TopToolbar,
+  useCanAccess, useListContext, useNotify, useRecordContext, useRefresh, useResourceContext, useUpdate,
 } from 'react-admin';
 import { Link } from 'react-router-dom';
 import { apiFetch } from '../../api';
@@ -14,7 +14,8 @@ import { EXERCISE_REASONS, SUMMARY_REASONS } from '../../../../api/src/app-api/s
 /**
  * Student Feedback: what students send from the app, newest first: problem reports, free-text feedback, ratings and shares,
  * from all six flows. The same layout for all four: who, which flow and activity, what, when. What a student sent is never
- * edited here: reports have a status, reports and feedback can be deleted, ratings and shares are read-only.
+ * edited here: reports have a status, reports and feedback can be deleted, ratings and
+ * shares are read-only, except that the public image of a share can be removed.
  */
 
 type Kind = 'report_problems' | 'feedback' | 'ratings' | 'share_records';
@@ -81,6 +82,49 @@ const Status = ({ value }: { value: unknown }) =>
   value ? <Chip size="small" color={STATUS_COLOR[String(value)]} label={nameOf(REPORT_STATUSES, value) ?? String(value)} /> : <Muted>—</Muted>;
 
 const shared = (r: Rec) => (r.shareRecordType === 0 ? 'Exercise' : r.shareRecordType === 1 ? 'Result' : null);
+/** The public address of a share's image, which this server also answers. */
+const imageUrl = (r: Rec) => `/api/v1/s/${r.imageCode}.jpg`;
+const Thumbnail = ({ r }: { r: Rec }) =>
+  r.imageCode ? <Box component="img" src={imageUrl(r)} alt="Shared image" loading="lazy" sx={{ width: 96, height: 54, objectFit: 'cover', borderRadius: 1, border: 1, borderColor: 'divider', display: 'block' }} /> : <Muted>—</Muted>;
+
+/** The image behind the public link of a share: seen here, opened, or removed when it should not be public. */
+function SharedImage({ r }: { r: Rec }) {
+  const { canAccess } = useCanAccess({ resource: 'share_records', action: 'edit' });
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const notify = useNotify();
+  const refresh = useRefresh();
+  if (!r.imageCode) return <Muted>No public image. The student shared it straight from the phone, or the image was removed.</Muted>;
+  const remove = async () => {
+    setBusy(true);
+    try {
+      const { data } = await apiFetch<{ data: { fileDeleted: boolean } }>(`/share_records/${r.id}/image`, { method: 'DELETE' });
+      if (data.fileDeleted) notify('Image removed. Its link no longer works.', { type: 'success' });
+      else notify('The link no longer works, but the storage has not deleted the file yet. The server will keep trying.', { type: 'warning' });
+      refresh();
+    } catch (e) {
+      notify((e as Error).message || 'The image was not removed', { type: 'error' });
+    } finally {
+      setBusy(false);
+      setAsking(false);
+    }
+  };
+  return (
+    <Stack spacing={1.5} alignItems="flex-start">
+      <Box component="img" src={imageUrl(r)} alt="Shared image" sx={{ maxWidth: '100%', maxHeight: 420, borderRadius: 1, border: 1, borderColor: 'divider' }} />
+      <Stack direction="row" spacing={1}>
+        <MuiButton size="small" variant="outlined" href={`/api/v1/s/${r.imageCode}`} target="_blank" rel="noopener">Open public page</MuiButton>
+        {canAccess && <MuiButton size="small" color="error" disabled={busy} onClick={() => setAsking(true)}>Remove image</MuiButton>}
+      </Stack>
+      <Confirm
+        isOpen={asking} loading={busy} title="Remove this image?" confirm="Remove" confirmColor="warning"
+        content="It is deleted for good and its link stops working everywhere it was posted. Social platforms may keep their own copy of the preview for a while. The share and its XP stay."
+        onConfirm={() => void remove()} onClose={() => setAsking(false)}
+      />
+    </Stack>
+  );
+}
+
 /** The Reason filter: a report's text holds the reason as written here. */
 const REASONS = [...new Set<string>([...Object.values(EXERCISE_REASONS), ...Object.values(SUMMARY_REASONS)])].map((name) => ({ id: name === 'Other' ? 'Other: ' : name, name }));
 
@@ -221,6 +265,7 @@ function InboxList({ kind }: { kind: Kind }) {
           )}
           {kind === 'ratings' && <FunctionField label="Stars" sortBy="rate" render={(r: Rec) => <Stars value={r.rate} />} />}
           {kind === 'share_records' && <FunctionField label="Shared" sortBy="shareRecordType" render={(r: Rec) => shared(r) ?? <Muted>—</Muted>} />}
+          {kind === 'share_records' && <FunctionField label="Image" sortable={false} render={(r: Rec) => <Thumbnail r={r} />} />}
           {kind === 'share_records' && <FunctionField label="XP given" sortBy="xp" render={(r: Rec) => (r.xp ? `+${r.xp}` : <Muted>None</Muted>)} />}
           {kind === 'report_problems' && <FunctionField label="Status" sortBy="status" render={(r: Rec) => <Status value={r.status} />} />}
         </Datagrid>
@@ -278,11 +323,14 @@ function InboxDetails() {
         ) : undefined}
       />
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '2fr 1fr' }, gap: 2, alignItems: 'start' }}>
+        <Box>
         <Section title={kind === 'report_problems' ? 'Reasons' : k.one}>
           {kind === 'ratings' && <Stars value={r.rate} />}
           {kind === 'share_records' && <Facts items={[['Shared', shared(r) ?? '—'], ['XP given', r.xp ? `+${r.xp}` : 'None']]} />}
           {k.text && <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{r[k.text] || <Muted>Empty</Muted>}</Typography>}
         </Section>
+        {kind === 'share_records' && <Section title="Shared image"><SharedImage r={r} /></Section>}
+        </Box>
         <Box>
           <Section title="Where">
             <Facts columns={1} items={[

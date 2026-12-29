@@ -14,6 +14,10 @@ import * as jwt from 'jsonwebtoken';
 import { join } from 'path';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
+import { MemoryObjectStore } from '../src/storage/object-store';
+import { StorageService } from '../src/storage/storage.service';
+import { ShareImageFilesService } from '../src/app-api/shares-and-feedback/share-image-files.service';
+import { ShareImagesService } from '../src/app-api/shares-and-feedback/share-images.service';
 import { RateLimiterService } from '../src/app-api/common/rate-limiter.service';
 import { setupApp } from '../src/setup-app';
 
@@ -168,6 +172,7 @@ describeDb('Reports, ratings, feedback and shares of the six flows (e2e)', () =>
     process.env.ADMIN_JWT_SECRET = 'test-secret-test-secret-test-secret';
     process.env.APP_JWT_SECRET = 'app-test-secret-app-test-secret-app-test-secret';
     process.env.APP_WEB_URL = 'https://app.tedix.test/';
+    process.env.API_PUBLIC_URL = 'https://api.tedix.test/';
     process.env.MAIL_TRANSPORT = 'memory';
     process.env.STORAGE_SERVICE = 'memory';
     // The consecutive Weekly Shadow rule from long ago (outside production a test can move its start).
@@ -523,5 +528,303 @@ describeDb('Reports, ratings, feedback and shares of the six flows (e2e)', () =>
     expect(await q(`SELECT 1 FROM ${REPORTS} WHERE user_id = ${dor.id} AND problem LIKE '%Dor%'`)).toEqual([]);
     expect((await q(`SELECT DISTINCT opinion_matter FROM feedback_records WHERE account_id = ${dor.id}`))).toEqual([{ opinion_matter: '[removed: account deleted]' }]);
     expect((await q(`SELECT rate FROM ratings WHERE account_id = ${dor.id} AND flow = 'weekly_challenge'`))).toEqual([{ rate: 5 }]);
+  });
+
+  // ------------------------------------------------------------------ share images (public links)
+
+  const jpg = (width = 1200, height = 630) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, height >> 8, height & 255, width >> 8, width & 255, 3]), Buffer.alloc(9), Buffer.from([0xff, 0xda]), Buffer.alloc(500, 1), Buffer.from([0xff, 0xd9])]);
+  /** What is still to be deleted from the storage. */
+  const pending = () => q(`SELECT a.record_id, a.name, b.key, b.metadata FROM active_storage_attachments a JOIN active_storage_blobs b ON b.id = a.blob_id WHERE a.record_type = 'ShareImageCleanup' ORDER BY a.id`);
+  const filesOf = () => app.get(ShareImageFilesService);
+  /** As if the next try were due. */
+  const makeDue = () => x(`UPDATE active_storage_blobs SET metadata = regexp_replace(metadata, '"nextTryAt":"[^"]*"', '"nextTryAt":"2000-01-01T00:00:00Z"') WHERE id IN (SELECT blob_id FROM active_storage_attachments WHERE record_type = 'ShareImageCleanup')`);
+  const until = async (done: () => Promise<boolean> | boolean) => {
+    for (let i = 0; i < 100 && !(await done()); i++) await new Promise((r) => setTimeout(r, 50));
+  };
+  const imageOf = async (p: Player, s: { flow: string; sessionId: number; exercises: number[] }, n: number) => {
+    const item = { ...at(s), type: 'EXERCISE_IMAGE', exerciseId: s.exercises[n] };
+    const r = await upload(p, item);
+    expect([r.status, r.body.code]).toEqual([201, undefined]);
+    return { item, key: String(r.body.data.shareUrl).split('/').pop()! };
+  };
+  const files = () => (app.get(StorageService).store as MemoryObjectStore).files;
+  const upload = (p: Player, item: object, image: Buffer | null = jpg()) => {
+    const r = http().post('/api/v1/share-images').set('Authorization', `Bearer ${p.token}`);
+    for (const [k, v] of Object.entries(item)) void r.field(k, String(v));
+    return image ? r.attach('image', image, { filename: 'x.svg', contentType: 'image/svg+xml' }) : r;
+  };
+  const pathOf = (url: string) => new URL(url).pathname;
+  const linked = (id: bigint) => q(`SELECT a.name, b.key FROM active_storage_attachments a JOIN active_storage_blobs b ON b.id = a.blob_id WHERE a.record_type = 'ShareImage' AND a.record_id = ${id} ORDER BY a.id`);
+
+  it.each(FLOW_LIST)('%s: an exercise image while playing, the result once finished: a public link each, no XP, no share', async (flow) => {
+    const eli = await login('eli');
+    const s = await open(eli, flow, 1);
+    const before = await totalXp(eli.id);
+    const image = { ...at(s), type: 'EXERCISE_IMAGE', exerciseId: s.exercises[0] };
+    const result = { ...at(s), type: 'RESULT' };
+    expect((await as(eli).get(`/share-images?${new URLSearchParams(image as never)}`)).body).toEqual({ data: null });
+    const a = await upload(eli, image);
+    expect([a.status, a.body.data]).toEqual([201, { shareUrl: expect.stringMatching(/\/api\/v1\/s\/[a-z0-9]{28}$/), imageUrl: `${a.body.data?.shareUrl}.jpg`, width: 1200, height: 630, created: true }]);
+    expect((await upload(eli, result)).body.code).toBe('SESSION_NOT_COMPLETED');
+    expect(await totalXp(eli.id)).toBe(before);
+    await s.finish();
+    const b = await upload(eli, result);
+    expect([b.status, b.body.data.shareUrl === a.body.data.shareUrl]).toEqual([201, false]);
+    expect((await as(eli).get(`/share-images?${new URLSearchParams(result as never)}`)).body.data).toEqual({ shareUrl: b.body.data.shareUrl, imageUrl: b.body.data.imageUrl, width: 1200, height: 630 });
+    expect((await q(`SELECT COUNT(*)::int AS n FROM share_records WHERE account_id = ${eli.id} AND flow = '${flow}' AND session_id = ${s.sessionId}`))[0].n).toBe(0);
+  });
+
+  it('never stores an item twice: sent again, or six at the same moment; the links are the same', async () => {
+    const bea = await login('bea');
+    const s = await open(bea, 'lesson', 2);
+    const item = { ...at(s), type: 'EXERCISE_IMAGE', exerciseId: s.exercises[0] };
+    const [filesBefore, blobsBefore] = [files().size, (await q('SELECT COUNT(*)::int AS n FROM active_storage_blobs'))[0].n];
+    const all = await Promise.all(Array.from({ length: 6 }, () => upload(bea, item)));
+    expect(all.map((r) => r.status).sort()).toEqual([200, 200, 200, 200, 200, 201]);
+    expect(new Set(all.map((r) => r.body.data.shareUrl)).size).toBe(1);
+    // Again, even with another picture or none: the first one stays.
+    for (const again of [await upload(bea, item, jpg(800, 800)), await upload(bea, item, null)]) {
+      expect([again.status, again.body.data]).toEqual([200, { ...all[0].body.data, created: false }]);
+    }
+    expect([files().size, (await q('SELECT COUNT(*)::int AS n FROM active_storage_blobs'))[0].n]).toEqual([filesBefore + 1, blobsBefore + 1]);
+    expect(await linked(bea.id)).toHaveLength(1);
+  });
+
+  it('refuses a guest, another student\'s session, wrong files and too many a day; a refused one leaves no file', async () => {
+    const [bea, cai] = [await login('bea'), await login('cai')];
+    const s = await open(bea, 'lesson', 2);
+    const item = { ...at(s), type: 'EXERCISE_IMAGE', exerciseId: s.exercises[1] };
+    const before = files().size;
+    const guest = await newGuest('g');
+    for (const r of [await upload(guest, item), await as(guest).get(`/share-images?${new URLSearchParams(item as never)}`)]) expect([r.status, r.body.code]).toEqual([403, 'ACCOUNT_REQUIRED']);
+    expect((await http().get('/api/v1/share-images')).status).toBe(401);
+    expect((await upload(cai, item)).status).toBe(404);
+    expect((await as(cai).get(`/share-images?${new URLSearchParams(item as never)}`)).body.data).toBeNull();
+    expect((await upload(bea, { ...item, exerciseId: ex[3][0] })).status).toBe(404);
+    for (const bad of [null, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), jpg(100, 630), jpg().subarray(0, 300)]) {
+      const r = await upload(bea, item, bad);
+      expect([r.status, r.body.code, Object.keys(r.body.errors)]).toEqual([422, 'VALIDATION_FAILED', ['image']]);
+    }
+    expect((await upload(bea, item, Buffer.concat([jpg(), Buffer.alloc(1024 * 1024)]))).status).toBe(413);
+    // The storage fails: nothing is saved, and the next try works.
+    const put = jest.spyOn(app.get(StorageService).store, 'put').mockRejectedValueOnce(new Error('storage down'));
+    expect((await upload(bea, item)).status).toBe(500);
+    put.mockRestore();
+    // It may have taken the file after all: looked for later, not now.
+    expect((await pending()).map((r: any) => [r.name.split(':')[0], JSON.parse(r.metadata).cleanup.attempts])).toEqual([['deleting', 0]]);
+    await filesOf().sweep();
+    expect(await pending()).toHaveLength(1);
+    await makeDue();
+    await filesOf().sweep();
+    expect(await pending()).toEqual([]);
+    // The database fails after the file is there: the file goes too.
+    const publish = jest.spyOn(app.get(ShareImagesService) as any, 'publish').mockRejectedValueOnce(new Error('db down'));
+    expect((await upload(bea, item)).status).toBe(500);
+    publish.mockRestore();
+    expect([files().size, await pending()]).toEqual([before, []]);
+    // Also when the clean-up fails with it: the reservation stays, is not public, and is cleaned up as abandoned.
+    const [publish2, discard] = [jest.spyOn(app.get(ShareImagesService) as any, 'publish').mockRejectedValueOnce(new Error('db down')), jest.spyOn(app.get(ShareImagesService) as any, 'discard').mockRejectedValueOnce(new Error('db down'))];
+    expect((await upload(bea, item)).status).toBe(500);
+    publish2.mockRestore();
+    discard.mockRestore();
+    const [left] = await pending();
+    expect([left.name, files().has(left.key), (await http().get(`/api/v1/s/${left.key}.jpg`)).status]).toEqual([`uploading:share_image:lesson:${s.sessionId}:${s.exercises[1]}`, true, 404]);
+    await x(`UPDATE active_storage_attachments SET created_at = created_at - interval '11 minutes' WHERE record_type = 'ShareImageCleanup'`);
+    await filesOf().sweep();
+    expect([files().size, await pending()]).toEqual([before, []]);
+    // 50 new ones in a day; the one it has is still answered.
+    await x(`INSERT INTO active_storage_attachments (name, record_type, record_id, blob_id, created_at) SELECT 'share_image:x:' || g, 'ShareImage', ${bea.id}, -g, ${now} - interval '1 hour' FROM generate_series(1, 50) g`);
+    const full = await upload(bea, item);
+    expect([full.status, full.body.code, full.body.retryAfterSeconds > 80_000]).toEqual([429, 'RATE_LIMITED', true]);
+    expect((await upload(bea, { ...item, exerciseId: s.exercises[0] })).status).toBe(200);
+    await x(`DELETE FROM active_storage_attachments WHERE blob_id < 0`);
+    expect((await upload(bea, item)).status).toBe(201);
+  });
+
+  it('the public link: a page with the preview tags and the picture, without a token; no other file of the storage', async () => {
+    const cai = await login('cai');
+    const s = await open(cai, 'lesson', 1);
+    await s.finish();
+    const { shareUrl, imageUrl } = (await upload(cai, { ...at(s), type: 'RESULT' })).body.data;
+    const page = await http().get(pathOf(shareUrl));
+    expect([page.status, page.type, page.headers['x-robots-tag']]).toEqual([200, 'text/html', 'noindex']);
+    for (const tag of [`<meta property="og:title" content="Rezultatul meu pe Tedix">`, `<meta property="og:image:width" content="1200">`, 'href="https://app.tedix.test"']) expect(page.text).toContain(tag);
+    expect(pathOf(page.text.match(/og:image" content="([^"]+)"/)![1])).toBe(pathOf(imageUrl));
+    expect(page.text).not.toMatch(/cai|First|Last|School/);
+    const picture = await http().get(pathOf(imageUrl));
+    expect([picture.status, picture.type, picture.headers['cross-origin-resource-policy'], picture.headers['x-content-type-options']]).toEqual([200, 'image/jpeg', 'cross-origin', 'nosniff']);
+    expect(picture.body.equals(jpg())).toBe(true);
+    // Another file with a valid key (say, a lesson icon) is not reachable here.
+    await app.get(StorageService).attach('Lesson', 1n, 'icon', { buffer: jpg(), originalname: 'i.jpg', mimetype: 'image/jpeg', size: 512 });
+    const [icon] = await q(`SELECT b.key FROM active_storage_blobs b JOIN active_storage_attachments a ON a.blob_id = b.id WHERE a.record_type = 'Lesson' AND a.name = 'icon' ORDER BY b.id DESC LIMIT 1`);
+    for (const path of [icon.key, `${icon.key}.jpg`, 'a'.repeat(28), 'x', "'%20OR%201=1"]) expect([path, (await http().get(`/api/v1/s/${path}`)).status]).toEqual([path, 404]);
+  });
+
+  it('a slow storage holds no database connection: others go on, and an item is still uploaded once', async () => {
+    const [bea, cai] = [await login('bea'), await login('cai')];
+    const s = await open(bea, 'lesson', 2);
+    const store = app.get(StorageService).store;
+    const real = store.put.bind(store);
+    let puts = 0;
+    const put = jest.spyOn(store, 'put').mockImplementation(async (key, body, type, name) => {
+      puts++;
+      await new Promise((r) => setTimeout(r, 2500));
+      return real(key, body, type, name);
+    });
+    // 24 requests for 4 items: more than the database connections there are.
+    const all = Promise.all(Array.from({ length: 24 }, (_, i) => upload(bea, { ...at(s), type: 'EXERCISE_IMAGE', exerciseId: s.exercises[3 + (i % 4)] }).then((r) => [r.status, r.body.data?.shareUrl])));
+    await new Promise((r) => setTimeout(r, 800));
+    const from = Date.now();
+    expect((await as(cai).get('/me')).status).toBe(200);
+    expect(Date.now() - from).toBeLessThan(1000);
+    const done = await all;
+    put.mockRestore();
+    expect([puts, done.filter(([code]) => code === 201).length, done.filter(([code]) => code === 200).length, new Set(done.map(([, url]) => url)).size]).toEqual([4, 4, 20, 4]);
+    expect(await pending()).toEqual([]);
+  });
+
+  it('two uploads of one item after all (the first took too long): one image, the other file is deleted', async () => {
+    const bea = await login('bea');
+    const s = await open(bea, 'lesson', 2);
+    const store = app.get(StorageService).store;
+    const real = store.put.bind(store);
+    const keys: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const put = jest.spyOn(store, 'put').mockImplementation(async (key, body, type, name) => {
+      keys.push(key);
+      if (keys.length === 1) await held;
+      return real(key, body, type, name);
+    });
+    const item = { ...at(s), type: 'EXERCISE_IMAGE', exerciseId: s.exercises[8] };
+    const first = upload(bea, item).then((r) => r);
+    await until(() => keys.length === 1);
+    await x(`UPDATE active_storage_attachments SET created_at = created_at - interval '26 seconds' WHERE record_type = 'ShareImageCleanup'`);
+    const second = await upload(bea, item);
+    release();
+    const late = await first;
+    put.mockRestore();
+    expect([second.status, late.status, late.body.data.shareUrl === second.body.data.shareUrl]).toEqual([201, 200, true]);
+    expect([keys.length, files().has(keys[0]), files().has(keys[1]), await pending()]).toEqual([2, false, true, []]);
+  });
+
+  it('an account deleted during the upload keeps no image; one whose row is gone has no link', async () => {
+    const bea = await login('bea');
+    const s = await open(bea, 'lesson', 2);
+    const before = files().size;
+    const store = app.get(StorageService).store;
+    const real = store.put.bind(store);
+    const put = jest.spyOn(store, 'put').mockImplementationOnce(async (key, body, type, name) => {
+      await real(key, body, type, name);
+      await x(`UPDATE accounts SET status = 2 WHERE id = ${bea.id}`);
+    });
+    const r = await upload(bea, { ...at(s), type: 'EXERCISE_IMAGE', exerciseId: s.exercises[9] });
+    put.mockRestore();
+    await x(`UPDATE accounts SET status = 0 WHERE id = ${bea.id}`);
+    expect([r.status, r.body.code, files().size, await pending()]).toEqual([401, 'SESSION_REVOKED', before, []]);
+    const { key } = await imageOf(bea, s, 9);
+    await x(`UPDATE active_storage_attachments SET record_id = 99999999 WHERE blob_id = (SELECT id FROM active_storage_blobs WHERE key = '${key}')`);
+    expect((await http().get(`/api/v1/s/${key}`)).status).toBe(404);
+    await filesOf().sweep();
+    expect([files().has(key), await pending()]).toEqual([false, []]);
+  });
+
+  it('a file the storage does not delete stays on the list, with its state, until it is really gone', async () => {
+    const cai = await login('cai');
+    const s = await open(cai, 'lesson', 3);
+    const store = app.get(StorageService).store;
+    const { key } = await imageOf(cai, s, 4);
+    const shareId = (await share(cai, s, s.exercises[4])).body.data.shareId;
+    const remove = jest.spyOn(store, 'remove').mockRejectedValue(new Error('storage down'));
+    expect((await admin('admin').del(`/share_records/${shareId}/image`)).body).toEqual({ data: { removed: true, fileDeleted: false } });
+    expect((await http().get(`/api/v1/s/${key}.jpg`)).status).toBe(404);
+    expect((await admin('admin').get(`/share_records/${shareId}`)).body.data.imageCode).toBeNull();
+    const state = async () => (await pending()).map((r: any) => [Number(r.record_id), r.key, JSON.parse(r.metadata).cleanup.attempts, JSON.parse(r.metadata).cleanup.lastError]);
+    expect(await state()).toEqual([[Number(cai.id), key, 1, 'storage down']]);
+    // Not due yet: not tried. Due: tried again, and said to be deleted while it is still there: not believed.
+    await filesOf().sweep();
+    expect((await state())[0][2]).toBe(1);
+    remove.mockResolvedValue(undefined);
+    await makeDue();
+    await filesOf().sweep();
+    expect(await state()).toEqual([[Number(cai.id), key, 2, 'The storage still has the file after deleting it']]);
+    expect(files().has(key)).toBe(true);
+    // The storage does not say whether it is there: not believed either.
+    const exists = jest.spyOn(store, 'exists').mockRejectedValue(new Error('403'));
+    await makeDue();
+    await filesOf().sweep();
+    expect((await state())[0].slice(2)).toEqual([3, '403']);
+    exists.mockRestore();
+    remove.mockRestore();
+    await makeDue();
+    await filesOf().sweep();
+    expect([await state(), files().has(key)]).toEqual([[], false]);
+    // The student may share it again, with a new link.
+    expect((await imageOf(cai, s, 4)).key).not.toBe(key);
+  });
+
+  it('an account is deleted also while the storage is down; its files follow', async () => {
+    const [a] = await q(`INSERT INTO accounts (email, password_digest, activated, type, role_id, app_language_id, status, total_xp, created_at, updated_at) VALUES ('fay@tedix.test', '${HASH}', true, 'EmailAccount', 2, 1, 0, 0, ${now}, ${now}) RETURNING id`);
+    accountIds.fay = a.id;
+    await x(`INSERT INTO bx_block_profile_profiles (account_id, user_name, first_name, last_name, city, school, category_id, country_id, created_at, updated_at) VALUES (${a.id}, 'fay', 'First', 'Last', 'Cluj-Napoca', 'School 1', 1, 1, ${now}, ${now})`);
+    const fay = await login('fay');
+    const { key } = await imageOf(fay, await open(fay, 'lesson', 1), 0);
+    const remove = jest.spyOn(app.get(StorageService).store, 'remove').mockRejectedValue(new Error('storage down'));
+    await as(fay).post('/me/delete', { password: 'secret123' }).expect(200);
+    expect((await http().get(`/api/v1/s/${key}`)).status).toBe(404);
+    await until(async () => (await pending()).some((r: any) => r.metadata.includes('storage down')));
+    remove.mockRestore();
+    expect([files().has(key), (await pending()).map((r: any) => r.key)]).toEqual([true, [key]]);
+    await makeDue();
+    await filesOf().sweep();
+    expect([files().has(key), await pending()]).toEqual([false, []]);
+  });
+
+  it('Admin sees the image of a share and removes it: the link dies, the share and its XP stay; read-only roles cannot', async () => {
+    const cai = await login('cai');
+    const s = await open(cai, 'lesson', 3);
+    const item = { ...at(s), type: 'EXERCISE_IMAGE', exerciseId: s.exercises[0] };
+    const { imageUrl } = (await upload(cai, item)).body.data;
+    const shareId = (await share(cai, s, s.exercises[0])).body.data.shareId;
+    const other = (await share(cai, s, s.exercises[1])).body.data.shareId;
+    const row = (await admin('viewer').get(`/share_records/${shareId}`)).body.data;
+    expect(pathOf(imageUrl)).toBe(`/api/v1/s/${row.imageCode}.jpg`);
+    expect((await admin('admin').get('/share_records?perPage=50')).body.data.find((r: any) => r.id === shareId).imageCode).toBe(row.imageCode);
+    expect((await admin('viewer').del(`/share_records/${shareId}/image`)).status).toBe(403);
+    expect((await admin('admin').del(`/share_records/${other}/image`)).status).toBe(404);
+    const xp = await totalXp(cai.id);
+    expect((await admin('admin').del(`/share_records/${shareId}/image`)).body).toEqual({ data: { removed: true, fileDeleted: true } });
+    expect([(await http().get(pathOf(imageUrl))).status, files().has(row.imageCode)]).toEqual([404, false]);
+    expect((await admin('admin').get(`/share_records/${shareId}`)).body.data).toMatchObject({ id: shareId, imageCode: null, xp: 10 });
+    expect(await totalXp(cai.id)).toBe(xp);
+    expect((await admin('admin').del(`/share_records/${shareId}/image`)).status).toBe(404);
+  });
+
+  it('a deleted account, by the student or by an admin: its images, files and links are gone, also those of the previous app; others stay', async () => {
+    const [cai, eli, bea] = [await login('cai'), await login('eli'), await login('bea')];
+    const [old] = await q(`SELECT id FROM share_records WHERE account_id = ${eli.id} AND flow IS NULL LIMIT 1`);
+    await app.get(StorageService).attach('BxBlockShare::ShareRecord', old.id, 'image', { buffer: jpg(), originalname: 'old.jpg', mimetype: 'image/jpeg', size: 512 });
+    // Its resized copies: one with rows of its own, one only in the storage; and the foreign keys of the real database.
+    const [{ id: oldBlob, key: oldKey }] = await q(`SELECT id, key FROM active_storage_blobs ORDER BY id DESC LIMIT 1`);
+    const [variant] = await q(`INSERT INTO active_storage_variant_records (blob_id, variation_digest) VALUES (${oldBlob}, 'd') RETURNING id`);
+    await app.get(StorageService).attach('ActiveStorage::VariantRecord', variant.id, 'image', { buffer: jpg(300, 300), originalname: 's.jpg', mimetype: 'image/jpeg', size: 512 });
+    const [{ key: copyKey }] = await q(`SELECT key FROM active_storage_blobs ORDER BY id DESC LIMIT 1`);
+    files().set(`variants/${oldKey}/abc`, jpg(300, 300));
+    await x('ALTER TABLE active_storage_attachments ADD CONSTRAINT fk_a FOREIGN KEY (blob_id) REFERENCES active_storage_blobs (id)');
+    await x('ALTER TABLE active_storage_variant_records ADD CONSTRAINT fk_v FOREIGN KEY (blob_id) REFERENCES active_storage_blobs (id)');
+    const kept = await linked(bea.id);
+    for (const p of [cai, eli]) {
+      const mine = await linked(p.id);
+      expect(mine.length).toBeGreaterThan(0);
+      if (p === cai) await as(p).post('/me/delete', { password: 'secret123' }).expect(200);
+      else expect((await admin('admin').del(`/app_users/${p.id}`)).status).toBe(200);
+      expect(await linked(p.id)).toEqual([]);
+      await until(async () => !(await pending()).length);
+      for (const m of mine) expect([files().has(m.key), (await http().get(`/api/v1/s/${m.key}`)).status]).toEqual([false, 404]);
+    }
+    expect(await q(`SELECT 1 FROM active_storage_attachments WHERE record_type IN ('BxBlockShare::ShareRecord', 'ActiveStorage::VariantRecord')`)).toEqual([]);
+    expect([oldKey, copyKey, `variants/${oldKey}/abc`].filter((k) => files().has(k))).toEqual([]);
+    expect(await linked(bea.id)).toEqual(kept);
+    expect((await http().get(`/api/v1/s/${kept[0].key}`)).status).toBe(200);
   });
 });

@@ -39,6 +39,8 @@ export const RATE_RULES = {
   checkoutPerAccount: { name: 'checkout:account', limit: 10, windowSeconds: 15 * 60 },
   /** Renewal off and on, card checks: 30 per 15 minutes for an account. */
   subscriptionPerAccount: { name: 'subscription:account', limit: 30, windowSeconds: 15 * 60 },
+  /** Share images sent: 40 per 15 minutes for an account (the limit of new ones a day is counted in the database). */
+  shareImagePerAccount: { name: 'share-image:account', limit: 40, windowSeconds: 15 * 60 },
   /** Guest starts and discards: generous, a whole class can share one school IP. */
   guestStartPerIp: { name: 'guest-start:ip', limit: 120, windowSeconds: 60 * 60 },
 } satisfies Record<string, RateRule>;

@@ -13,6 +13,8 @@ export interface AppEnv {
      * falls back to the Dev FE (DEFAULT_APP_WEB_URL) when unset. Production: https://tedix.eu
      */
     webUrl: string;
+    /** This API's public address, for share links (API_PUBLIC_URL). Null: the address of the request. Set it only where the proxy does not pass the host on. */
+    apiPublicUrl: string | null;
     /**
      * DEV ONLY (APP_EXPOSE_VERIFICATION_TOKEN=true): POST /signup/complete also answers the email
      * verification token, for testing without SMTP. Refused at startup unless APP_WEB_URL is a Dev
@@ -86,6 +88,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
     app: {
       jwtSecret: appSecret(source),
       webUrl,
+      apiPublicUrl: apiPublicUrl(source),
       exposeVerificationToken: exposeVerificationToken(source, webUrl),
       defaultCountryAlpha2: (source.APP_DEFAULT_COUNTRY ?? 'RO').trim().toUpperCase(),
       defaultLanguageName: (source.APP_DEFAULT_LANGUAGE ?? 'Romanian').trim(),
@@ -153,6 +156,13 @@ function appWebUrl(source: NodeJS.ProcessEnv): string {
     return DEFAULT_APP_WEB_URL;
   }
   if (!/^https?:\/\/[^\s/?#"'<>]+$/.test(value)) throw new Error(`APP_WEB_URL must be the web app address, like https://tedix.eu (got "${value}")`);
+  return value;
+}
+
+function apiPublicUrl(source: NodeJS.ProcessEnv): string | null {
+  const value = (source.API_PUBLIC_URL ?? '').trim().replace(/\/+$/, '');
+  if (!value) return null;
+  if (!/^https?:\/\/[^\s/?#"'<>]+$/.test(value)) throw new Error(`API_PUBLIC_URL must be the API address, like https://api.tedix.eu (got "${value}")`);
   return value;
 }
 
