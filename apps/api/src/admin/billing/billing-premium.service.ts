@@ -1,9 +1,5 @@
 import { ConflictException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { amountText } from '../../app-api/billing/catalogue.rules';
-import { PreviousAppService } from '../../app-api/billing/previous-app.service';
-import { StripeReadError } from '../../app-api/billing/stripe-reader';
-import { SubscriptionSyncService } from '../../app-api/billing/subscription-sync.service';
 import { GrantSource, GRANT_SOURCES } from '../../app-api/entitlements/entitlements.rules';
 import { EntitlementsService, GRANT_COUNTS, OLD_SUBSCRIPTION } from '../../app-api/entitlements/entitlements.service';
 import { PremiumGrantsService } from '../../app-api/entitlements/premium-grants.service';
@@ -16,12 +12,10 @@ import { PrismaService } from '../../prisma/prisma.service';
 const PER_PAGE = 50;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_YEARS = 5;
-/** Compared one by one with Stripe at a time. */
-const COMPARE_MAX = 200;
 
 /**
- * Admin > Subscriptions > Premium access, History and Previous app. Premium is given and ended only through PremiumGrantsService; nothing here
- * ends a subscription or the Premium of the previous app.
+ * Admin > Subscriptions > Premium access and History. Premium is given and ended only through PremiumGrantsService; nothing here ends a
+ * subscription or the Premium of the previous app.
  */
 @Injectable()
 export class BillingPremiumService {
@@ -31,8 +25,6 @@ export class BillingPremiumService {
     private readonly prisma: PrismaService,
     private readonly grants: PremiumGrantsService,
     private readonly entitlements: EntitlementsService,
-    private readonly previous: PreviousAppService,
-    private readonly sync: SubscriptionSyncService,
     private readonly emails: NotificationEmailsService,
     private readonly notifications: NotificationsService,
   ) {}
@@ -132,56 +124,6 @@ export class BillingPremiumService {
       ready: true, total: Number(count.n), page: q.page, perPage: PER_PAGE,
       items: rows.map((r) => ({ id: Number(r.id), at: r.created_at, by: r.actor_type === 'admin' ? (r.admin ?? 'An admin') : r.actor_type, action: r.action, accountId: r.account_id === null ? null : Number(r.account_id), email: r.email, target: `${r.target_type} ${r.target_id}`, before: r.before, after: r.after, reason: r.reason })),
     };
-  }
-
-  // ------------------------------------------------------------------ previous app
-
-  /** The subscriptions of the previous app that it still calls running, and whether each student has Premium here. Reads only the database. */
-  async previousApp() {
-    const rows = await this.prisma.$queryRaw<{ id: bigint; account_id: bigint; email: string; user_name: string | null; plan: string | null; status: string; auto_renewal: boolean | null; end_date: Date | null; stripe_id: string | null; paid: boolean; deleted: boolean }[]>`
-      SELECT s.id, s.account_id, a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS user_name, p.name AS plan, s.status, s.auto_renewal, s.end_date, s.stripe_id, COALESCE(a.payment_premium, false) AS paid, a.status IS NOT DISTINCT FROM 2 AS deleted
-      FROM bx_block_stripe_integration_subscriptions s JOIN accounts a ON a.id = s.account_id LEFT JOIN bx_block_stripe_integration_plans p ON p.id = s.plan_id WHERE s.status IN ('active', 'pending') ORDER BY s.id DESC LIMIT ${COMPARE_MAX}`;
-    const items = await Promise.all(rows.map(async (r) => ({
-      id: Number(r.id), accountId: Number(r.account_id), email: r.email, userName: r.user_name, plan: r.plan, status: r.status, renews: r.auto_renewal !== false, endDate: r.end_date, over: !!r.end_date && r.end_date.getTime() + 86_400_000 <= Date.now(),
-      stripeId: r.stripe_id, premium: r.deleted ? false : (await this.entitlements.of(r.account_id)).paid.active,
-    })));
-    // payment_premium is also set for Premium that is bought or given here: those accounts have a grant of another kind.
-    const old = (await this.ready())
-      ? Prisma.sql`(NOT EXISTS (SELECT 1 FROM premium_grants g WHERE g.account_id = a.id) OR EXISTS (SELECT 1 FROM premium_grants g WHERE g.account_id = a.id AND g.source = 'legacy' AND ${GRANT_COUNTS}))`
-      : Prisma.sql`true`;
-    const [legacy] = await this.prisma.$queryRaw<{ n: bigint }[]>`SELECT COUNT(*) AS n FROM accounts a WHERE a.payment_premium AND a.status IS DISTINCT FROM 2 AND NOT ${OLD_SUBSCRIPTION} AND ${old}`;
-    return { items, legacyPremium: Number(legacy.n) };
-  }
-
-  /** Each of them against Stripe, one after the other. It only reads: what is different is shown, never corrected. */
-  async compare() {
-    const { items, legacyPremium } = await this.previousApp();
-    const out = [];
-    for (const i of items) {
-      const [row] = await this.prisma.$queryRaw<{ stripe_id: string | null; customer: string | null }[]>`SELECT s.stripe_id, a.stripe_id AS customer FROM bx_block_stripe_integration_subscriptions s JOIN accounts a ON a.id = s.account_id WHERE s.id = ${BigInt(i.id)}`;
-      try {
-        const s = await this.previous.read(row);
-        if (!s) {
-          out.push({ ...i, stripe: null, problems: ['Not found in this Stripe account and mode, or it belongs to another customer'] });
-          continue;
-        }
-        const item = s.items.data[0];
-        const end = item ? new Date(item.current_period_end * 1000) : null;
-        const renews = !s.cancel_at_period_end && s.cancel_at === null;
-        const running = s.status === 'active' || s.status === 'past_due';
-        const problems = [
-          ...(!running ? [`Stripe says "${s.status}", the previous app says "${i.status}"`] : []),
-          ...(running && renews !== i.renews ? [renews ? 'It renews in Stripe, but not in the previous app' : 'It does not renew in Stripe, but it does in the previous app'] : []),
-          ...(s.status === 'active' && end && i.endDate && Math.abs(end.getTime() - i.endDate.getTime()) > 2 * 86_400_000 ? ['The end of the paid period is different'] : []),
-          ...(running && !i.premium ? ['It is paid in Stripe, but the student has no Paid Premium'] : []),
-        ];
-        out.push({ ...i, stripe: { status: s.status, renews, periodEnd: end, amount: item ? amountText(item.price.unit_amount, item.price.currency) : null, currency: item?.price.currency.toUpperCase() ?? null }, problems });
-      } catch (e) {
-        if (!(e instanceof StripeReadError)) throw e;
-        out.push({ ...i, stripe: null, problems: [`Could not be read: ${e.message}`] });
-      }
-    }
-    return { items: out, legacyPremium, comparedAt: new Date(), mode: this.sync.livemode() ? 'live' : 'test' };
   }
 
   private ready(): Promise<boolean> {

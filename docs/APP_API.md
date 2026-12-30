@@ -603,7 +603,6 @@ Off until `BILLING_CHECKOUT_ENABLED=true`, both Stripe settings are there and an
 | `POST /admin/api/billing/messages/retry` | Handle the failed messages of Stripe again |
 | `GET`, `POST /admin/api/billing/premium` `{account, until, reason, another?}`; `POST .../{id}/end` `{reason}` | Who has Paid Premium and why; give a gift (the student gets an email), end a gift or a prize. Never a subscription or `legacy` |
 | `GET /admin/api/billing/history` `?page&search&action` | The audit log: who changed what, before and after |
-| `GET /admin/api/billing/previous-app`; `POST .../compare` | The subscriptions of the previous app; compared with Stripe on request. Read only |
 
 **What opens Premium**: only what the server reads from Stripe with its own key: the subscription is active, its invoice is paid, and both are exactly the
 price the student chose. Coming back from the page, or a message by itself, opens nothing. The server reads when a message comes, when the app asks after

@@ -51,7 +51,6 @@ const SubscribersPage = lazyPage(() => import('./billing/SubscribersPage').then(
 const SubscriberPage = lazyPage(() => import('./billing/SubscriberPage').then((m) => m.SubscriberPage));
 const PremiumAccessPage = lazyPage(() => import('./billing/PremiumAccessPage').then((m) => m.PremiumAccessPage));
 const BillingHistoryPage = lazyPage(() => import('./billing/HistoryPage').then((m) => m.HistoryPage));
-const PreviousAppPage = lazyPage(() => import('./billing/PreviousAppPage').then((m) => m.PreviousAppPage));
 const PriceChangesPage = lazyPage(() => import('./billing/PriceChangesPage').then((m) => m.PriceChangesPage));
 const BillingSettingsPage = lazyPage(() => import('./billing/BillingSettingsPage').then((m) => m.BillingSettingsPage));
 const AlertsPage = lazyPage(() => import('./notifications/AlertsPage').then((m) => m.AlertsPage));
@@ -147,7 +146,6 @@ export function App() {
         <Route path="/billing/subscribers/:id" element={<SubscriberPage />} />
         <Route path="/billing/premium" element={<PremiumAccessPage />} />
         <Route path="/billing/history" element={<BillingHistoryPage />} />
-        <Route path="/billing/previous-app" element={<PreviousAppPage />} />
         <Route path="/billing/price-changes" element={<PriceChangesPage />} />
         <Route path="/billing/settings" element={<BillingSettingsPage />} />
         <Route path="/alerts" element={<AlertsPage />} />
