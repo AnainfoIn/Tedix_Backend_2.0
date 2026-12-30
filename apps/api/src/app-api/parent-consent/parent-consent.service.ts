@@ -5,6 +5,7 @@ import { hasDbChange } from '../../common/db-changes';
 import { AppEnv } from '../../config/env';
 import { APP_ENV } from '../../config/env.module';
 import { MailService } from '../../mail/mail.service';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { appLink, requireWebUrl } from '../common/app-links';
 import { AppError } from '../common/app-error';
@@ -37,7 +38,7 @@ const DATA_USE = ['to send the physical prizes', 'to tell the parent about impor
 /**
  * Parent consent for physical prizes (parent-consent.rules.ts; db change 022). The student asks with a parent's email
  * and phone (saved on the profile too, as Rails keeps them); the parent opens the emailed link (no sign-in) and accepts
- * or declines. Gifts are shipped only after an acceptance (admin TIP rewards).
+ * or declines. Gifts are shipped only after an acceptance (admin/tip-rewards, admin/reward-claims).
  */
 @Injectable()
 export class ParentConsentService {
@@ -48,6 +49,7 @@ export class ParentConsentService {
     private readonly mail: MailService,
     private readonly rate: RateLimiterService,
     @Inject(APP_ENV) private readonly env: AppEnv,
+    private readonly notifications: NotificationsService,
   ) {}
 
   private async ensureReady() {
@@ -160,6 +162,7 @@ export class ParentConsentService {
         UPDATE parent_consents SET status = ${status}, decided_at = ${NOW}, updated_at = ${NOW} WHERE id = ${row.id} RETURNING ${COLUMNS}`;
       await tx.$executeRaw`
         UPDATE bx_block_profile_profiles SET parent_verified = ${decision === 'accept'}, updated_at = now() WHERE account_id = ${row.accountId}`;
+      await this.notifications.add(tx, [{ accountId: row.accountId, kind: 'parent_answered', key: `parent_answered:${row.id}:${saved.decidedAt!.getTime()}`, data: { accepted: decision === 'accept' } }]);
       return this.linkView(tx, saved);
     });
   }

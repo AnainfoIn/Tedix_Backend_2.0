@@ -1,0 +1,6 @@
+Hello!
+{{headline}}
+
+{{detail}}
+
+If you did not expect this, tell the other admins right away.

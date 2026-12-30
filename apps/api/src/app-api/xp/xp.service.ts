@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { AppError } from '../common/app-error';
 import { LEARNING_PREMIUM_XP } from '../entitlements/entitlements.rules';
 import { SHIELD_MULTIPLIER, SHIELD_RUNNING } from './shield-boost';
@@ -85,6 +86,8 @@ const NONE: XpAward = { baseXp: 0, creditedXp: 0, accountsEventPointId: null };
 @Injectable()
 export class XpService {
   private readonly logger = new Logger('Xp');
+
+  constructor(@Optional() private readonly notifications?: NotificationsService) {}
 
   /**
    * `description` null: the event's own description (what Rails writes for lesson answers). `creditOf`: how much of the
@@ -177,7 +180,20 @@ export class XpService {
         learning_premium = GREATEST(COALESCE(total_xp, 0) + ${xp}, 0) >= ${LEARNING_PREMIUM_XP},
         updated_at = (now() AT TIME ZONE 'UTC')
       WHERE id = ${accountId}`;
+    await this.tellLearningPremium(tx, accountId, xp);
     return row.id;
+  }
+
+  /** XP crossed 1,000. Only without Paid Premium (nothing changes for the others), and each way at most once a month. */
+  private async tellLearningPremium(tx: Db, accountId: bigint, xp: number) {
+    if (!xp || !(await this.notifications?.ready())) return;
+    const [a] = await tx.$queryRaw<{ total: number; paid: boolean; month: string }[]>`
+      SELECT COALESCE(total_xp, 0)::int AS total, (payment_premium IS TRUE) AS paid, to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM') AS month FROM accounts WHERE id = ${accountId}`;
+    const before = a.total - xp;
+    const on = a.total >= LEARNING_PREMIUM_XP;
+    if (a.paid || on === before >= LEARNING_PREMIUM_XP) return;
+    const kind = on ? 'learning_premium_on' : 'learning_premium_off';
+    await this.notifications!.add(tx, [{ accountId, kind, key: `${kind}:${accountId}:${a.month}`, data: { xp: a.total } }]);
   }
 
   /** Whether the account already has an award of this key whose metadata contains `match` (Rails `metadata @>`). */

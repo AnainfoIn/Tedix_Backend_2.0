@@ -5,3 +5,4 @@ import './shadows';
 import './leaderboard';
 import './contents';
 import './gamification';
+import './support';

@@ -5,6 +5,8 @@ import { AppEnv } from '../../config/env';
 import { APP_ENV } from '../../config/env.module';
 import { EmailName } from '../../mail/email-templates';
 import { MailService } from '../../mail/mail.service';
+import { NotificationEmailsService } from '../../notifications/notification-emails.service';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../common/app-error';
 import { RATE_RULES, RateLimiterService } from '../common/rate-limiter.service';
@@ -45,6 +47,8 @@ export class PriceChangeService {
     private readonly checkout: CheckoutService,
     private readonly rate: RateLimiterService,
     private readonly mail: MailService,
+    private readonly emails: NotificationEmailsService,
+    private readonly notifications: NotificationsService,
     @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
@@ -257,17 +261,21 @@ export class PriceChangeService {
     await this.prisma.$transaction(async (tx) => {
       if (!(await tx.$executeRaw`UPDATE billing_price_answers SET status = 'asked', notice_sent_at = now(), updated_at = now() WHERE id = ${claimed.id} AND status = 'preparing'`)) return;
       await recordAudit(tx, { actor: { type: 'system' }, action: 'price_change.asked', accountId: r.account_id, target: { type: 'billing_price_answer', id: claimed.id }, after: { oldAmount: f.old_amount, newAmount: f.new_amount, currency: f.currency, from: f.period_end, answerBy, text: text.notice } });
+      await this.notifications.add(tx, [{ accountId: r.account_id, kind: 'price_question', key: `price_question:${claimed.id}`, data: { reminder: false, from: f.period_end.toISOString() } }]);
     });
   }
 
   private async remind(days: 14 | 3, livemode: boolean): Promise<void> {
     const column = days === 14 ? Prisma.sql`reminder_14_at` : Prisma.sql`reminder_3_at`;
-    const rows = await this.prisma.$queryRaw<{ id: bigint; account_id: bigint; text: string }[]>`
+    const rows = await this.prisma.$queryRaw<{ id: bigint; account_id: bigint; text: string; from: Date }[]>`
       UPDATE billing_price_answers r SET ${column} = now() FROM billing_subscriptions s
       WHERE s.id = r.subscription_id AND s.livemode = ${livemode} AND s.cancel_at IS NULL AND r.id IN (
         SELECT id FROM billing_price_answers WHERE status = 'asked' AND ${column} IS NULL AND answer_by > now() AND effective_at <= now() + ${days}::int * interval '1 day' AND effective_at > now() + ${days === 14 ? 3 : 0}::int * interval '1 day' LIMIT ${BATCH})
-      RETURNING r.id, s.account_id, r.notice_text AS text`;
-    for (const r of rows) if (!(await this.send(r.account_id, 'premium-price-reminder', r.text))) await this.prisma.$executeRaw`UPDATE billing_price_answers SET ${column} = NULL WHERE id = ${r.id}`;
+      RETURNING r.id, s.account_id, r.notice_text AS text, r.effective_at AS from`;
+    for (const r of rows) {
+      if (await this.send(r.account_id, 'premium-price-reminder', r.text)) await this.notifications.addSafely([{ accountId: r.account_id, kind: 'price_question', key: `price_question:${r.id}:${days}`, data: { reminder: true, from: r.from.toISOString() } }]);
+      else await this.prisma.$executeRaw`UPDATE billing_price_answers SET ${column} = NULL WHERE id = ${r.id}`;
+    }
   }
 
   // ------------------------------------------------------------------ email
@@ -285,6 +293,9 @@ export class PriceChangeService {
   private async send(accountId: bigint, template: EmailName, detail: string): Promise<boolean> {
     const [a] = await this.prisma.$queryRaw<{ email: string; name: string | null }[]>`SELECT email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS name FROM accounts a WHERE id = ${accountId} AND status IS DISTINCT FROM 2`;
     // To the page, never an address that answers by itself: mail programs open links.
+    // The notice and its reminders have a rule of their own: nobody was asked before the mail server took the email, and each is tried again every
+    // hour (notices, remind). So they do not go through the queue; the answer does.
+    if (a && template === 'premium-price-answer') return this.emails.deliver({ template, accountId, to: a.email, values: { name: a.name?.trim() || 'there', detail } });
     return !!a && this.mail.sendTemplate(a.email, template, { name: a.name?.trim() || 'there', url: `${this.env.app.webUrl}${this.env.app.checkoutPath}`, validFor: '', detail });
   }
 }

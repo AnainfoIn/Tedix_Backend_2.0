@@ -20,7 +20,7 @@ start days, the streak and the daily goal, admin date filters, analytics. Times 
 | `APP_JWT_SECRET` | required for sign-up / sign-in (32+ characters, not the admin secret); without it those answer 503 |
 | `APP_WEB_URL` | web app (FE) address for email links: Dev `https://tedix-fe-dev.anainfo.ai`, Production `https://tedix.eu`. Unset = the Dev address |
 | `APP_EXPOSE_VERIFICATION_TOKEN` | **Dev only**, while SMTP is not set up: `true` adds `verificationToken` to the `POST /signup/complete` answer. The API refuses to start with it unless `APP_WEB_URL` is the Dev FE (`*.anainfo.ai`) or localhost |
-| `SMTP_ADDRESS`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM` | the same SMTP as Rails. Without SMTP, emails go to the log. Sending also needs the `nodemailer` package: see "Before sending real email" below |
+| `SMTP_ADDRESS`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM` | the same SMTP as Rails. Without SMTP, emails go to the log. See "Sending real email" below |
 | `MAIL_FOOTER_ADDRESS`, `MAIL_TIKTOK_URL`, `MAIL_X_URL`, `MAIL_INSTAGRAM_URL` | email footer; a social icon is shown only when its link is set |
 | `MAIL_REDIRECT_ALL_TO` | local only: every email goes to this inbox (ignored when `NODE_ENV=production`) |
 | `TRUST_PROXY` | behind nginx: `1`, so rate limits see the real client IP |
@@ -35,22 +35,10 @@ start days, the streak and the daily goal, admin date filters, analytics. Times 
 
 ## Emails
 
-### Before sending real email: the `nodemailer` package
+### Sending real email
 
-`nodemailer` is **not yet a dependency**: it is not in `apps/api/package.json` or `package-lock.json`.
-The Docker image installs only what the lock file lists (`npm ci`), so on a server with `SMTP_ADDRESS`
-set, every email fails: the log shows `The nodemailer package is not installed`, and sign-up still
-works but answers `verificationEmailSent: false`. Until it is added, keep SMTP unset there (emails
-go to the log) and use `APP_EXPOSE_VERIFICATION_TOKEN` on Dev.
-
-To add it, on a machine with npm access, from the repository root:
-
-```sh
-npm install nodemailer -w apps/api
-```
-
-This updates `apps/api/package.json` and `package-lock.json` together; push both. Do not add it to
-`package.json` by hand: `npm ci` refuses a lock file that does not match, and the Docker build fails.
+`nodemailer` is a dependency of `apps/api`. With `SMTP_ADDRESS` set emails are sent; without it they go to the log (use
+`APP_EXPOSE_VERIFICATION_TOKEN` on Dev).
 
 ### Templates
 
@@ -73,7 +61,7 @@ templates and images into `dist` (`nest-cli.json` assets).
 To get real emails in your inbox while developing, use a free SMTP service in your local
 `apps/api/.env` only. Dev and Prod keep their own SMTP settings; nothing here changes them.
 
-1. `npm install nodemailer -w apps/api` (once; see "Before sending real email" above).
+1. `npm install` (once).
 2. Create a free account at [resend.com](https://resend.com) (3,000 emails a month, 100 a day) and an
    API key ("Sending access" is enough).
 3. In `apps/api/.env`:
@@ -1665,6 +1653,67 @@ Rules:
   with rows in a table it does not know: it marks it (`cleanup_blocked_at`, `cleanup_note`) and logs it. New tables that refer to
   accounts must use a column ending in `account_id` or a foreign key, so the cleanup sees them.
 
+## Notifications
+
+Work with DB change 038. Before it the list is empty and everything else is as before. Every title, text and email is in English.
+
+| Call (signed-in account; a guest gets `403 ACCOUNT_REQUIRED`: hide the bell) | Answer |
+|---|---|
+| `GET /notifications?page=1&perPage=20` | `items`, newest first, `total`, `hasMore`, `unread`. `perPage` at most 50 |
+| `GET /notifications/unread-count` | `{ unread }`. Ask when the app opens, when the student comes back to it, and every 2 minutes while it is open |
+| `POST /notifications/{id}/read` | `{ unread }`. Again changes nothing; another student's: `404 NOT_FOUND` |
+| `POST /notifications/read-all` | `{ unread: 0 }` |
+
+An item: `id`, `type`, `title`, `body` (ready text, can have line breaks), `read`, `createdAt`, `action` and `values` (what is in the text, for a translation
+later). `action` is `null` or `{ label, screen, params }`: one button that opens a screen. It is made when the list is read: "Claim prize" becomes "See
+prize" after the claim. Show no button for a `screen` the app does not know, and an unknown `type` like any other.
+
+| `screen` | `params` |
+|---|---|
+| `home`, `competitions`, `subscription` | none |
+| `periodic`, `special`, `weekly`, `tip` | `id` of the arena, challenge or competition; none: the list |
+| `prize` | `prizeId` (as in `GET /me/competition-prizes` and `/me/monthly-prizes`); none: the prizes |
+| `titles` | `year`, `month` |
+| `shields` | `id` of the Shield |
+
+| `type` | When | Email | The switch stops it |
+|---|---|---|---|
+| `arena_open` | An arena starts that is for this student and that they can enter | | yes |
+| `arena_last_day` | Last 24 hours of an arena of 3 days or more, played, attempts left | | yes |
+| `arena_results`, `tip_results`, `monthly_titles` | The results are out | with a physical prize | |
+| `weekly_open`, `tip_open`, `tip_voting_open` | It opens (voting: with an entry of someone else) | | yes |
+| `prize_reminder` | Once, 7 days later: a prize still waits, or no parent was asked | physical prize | |
+| `parent_answered`, `parent_link_expired` | The parent said yes or no, or did not answer in 14 days | | |
+| `prize_shipped`, `prize_delivered` | An admin marks it | shipped, to the address of the delivery | |
+| `shield_complete` | The last Shadow of a Shield | | |
+| `learning_premium_on`, `learning_premium_off` | XP crosses 1,000 without paid Premium; each at most once a month | | |
+| `welcome`, `report_resolved` | The account is ready; a report was solved | | |
+| `premium_active`, `payment_problem`, `price_question` | As their emails | the existing ones | |
+| `premium_renews` | 14 days before a plan of 6 months or longer renews | yes | |
+| `premium_ends_soon`, `premium_ended` | 7 days before paid Premium ends for good; it ended | | |
+| `announcement` | An admin sent it | service messages, when chosen | only news |
+
+The switch is `notificationsAllowed` of `GET` / `PATCH /me` and of sign-up. Rails' column is off by default: an account made without that question has "off".
+Suspended, not verified and deleted accounts get nothing. At most one reminder (`arena_last_day`, `prize_reminder`) a day.
+
+**Nothing twice.** Each notification has a unique key (what happened + the student) and is saved in the transaction of what happened. Nothing from before
+notifications started is told, and nothing whose moment has passed.
+
+**Renewal reminders are ours**, not Stripe's: "Send emails about upcoming renewals" stays off in Test and Live. The date, price and that it still renews are
+read from Stripe right before; one per renewal; checked again when the email had to wait. Not while a price question is open.
+
+**Emails** are saved first and then sent. A failure is tried again after 1 minute, 5 minutes, 30 minutes, 2 hours and 12 hours, then marked failed with its
+reason; an address that does not exist fails at once. One that is no longer true (claimed, renewal off, withdrawn) is not sent. The four with a private
+link (verify, reset, confirm email, parent) are sent at once and never stored; the price question and its reminders keep their own hourly retry. If a
+server stops in the moment between sending and saving, that one email can arrive twice.
+
+**A physical prize is shipped only after a parent agreed**: arenas, monthly titles and TIP, also old TIP competitions (since DB change 022).
+
+**Admin.** `GET /admin/api/alerts` (`group`, `view=open|done`, `page`), `/alerts/unread-count`, `POST /alerts/read-all`, `/alerts/{id}/read`,
+`/alerts/{id}/done`: the work that waits, only for roles that may do it; it closes by itself, except contact messages and declined prizes. Announcements:
+`/admin/api/notifications` (draft, send or schedule, stop, withdraw, duplicate, test, try failed emails again). News is only in the app; a service message
+can also go by email. Old notifications are deleted after 180 days (read ones after 90).
+
 ## Limits
 
 Sign-in: 10 per 15 minutes for an email from one IP, 50 per IP. Sign-up: 20 per hour per IP (each screen).
@@ -1712,3 +1761,4 @@ Counters are in memory (one server).
 - Exercise flows, one shape (see "Exercise flows: one shape"): `session.sessionId` (was `id`); Puzzle Mix and Training Arena `exercises` / `exercise` (were `questions` / `question`), `available` (was `puzzleMixAvailable` / `trainingArenaAvailable`), `exerciseCount` (was `questionCount`), `progress.total` / `remaining` (were `questionCount` / `remainingQuestions`), `409 NOT_CURRENT_EXERCISE` (was `NOT_CURRENT_QUESTION`); Lesson `progress.total` / `answered` / `remaining` / `correct` (were `exercises` / `closed`), `exit` returns the session (was `{ id, status }`), exercises carry `position`, `timeSpentSeconds`, `microLessonId`, `template`.
 - Lesson: option keys are opaque strings from `content` (for example `kR4tVb8QmZ2`), not `g1o1`: send them back unchanged and never derive anything from them; Tap and Pair progress is `steps.matchedPairs` (card key pairs).
 - `user.activeSessionLoginAt` / `user.priorSessionLoginAt` (formerly `lastSignInAt` / `previousSignInAt`): the current session's sign-in time and the one before it.
+- Notifications (new, see "Notifications"): the bell (hidden for guests) and the list with loading, empty, error and "load more"; the button from `action`. Replace "We'll tell you by email when the arena starts" with "You'll see it in Tedix"; explain under the switch that prizes, account and Premium messages always arrive. Prizes of arenas and monthly titles also need `PUT /me/parent-consent` before they are shipped.

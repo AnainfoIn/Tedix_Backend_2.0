@@ -9,7 +9,8 @@ import { EntitlementsService, GRANT_COUNTS, OLD_SUBSCRIPTION } from '../../app-a
 import { PremiumGrantsService } from '../../app-api/entitlements/premium-grants.service';
 import { hasDbChange } from '../../common/db-changes';
 import { throwIfErrors } from '../../common/validation-error';
-import { MailService } from '../../mail/mail.service';
+import { NotificationEmailsService } from '../../notifications/notification-emails.service';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
 
 const PER_PAGE = 50;
@@ -32,7 +33,8 @@ export class BillingPremiumService {
     private readonly entitlements: EntitlementsService,
     private readonly previous: PreviousAppService,
     private readonly sync: SubscriptionSyncService,
-    private readonly mail: MailService,
+    private readonly emails: NotificationEmailsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   // ------------------------------------------------------------------ Premium access
@@ -76,13 +78,15 @@ export class BillingPremiumService {
       FROM accounts a LEFT JOIN bx_block_profile_profiles p ON p.account_id = a.id WHERE lower(a.email) = lower(${who}) OR lower(p.user_name) = lower(${who}) LIMIT 2`;
     const [account] = found;
     throwIfErrors({ account: !account || account.status === 2 || account.guest ? ['No app account has this email or user name'] : found.length > 1 ? ['Several accounts match: use the email'] : [] });
-    await this.prisma.$transaction(async (tx) => {
+    const grantId = await this.prisma.$transaction(async (tx) => {
       const [running] = await tx.$queryRaw<{ id: bigint }[]>`SELECT g.id FROM premium_grants g JOIN accounts a ON a.id = g.account_id WHERE g.account_id = ${account.id} AND g.source = 'gift' AND ${GRANT_COUNTS} FOR UPDATE OF a`;
       if (running && body.another !== true) throw new ConflictException('This student already has a gift that runs. End it first, or confirm a second one.');
-      await this.grants.give(tx, { accountId: account.id, source: 'gift', endsAt: until ?? null, reason, actor: { type: 'admin', id: adminId } });
+      const { grant } = await this.grants.give(tx, { accountId: account.id, source: 'gift', endsAt: until ?? null, reason, actor: { type: 'admin', id: adminId } });
+      await this.notifications.add(tx, [{ accountId: account.id, kind: 'premium_active', key: `premium_gift:${grant.id}`, data: { gift: true, until: until?.toISOString() ?? null, amount: null } }]);
+      return grant.id;
     });
     const detail = `Premium is open for you${until ? ` until ${until.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })}` : ''}, a gift from Tedix. You pay nothing and nothing renews.`;
-    const sent = await this.mail.sendTemplate(account.email, 'premium-gift', { name: account.name?.trim() || 'there', url: '', validFor: '', detail }).catch(() => false);
+    const sent = await this.emails.deliver({ key: `premium_gift:${grantId}`, template: 'premium-gift', accountId: account.id, to: account.email, values: { name: account.name?.trim() || 'there', detail } }).catch(() => false);
     if (!sent) this.logger.warn(`Gift email for account ${account.id} not sent`);
     return this.list({ page: 1 });
   }

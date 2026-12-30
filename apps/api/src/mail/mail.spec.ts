@@ -7,12 +7,12 @@ const values = { name: 'Maria', url: 'https://app.tedix.eu/EmailLogin?token=ev_a
 
 describe('email templates', () => {
   it.each(Object.keys(EMAILS) as EmailName[])('%s: fills every placeholder and attaches only the images it shows', (name) => {
-    const email = renderEmail(name, { ...values, detail: 'n***w@example.com' }, brand);
+    const email = renderEmail(name, { ...values, detail: 'n***w@example.com', headline: 'What happened' }, brand);
     expect(email.subject).toBe(EMAILS[name].subject);
     expect(email.html).not.toMatch(/\{\{/);
     expect(email.text).not.toMatch(/\{\{/);
-    // The parent's email greets the parent and names the child; every other email greets the student.
-    expect(email.html).toContain(name === 'parent-consent' ? 'Maria won a prize on Tedix' : 'Hello, Maria!');
+    // The parent's email greets the parent and names the child; an admin is greeted without a name; every other email greets the student.
+    expect(email.html).toContain(name === 'parent-consent' ? 'Maria won a prize on Tedix' : name.startsWith('admin-') ? 'Hello!' : 'Hello, Maria!');
     expect(email.html).toContain('Tedix, Cluj-Napoca');
     if (EMAILS[name].kind === 'link') {
       expect(email.html).toContain('href="https://app.tedix.eu/EmailLogin?token=ev_abc"');
@@ -20,6 +20,11 @@ describe('email templates', () => {
       expect(email.text).toContain('https://app.tedix.eu/EmailLogin?token=ev_abc');
       // The question about a price does not expire with its link: the text says until when.
       if (!name.startsWith('premium-price')) expect(email.text).toContain('24 hours');
+    } else if (EMAILS[name].kind === 'page') {
+      // A button to a page of the app: nothing that expires.
+      expect(email.html).toContain(`>${EMAILS[name].buttonLabel}</a>`);
+      expect(email.text).toContain(values.url);
+      expect(email.text).not.toContain('expires');
     } else {
       // A notice has no button and no link with a token.
       expect(email.html).not.toContain('token=ev_abc');
@@ -27,7 +32,7 @@ describe('email templates', () => {
     }
     if (name === 'email-changed') expect(email.text).toContain('n***w@example.com');
     const cids = email.attachments!.map((a) => a.cid).sort();
-    const hero = ['verify-email', 'premium-active', 'premium-gift'].includes(name) ? 'tedix-bear-wave' : 'tedix-bear-notes';
+    const hero = ['verify-email', 'premium-active', 'premium-gift', 'prize-won', 'prize-shipped', 'account-reactivated'].includes(name) ? 'tedix-bear-wave' : 'tedix-bear-notes';
     expect(cids).toEqual(['tedix-instagram', 'tedix-logo', 'tedix-tiktok', hero].sort()); // no X: its link isn't set
     for (const a of email.attachments!) expect(a.content.subarray(1, 4).toString()).toBe('PNG');
   });

@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ListQuery } from '../../common/list-query';
 import { baseError, throwIfErrors } from '../../common/validation-error';
+import { NotificationEmailsService } from '../../notifications/notification-emails.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { hashPassword, passwordErrors } from '../auth/password';
 
@@ -65,7 +66,10 @@ export async function emailErrors(prisma: PrismaService, email: string, exceptId
  */
 @Injectable()
 export class AdminUsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly emails: NotificationEmailsService,
+  ) {}
 
   async list(query: ListQuery, filters: { twoFactorEnabled?: boolean }) {
     const twoFactor: Prisma.AdminUserWhereInput | undefined =
@@ -122,6 +126,7 @@ export class AdminUsersService {
     const current = await this.get(id);
     throwIfErrors({ password: passwordErrors(input.password, input.passwordConfirmation, { email: current.email }) });
     await this.prisma.adminUser.update({ where: { id }, data: { encryptedPassword: await hashPassword(String(input.password)) } });
+    await this.tell(id, current.email, 'Your password was reset', 'Another admin set a new password for your Tedix Admin account, and you were signed out everywhere. Ask them for it, then change it in My Account.');
     return this.get(id);
   }
 
@@ -131,6 +136,7 @@ export class AdminUsersService {
     const current = await this.get(id);
     if (!current.twoFactorEnabled) baseError('Two-factor authentication is already off for this admin.');
     await this.prisma.adminUser.update({ where: { id }, data: { twoFactorEnabled: false, googleSecret: null } });
+    await this.tell(id, current.email, 'Your two-factor authentication was turned off', 'Another admin turned off two-factor authentication for your Tedix Admin account. Turn it on again in My Account.');
     return this.get(id);
   }
 
@@ -146,6 +152,11 @@ export class AdminUsersService {
       await tx.adminUser.delete({ where: { id } });
     });
     return admin;
+  }
+
+  /** Security: the admin hears of it by email, whoever did it. Without db change 038 nothing is sent, as before. */
+  private async tell(id: bigint, email: string, headline: string, detail: string) {
+    if (await this.emails.ready()) await this.emails.deliver({ template: 'admin-security', adminUserId: id, to: email, values: { name: 'there', headline, detail } });
   }
 
   private notSelf(id: bigint, actorId: bigint, message: string) {

@@ -1,0 +1,6 @@
+Hello, {{name}}!
+{{headline}}
+
+{{detail}}
+
+This is a service message about your Tedix account. If you have a question, contact us at {{websiteLabel}}.

@@ -10,11 +10,14 @@ import { Muted, Rec, Section, Thumb, fmtDateTime } from './shared';
  */
 
 export type ClaimStatus = 'pending' | 'claimed' | 'shipped' | 'delivered' | 'credited';
+export type Consent = 'not_requested' | 'pending' | 'accepted' | 'declined';
 export interface FileRef { url?: string; filename?: string; contentType?: string }
 export interface Claim {
   fullName: string | null; email: string | null; phone: string | null; addressLine1: string | null; addressLine2: string | null; city: string | null;
   country: string | null; postalCode: string | null; trackingNumber: string | null; claimedAt: string | null; shippedAt: string | null; deliveredAt: string | null;
   shipBlockedReason: string | null; deliverBlockedReason: string | null;
+  /** The answer of a parent; null or missing: not asked for (before db change 022). */
+  parentConsent?: Consent | null;
 }
 /** One reward as the claim components need it. */
 export interface ClaimItem {
@@ -57,6 +60,17 @@ export function ClaimStatusChip({ item, awarded = true }: { item: Pick<ClaimItem
   if (item.status === 'pending' && item.prizeType === 'xp' && awarded) return <Chip size="small" label="XP not credited" variant="outlined" color="warning" />;
   const s = STATUS_CHIP[item.status];
   return <Chip size="small" label={s.label} color={s.color} variant={item.status === 'pending' ? 'outlined' : 'filled'} />;
+}
+
+const CONSENT: Record<Consent, { label: string; bg: string; fg: string; note: string }> = {
+  not_requested: { label: 'Parent: not asked yet', bg: '#F1F3F6', fg: '#5B6472', note: 'The student has not sent the request to a parent yet (they do it in the app when they see the prize).' },
+  pending: { label: 'Parent: waiting', bg: '#FFF4D6', fg: '#8A5A00', note: 'A confirmation email was sent to the parent; waiting for the answer (the link works 14 days; the student can send it again).' },
+  accepted: { label: 'Parent: confirmed', bg: '#E8F5EC', fg: '#1E6B37', note: 'A parent confirmed: the gift can be shipped.' },
+  declined: { label: 'Parent: declined', bg: '#FDECEC', fg: '#A12B2B', note: 'A parent declined: the gift is not shipped.' },
+};
+export function ConsentChip({ value }: { value: Consent }) {
+  const c = CONSENT[value] ?? CONSENT.not_requested;
+  return <Box component="span" title={c.note} sx={{ display: 'inline-block', px: 1, py: 0.25, borderRadius: 10, fontSize: 12, fontWeight: 600, bgcolor: c.bg, color: c.fg, whiteSpace: 'nowrap' }}>{c.label}</Box>;
 }
 
 export function RankBubble({ rank, first }: { rank: number | null; first?: boolean }) {
@@ -154,7 +168,7 @@ export function GiftClaimsSection({ gifts, busy, onStep, empty, subtitle }: {
   return (
     <Section
       title={`Gift claims (${gifts.length})`}
-      subtitle={subtitle ?? (gifts.length ? `${count('claimed')} to ship · ${count('shipped')} on the way · ${count('pending')} not claimed yet · ${count('delivered')} delivered` : undefined)}
+      subtitle={subtitle ?? (gifts.length ? `${count('claimed')} to ship · ${count('shipped')} on the way · ${count('pending')} not claimed yet · ${count('delivered')} delivered.${gifts.some((g) => g.claim?.parentConsent) ? ' A gift is shipped only after a parent agrees: the student asks from the app, the parent answers by email.' : ''}` : undefined)}
     >
       {!gifts.length ? (
         <Muted>{empty ?? 'No gifts here: every reward was XP.'}</Muted>
@@ -206,6 +220,7 @@ function GiftClaimCard({ item: g, busy, onShip, onDeliver }: { item: ClaimItem; 
             <Typography variant="body2" sx={{ fontWeight: 600 }}>{g.rank ? `#${g.rank} · ` : ''}{g.rewardGiftName ?? 'Gift'}</Typography>
             <Typography variant="caption" color="text.secondary" component="div">{g.student}</Typography>
             {g.context && <Typography variant="caption" color="text.secondary" component="div">{g.context}</Typography>}
+            {claim?.parentConsent && g.status !== 'delivered' && <Box sx={{ mt: 0.5 }}><ConsentChip value={claim.parentConsent} /></Box>}
           </Box>
         </Stack>
 

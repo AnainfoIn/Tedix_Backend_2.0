@@ -1,5 +1,9 @@
 import { registerHooks, ResourceHooks } from '../hooks';
 
+const GIFT = 0;
+/** Shipped, Delivered (campaign and TIP allocations; a monthly one has neither). */
+const SHIPPING = [2, 3];
+
 /**
  * Rails ClaimableReward + prevent_edit_when_finalized on the reward allocation models.
  * `finalized` are the statuses after which a claim can no longer change.
@@ -23,6 +27,10 @@ function claimHooks(finalized: number[], closedCheck?: { table: string; column: 
         }
         const email = current.email as string | null;
         if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) add('base', 'Email must be a valid email address');
+      }
+      // One way to ship: the winners' page checks the parent's consent, writes the time and tells the student.
+      if (closedCheck && Number(current.prizeType) === GIFT && Number(values.status) !== Number(current.status) && SHIPPING.includes(Number(values.status))) {
+        add('status', 'A gift is marked as shipped or delivered on the page of its competition, under the winners: a parent must have agreed first');
       }
       if (closedCheck) {
         const id = current[closedCheck.column.replace(/_([a-z])/g, (_, x: string) => x.toUpperCase())];

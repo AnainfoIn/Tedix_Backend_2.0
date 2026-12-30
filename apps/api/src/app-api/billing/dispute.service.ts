@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { MailService } from '../../mail/mail.service';
+import { NotificationEmailsService } from '../../notifications/notification-emails.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { recordAudit } from '../entitlements/billing-audit';
 import { amountText, idOf } from './catalogue.rules';
@@ -29,7 +29,7 @@ export class DisputeService {
     private readonly stripe: StripeReader,
     private readonly sync: SubscriptionSyncService,
     private readonly manage: SubscriptionManageService,
-    private readonly mail: MailService,
+    private readonly emails: NotificationEmailsService,
   ) {}
 
   /** Reads one dispute from Stripe and does what follows from it. The message about it says only which one. */
@@ -116,7 +116,7 @@ export class DisputeService {
       const [a] = await this.prisma.$queryRaw<{ email: string; name: string | null }[]>`SELECT email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS name FROM accounts a WHERE id = ${accountId} AND status IS DISTINCT FROM 2`;
       if (!a) return;
       const detail = `The bank returned the payment of ${amountText(invoice.total, invoice.currency)} ${invoice.currency.toUpperCase()}, so the paid Premium of that payment has ended. Nothing more will be charged.`;
-      if (!(await this.mail.sendTemplate(a.email, 'premium-dispute-ended', { name: a.name?.trim() || 'there', url: '', validFor: '', detail }))) this.logger.warn(`Dispute email for account ${accountId} not sent`);
+      if (!(await this.emails.deliver({ key: `dispute_ended:${invoice.id}`, template: 'premium-dispute-ended', accountId, to: a.email, values: { name: a.name?.trim() || 'there', detail } }))) this.logger.warn(`Dispute email for account ${accountId} not sent`);
     } catch (e) {
       this.logger.error(`Dispute email for account ${accountId}: ${(e as Error).message}`);
     }

@@ -1,10 +1,14 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { hasDbChange } from '../../common/db-changes';
 import { APP_TIME_ZONE } from '../../common/time-zone';
+import { AppEnv } from '../../config/env';
+import { APP_ENV } from '../../config/env.module';
+import { NewNotification, NotificationsService } from '../../notifications/notifications.service';
+import { wonEmail, wonOf } from '../../notifications/prize-messages';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
-import { isGift, MetricKey, metricKeyOf, Ym, ymAt, ymIndex, ymOf } from './monthly-achievements.rules';
+import { isGift, MetricKey, metricKeyOf, TITLE_NAMES, Ym, ymAt, ymIndex, ymOf } from './monthly-achievements.rules';
 import { buildStudents, ConfigForRun, MAX_JOB_ATTEMPTS, selectWinners, SessionRow, StudentMonth, TitleResult, validCriteria } from './monthly-job.rules';
 
 type Db = Prisma.TransactionClient | PrismaService;
@@ -65,6 +69,8 @@ export class MonthlyJobService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
+    private readonly notifications: NotificationsService,
+    @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
   onModuleInit(): void {
@@ -192,11 +198,28 @@ export class MonthlyJobService implements OnModuleInit, OnModuleDestroy {
       }
     }
     const ids = results.flatMap((r) => r.winners.map((w) => w.accountId));
+    await this.tellWinners(tx, m, saved.id);
     if (ids.length) await tx.$executeRaw`UPDATE accounts SET show_monthly_reward_popup = true WHERE id IN (${Prisma.join(ids)})`;
     // Rails' "last processed" on each active config (shown in Admin), and Rails never processes this month again.
     await tx.$executeRaw`UPDATE monthly_reward_configs SET last_processed_month = ${m.month}, last_processed_year = ${m.year}, processing = false, updated_at = ${NOW} WHERE active IS TRUE`;
     this.logger.log(`Monthly rewards of ${m.year}-${m.month}: ${winners} winner(s), run ${saved.id}`);
     return { status: 'completed', runId: saved.id, ...m, winners };
+  }
+
+  /** One notification per student for all their titles of the month, with what they won. The popup of the app stays as it is. */
+  private async tellWinners(tx: Prisma.TransactionClient, m: Ym, runId: bigint) {
+    const rows = await tx.$queryRaw<Array<{ id: bigint; account_id: bigint; metric_type: number; prize_type: number; gift: string | null; xp: number | null }>>`
+      SELECT id, account_id, metric_type, prize_type, reward_gift_name AS gift, xp_amount AS xp FROM monthly_reward_allocations WHERE run_id = ${runId} ORDER BY account_id, metric_type, id`;
+    const byAccount = new Map<bigint, typeof rows>();
+    for (const r of rows) byAccount.set(r.account_id, [...(byAccount.get(r.account_id) ?? []), r]);
+    await this.notifications.add(tx, [...byAccount].map(([accountId, mine]): NewNotification => {
+      const titles = mine.map((r) => TITLE_NAMES[metricKeyOf(r.metric_type)!] ?? 'Monthly title');
+      const won = wonOf(mine.filter((r) => isGift(r.prize_type) || r.xp).map((r) => ({ key: `monthly-${Number(r.id)}` as const, gift: isGift(r.prize_type) ? (r.gift ?? '') : null, xp: r.xp })));
+      return {
+        accountId, kind: 'monthly_titles', key: `monthly_titles:${m.year}-${m.month}:${accountId}`, data: { month: m.month, year: m.year, titles, ...won },
+        email: wonEmail(won, titles.length === 1 ? `You won a title: ${titles[0]}` : `You won ${titles.length} titles`, this.env.app.webUrl),
+      };
+    }));
   }
 
   // ------------------------------------------------------------------ reading

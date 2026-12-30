@@ -7,13 +7,12 @@ import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
 import { useCallback, useEffect, useState } from 'react';
 import { useNotify, useRefresh } from 'react-admin';
 import { ApiError, apiFetch } from '../../api';
-import { Action, Claim, ClaimStatus, ClaimStatusChip, ConfirmDialog, FileRef, GiftClaimsSection } from './rewardClaims';
+import { Action, Claim, ClaimStatus, ClaimStatusChip, ConfirmDialog, ConsentChip, FileRef, GiftClaimsSection } from './rewardClaims';
 import { Facts, Muted, Rec, Section, Thumb, fmtDateTime, useAll } from './shared';
 
 // ------------------------------------------------------------------ data
 
 type Stage = 'draft' | 'scheduled_or_open' | 'waiting' | 'voting' | 'ended' | 'review' | 'finalized';
-type Consent = 'not_requested' | 'pending' | 'accepted' | 'declined';
 interface Submission {
   id: number; accountId: number; email: string | null; userName: string | null; description: string | null; submittedAt: string | null; image: FileRef | null; video: FileRef | null; rewardId: number | null;
   /** Uploads used (1–3; replacing the entry before it gets a vote). */
@@ -23,7 +22,7 @@ interface Submission {
 }
 interface Reward {
   id: number; submissionId: number; rank: number | null; prizeType: 'gift' | 'xp'; rewardGiftId: number | null; rewardGiftName: string | null;
-  rewardGiftImage: FileRef | null; xpAmount: number | null; status: ClaimStatus; lockedReason: string | null; claim: (Claim & { parentConsent?: Consent | null }) | null;
+  rewardGiftImage: FileRef | null; xpAmount: number | null; status: ClaimStatus; lockedReason: string | null; claim: Claim | null;
 }
 interface Overview {
   competition: {
@@ -37,16 +36,6 @@ interface Overview {
 
 const fieldErrors = (e: unknown): Record<string, string[]> => ((e instanceof ApiError && (e.body as Rec)?.errors) || {}) as Record<string, string[]>;
 const studentName = (s?: Submission) => (s ? s.userName || s.email || `Student #${s.accountId}` : '—');
-const CONSENT: Record<Consent, { label: string; bg: string; fg: string; note: string }> = {
-  not_requested: { label: 'Parent: not asked yet', bg: '#F1F3F6', fg: '#5B6472', note: 'The student has not sent the request to a parent yet (they do it in the app when they see the prize).' },
-  pending: { label: 'Parent: waiting', bg: '#FFF4D6', fg: '#8A5A00', note: 'A confirmation email was sent to the parent; waiting for the answer (the link works 14 days; the student can send it again).' },
-  accepted: { label: 'Parent: confirmed', bg: '#E8F5EC', fg: '#1E6B37', note: 'A parent confirmed: the gift can be shipped.' },
-  declined: { label: 'Parent: declined', bg: '#FDECEC', fg: '#A12B2B', note: 'A parent declined: the gift is not shipped.' },
-};
-function ConsentChip({ value }: { value: Consent }) {
-  const c = CONSENT[value] ?? CONSENT.not_requested;
-  return <Box component="span" title={c.note} sx={{ display: 'inline-block', px: 1, py: 0.25, borderRadius: 10, fontSize: 12, fontWeight: 600, bgcolor: c.bg, color: c.fg, whiteSpace: 'nowrap' }}>{c.label}</Box>;
-}
 function VotesBadge({ s }: { s?: Submission }) {
   if (s?.votes == null) return null;
   return (
@@ -142,7 +131,7 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
             ['Entries', String(summary.submissions)],
             ...(voting ? [['Votes cast', `${summary.votes ?? 0} from ${summary.voters ?? 0} student${summary.voters === 1 ? '' : 's'}`] as [string, string]] : []),
             ['Rewarded', String(summary.rewarded)],
-            ['Gifts', voting && summary.giftsWaitingForParent ? `${summary.gifts} (${summary.giftsWaitingForParent} waiting for a parent)` : String(summary.gifts)],
+            ['Gifts', summary.giftsWaitingForParent ? `${summary.gifts} (${summary.giftsWaitingForParent} waiting for a parent)` : String(summary.gifts)],
             [finalized ? 'XP rewards' : 'XP to credit on finalize', finalized ? String(summary.xpRewards) : `${summary.xpToCredit.toLocaleString()} XP`],
           ]} />
         </Stack>
@@ -177,7 +166,7 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
                   </Stack>
                   <Stack spacing={0.5} sx={{ minWidth: 140, alignItems: 'flex-start' }}>
                     <ClaimStatusChip item={r} awarded={finalized} />
-                    {voting && r.prizeType === 'gift' && finalized && <ConsentChip value={r.claim?.parentConsent ?? 'not_requested'} />}
+                    {r.prizeType === 'gift' && finalized && r.claim?.parentConsent && <ConsentChip value={r.claim.parentConsent} />}
                   </Stack>
                   {!finalized && (
                     <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
@@ -211,9 +200,7 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
           gifts={gifts.map((g) => ({
             ...g,
             student: studentName(byId.get(g.submissionId)),
-            context: voting ? CONSENT[g.claim?.parentConsent ?? 'not_requested']?.label : undefined,
           }))}
-          subtitle={voting ? 'A gift is shipped only after a parent confirms it (the student asks a parent from the app; the parent answers by email).' : undefined}
           busy={busy}
           empty="No gifts in this competition: every reward was XP."
           onStep={(g, step, trackingNumber) => run(`/${g.id}/${step}`, { method: 'POST', body: step === 'ship' ? JSON.stringify({ trackingNumber }) : undefined }, step === 'ship' ? 'Marked as shipped' : 'Marked as delivered')}
@@ -326,7 +313,7 @@ export function TipRewardsPanel({ competitionId }: { competitionId: unknown }) {
           <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
             <li>{summary.rewarded} reward{summary.rewarded === 1 ? '' : 's'} in rank order{summary.unrewarded ? `; ${summary.unrewarded} entr${summary.unrewarded === 1 ? 'y gets' : 'ies get'} no reward` : ''}.</li>
             {summary.xpRewards > 0 && <li><b>{summary.xpToCredit.toLocaleString()} XP</b> is added to {summary.xpRewards} student account{summary.xpRewards === 1 ? '' : 's'} right away.</li>}
-            {summary.gifts > 0 && <li>{summary.gifts === 1 ? '1 gift: the student claims it' : `${summary.gifts} gifts: the students claim them`} in the app with a delivery address, then you ship from this page{voting ? ' once a parent confirms' : ''}.</li>}
+            {summary.gifts > 0 && <li>{summary.gifts === 1 ? '1 gift: the student claims it' : `${summary.gifts} gifts: the students claim them`} in the app with a delivery address, then you ship from this page once a parent confirms.</li>}
             {voting && <li>Students see the results: the ranking by votes and the prizes.</li>}
           </Box>
           {!summary.rewarded && <Alert severity="warning">No reward is assigned: finalizing only locks the competition.</Alert>}

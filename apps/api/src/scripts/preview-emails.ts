@@ -15,7 +15,7 @@ const brand = {
   websiteUrl: (process.env.APP_WEB_URL || DEFAULT_APP_WEB_URL).replace(/\/+$/, ''),
   social: { tiktok: 'https://www.tiktok.com/', x: 'https://x.com/', instagram: 'https://www.instagram.com/' },
 };
-const samples: Record<EmailName, { path: string; validFor: string; detail?: string }> = {
+const samples: Record<EmailName, { path: string; validFor: string; detail?: string; headline?: string; subject?: string }> = {
   'verify-email': { path: '/EmailLogin?token=ev_preview', validFor: '24 hours' },
   'reset-password': { path: '/CreateNewPassword?token=pr_preview', validFor: '30 minutes' },
   'confirm-email-change': { path: '/ConfirmEmailChange?token=ec_preview', validFor: '24 hours' },
@@ -32,10 +32,19 @@ const samples: Record<EmailName, { path: string; validFor: string; detail?: stri
   'premium-price-answer': { path: '', validFor: '', detail: 'You accepted the new price: 25.00 EUR per year from 25 December 2027. Nothing was charged today. You can change your mind until then.' },
   'premium-renewal-off': { path: '', validFor: '', detail: 'What you paid for stays yours until 25 December 2027. Nothing more will be charged.' },
   'premium-renewal-on': { path: '', validFor: '', detail: 'The next charge is 19.00 EUR on 25 December 2027. Nothing was charged today.' },
-  'account-deleted': { path: '', validFor: '' },
+  'account-deleted': { path: '', validFor: '', detail: 'As you asked, your account and its personal details were removed and you were signed out everywhere. We’re sorry to see you go!' },
+  'prize-won': { path: '/profile', validFor: '', headline: 'You finished 2nd in Winter Arena', detail: 'Headphones' },
+  'prize-reminder': { path: '/profile', validFor: '', headline: 'Your prize is waiting', detail: 'Tell us where to send your prize (Headphones), and ask a parent to confirm.' },
+  'prize-shipped': { path: '/profile', validFor: '', headline: 'Headphones', detail: 'Tracking number: RO 123 456 789' },
+  'premium-renews-soon': { path: '/profile/subscription', validFor: '', detail: 'On 15 January 2028 we charge 19.00 EUR for the next period.' },
+  'account-suspended': { path: '', validFor: '', detail: 'You can’t sign in until 15 January 2028. The day after, your account opens again by itself.' },
+  'account-reactivated': { path: '', validFor: '' },
+  'admin-security': { path: '', validFor: '', headline: 'Your password was reset', detail: 'Another admin set a new password for your Tedix Admin account, and you were signed out everywhere. Ask them for it, then change it in My Account.' },
+  'admin-dispute': { path: '', validFor: '', headline: 'A bank dispute needs an answer', detail: 'andrei.pop, 19.00 EUR. The bank wants the answer by 12 January 2028. Answer it in Stripe. The subscriber is in Tedix Admin, under Subscriptions, Subscribers.' },
+  announcement: { path: '', validFor: '', subject: 'Tedix is closed for an hour on Sunday', headline: 'Tedix is closed for an hour on Sunday', detail: 'We are improving the app on Sunday from 07:00 to 08:00.\nYour lessons and XP are safe.' },
 };
 for (const name of Object.keys(EMAILS) as EmailName[]) {
-  const email = renderEmail(name, { name: 'Maria', url: brand.websiteUrl + samples[name].path, validFor: samples[name].validFor, detail: samples[name].detail ?? 'n***w@example.com' }, brand);
+  const email = renderEmail(name, { name: 'Maria', url: brand.websiteUrl + samples[name].path, validFor: samples[name].validFor, detail: samples[name].detail ?? 'n***w@example.com', headline: samples[name].headline, subject: samples[name].subject }, brand);
   let html = email.html;
   for (const a of email.attachments ?? []) html = html.split(`cid:${a.cid}`).join(`data:${a.contentType};base64,${a.content.toString('base64')}`);
   writeFileSync(join(dir, `${name}.html`), html);

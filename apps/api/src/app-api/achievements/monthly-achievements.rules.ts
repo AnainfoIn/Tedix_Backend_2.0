@@ -20,6 +20,11 @@ export const METRIC_KEYS = [
   'best_shadow_finder',
 ] as const;
 export type MetricKey = (typeof METRIC_KEYS)[number];
+/** The titles in English, for notifications and emails (the app has its own names and images). */
+export const TITLE_NAMES: Record<MetricKey, string> = {
+  best_focused_student: 'Best Focused Student', improver_of_month: 'Improver of the Month', finest_weekly_challenger: 'Finest Weekly Challenger', best_puzzle_mixer: 'Best Puzzle Mixer',
+  training_champion: 'Training Champion', challenger_of_month: 'Challenger of the Month', performer_of_month: 'Performer of the Month', best_achiever: 'Best Achiever', best_shadow_finder: 'Best Shadow Finder',
+};
 
 export const metricKeyOf = (metricType: number | null | undefined): MetricKey | null =>
   metricType != null && Number.isInteger(Number(metricType)) ? (METRIC_KEYS[Number(metricType)] ?? null) : null;

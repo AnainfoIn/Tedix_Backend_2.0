@@ -302,6 +302,9 @@ describeDb('Monthly rewards job (e2e)', () => {
   it('the job gives last month once: two at once, then again', async () => {
     const xpBefore = await q('SELECT id, total_xp FROM accounts ORDER BY id');
     const [a, b] = await Promise.all([job.process(due, { manual: false }), job.process(due, { manual: false })]);
+    // Each winner is told once, for all the titles together; an email only when a physical prize is among them.
+    expect(await q(`SELECT n.account_id::int AS a, jsonb_array_length(n.data->'titles') AS titles, EXISTS (SELECT 1 FROM notification_emails e WHERE e.dedupe_key = n.dedupe_key) AS email FROM notifications n WHERE n.kind = 'monthly_titles' ORDER BY 1`))
+      .toEqual(await q(`SELECT account_id::int AS a, COUNT(*)::int AS titles, bool_or(prize_type = 0) AS email FROM monthly_reward_allocations WHERE year = ${due.year} AND month = ${due.month} GROUP BY 1 ORDER BY 1`));
     expect([a, b].map((o) => o.status).sort()).toEqual(['completed', 'skipped']);
     const done = (a.status === 'completed' ? a : b) as any;
     expect(done.winners).toBe(12);

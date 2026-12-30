@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { AppEnv } from '../../config/env';
 import { APP_ENV } from '../../config/env.module';
-import { MailService } from '../../mail/mail.service';
+import { NotificationEmailsService } from '../../notifications/notification-emails.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../common/app-error';
 import { RATE_RULES, RateLimiterService } from '../common/rate-limiter.service';
@@ -43,7 +43,7 @@ export class SubscriptionManageService {
     private readonly sync: SubscriptionSyncService,
     private readonly checkout: CheckoutService,
     private readonly rate: RateLimiterService,
-    private readonly mail: MailService,
+    private readonly emails: NotificationEmailsService,
     private readonly previous: PreviousAppService,
     @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
@@ -402,7 +402,7 @@ export class SubscriptionManageService {
         ended: 'The new period was not paid, so your subscription has ended. Nothing more will be charged.',
         renewal_on: r.amount !== null && r.currency ? `The next charge is ${amountText(Number(r.amount), r.currency)} ${r.currency.toUpperCase()} on ${on(r.period_end)}. Nothing was charged today.` : `It renews on ${on(r.period_end)}. Nothing was charged today.`,
       }[what];
-      const sent = await this.mail.sendTemplate(r.email, what === 'renewal_on' ? 'premium-renewal-on' : 'premium-renewal-off', { name: r.name?.trim() || 'there', url: '', validFor: '', detail: why ? `${why} ${detail}` : detail });
+      const sent = await this.emails.deliver({ template: what === 'renewal_on' ? 'premium-renewal-on' : 'premium-renewal-off', accountId, to: r.email, values: { name: r.name?.trim() || 'there', detail: why ? `${why} ${detail}` : detail } });
       if (!sent) this.logger.warn(`Renewal email for account ${accountId} not sent`);
     } catch (e) {
       this.logger.error(`Renewal email for account ${accountId}: ${(e as Error).message}`);

@@ -241,6 +241,11 @@ describeDb('TIP competitions with voting (e2e)', () => {
     expect((await admin.post(`/tip_competitions/${id}/rewards`, { submissionId: sub('ben'), prizeType: 'xp', xpAmount: 40 })).status).toBe(201);
     const fin = await admin.post(`/tip_competitions/${id}/rewards/finalize`, { expectedRewards: 2 });
     expect([fin.status, fin.body.data.competition.stage]).toEqual([201, 'finalized']);
+    // Everybody with an entry is told once: the place by votes and the prize; an email only for the physical one.
+    const told = await q(`SELECT account_id::int AS a, count(*)::int AS n, bool_or(data->>'gift' IS NOT NULL) AS gift, bool_and((data->>'place') IS NOT NULL) AS placed FROM notifications WHERE kind = 'tip_results' AND (data->>'tipId')::int = ${id} GROUP BY 1 ORDER BY 1`);
+    const entries = await q(`SELECT account_id::int AS a FROM tip_submissions WHERE tip_competition_id = ${id} ORDER BY 1`);
+    expect(told.map((r) => [r.a, r.n, r.placed])).toEqual(entries.map((e) => [e.a, 1, true]));
+    expect(await q(`SELECT account_id::int AS a FROM notification_emails WHERE template = 'prize-won' AND dedupe_key LIKE 'tip_results:${id}:%'`)).toEqual(told.filter((r) => r.gift).map((r) => ({ a: r.a })));
     // ben's XP waits for his claim (db change 026), then is added once.
     const benXp = async () => (await q<{ total_xp: number }>(`SELECT total_xp FROM accounts WHERE id = ${accountIds.ben}`))[0].total_xp;
     expect(await benXp()).toBe(100);
@@ -329,7 +334,7 @@ describeDb('TIP competitions with voting (e2e)', () => {
     expect((await tip('ben').votes(id, [subs[0].id])).body.code).toBe('VOTING_NOT_OPEN');
   });
 
-  it('old competitions (no voting window) keep the review flow: no replacing, no voting, gifts shipped without consent', async () => {
+  it('old competitions (no voting window) keep the review flow: no replacing, no voting; a gift still needs a parent', async () => {
     const id = await votingCompetition('Old style');
     await x(`UPDATE tip_competitions SET voting_start_date = NULL, voting_end_date = NULL WHERE id = ${id}`);
     expect((await tip('dan').get(`/${id}`)).body.data).toMatchObject({ mode: 'review', phase: 'submission' });
@@ -346,7 +351,9 @@ describeDb('TIP competitions with voting (e2e)', () => {
     expect([results.mode, results.ranking, results.winners.length]).toEqual(['review', [], 1]);
     await tip('dan').post(`/${id}/reward/claim`, { fullName: 'Dan Pop', email: 'dan@tedix.test', phone: '+40712345678', addressLine1: 'Str. 3', city: 'Cluj', country: 'Romania', postalCode: '400001' });
     const reward = (await admin.get(`/tip_competitions/${id}/rewards`)).body.data.rewards[0];
-    expect(reward.claim).toMatchObject({ parentConsent: null, shipBlockedReason: null });
+    expect(reward.claim).toMatchObject({ parentConsent: 'not_requested', shipBlockedReason: 'The student has not asked a parent to confirm yet.' });
+    expect((await admin.post(`/tip_competitions/${id}/rewards/${reward.id}/ship`, {})).status).toBe(422);
+    await x(`INSERT INTO parent_consents (account_id, parent_email, status, requested_at, decided_at, created_at, updated_at) SELECT account_id, 'mum@tedix.test', 'accepted', now(), now(), now(), now() FROM tip_competition_reward_allocations WHERE id = ${reward.id}`);
     expect((await admin.post(`/tip_competitions/${id}/rewards/${reward.id}/ship`, {})).status).toBe(201);
   });
 });

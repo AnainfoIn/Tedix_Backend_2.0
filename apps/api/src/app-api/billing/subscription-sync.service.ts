@@ -3,7 +3,10 @@ import { Prisma } from '@prisma/client';
 import { AppEnv } from '../../config/env';
 import { APP_ENV } from '../../config/env.module';
 import { hasDbChange } from '../../common/db-changes';
+import { EmailName } from '../../mail/email-templates';
 import { MailService } from '../../mail/mail.service';
+import { NotificationEmailsService } from '../../notifications/notification-emails.service';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditActor, recordAudit } from '../entitlements/billing-audit';
 import { PremiumGrantsService } from '../entitlements/premium-grants.service';
@@ -50,6 +53,8 @@ export class SubscriptionSyncService {
     private readonly grants: PremiumGrantsService,
     private readonly mail: MailService,
     @Inject(APP_ENV) private readonly env: AppEnv,
+    private readonly emails: NotificationEmailsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   ready(): Promise<boolean> {
@@ -295,40 +300,64 @@ export class SubscriptionSyncService {
     if (await hasDbChange(this.prisma, 'paymentProblems')) await this.sendGraceEmails(accountId);
   }
 
+  /**
+   * Saves what is due and its email together (claimed once), then sends it. Without db change 038 the email is only tried once, as before.
+   * An email that fails never undoes a purchase.
+   */
+  private async tell<T extends { template: EmailName; email: string; key: string; name: string | null; detail: string }>(accountId: bigint, claim: (tx: Tx) => Promise<T[]>): Promise<void> {
+    const queued = await this.emails.ready();
+    const { due, ids } = await this.prisma.$transaction(async (tx) => {
+      const due = await claim(tx);
+      return { due, ids: await this.emails.enqueue(tx, due.map((d) => ({ key: d.key, template: d.template, accountId, to: d.email, values: { name: d.name?.trim() || 'there', detail: d.detail } }))) };
+    });
+    if (queued) return this.emails.sendNow(ids);
+    for (const d of due) if (!(await this.mail.sendTemplate(d.email, d.template, { name: d.name?.trim() || 'there', url: '', validFor: '', detail: d.detail }))) this.logger.warn(`Email ${d.template} for account ${accountId} not sent`);
+  }
+
   /** The renewal was refused, and later that Premium ended because of it: each once for a grace period. */
   private async sendGraceEmails(accountId: bigint): Promise<void> {
     for (const what of ['started', 'ended'] as const) {
-      const due = await this.prisma.$queryRaw<{ email: string; name: string | null; amount: bigint; currency: string; until: Date }[]>`
-        WITH claimed AS (
-          UPDATE billing_subscriptions SET ${what === 'started' ? Prisma.sql`grace_email_at = now()` : Prisma.sql`grace_ended_email_at = now()`}
-          WHERE account_id = ${accountId} AND grace_started_at IS NOT NULL AND ${what === 'started'
-            ? Prisma.sql`access_phase = 'grace' AND grace_until > now() AND grace_email_at IS NULL`
-            : Prisma.sql`(access_phase IS NULL OR grace_until <= now()) AND grace_ended_email_at IS NULL`}
-          RETURNING account_id, price_id, grace_until)
-        SELECT a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS name, p.unit_amount AS amount, p.currency, c.grace_until AS until
-        FROM claimed c JOIN accounts a ON a.id = c.account_id JOIN billing_prices p ON p.id = c.price_id WHERE a.status IS DISTINCT FROM ${STATUS_DELETED}`;
-      for (const d of due) {
-        const amount = `${amountText(Number(d.amount), d.currency)} ${d.currency.toUpperCase()}`;
-        const on = d.until.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-        const detail = what === 'started' ? `The renewal payment of ${amount} did not go through. Your paid Premium stays open until ${on}.` : `The renewal payment of ${amount} did not go through, and your paid Premium has ended.`;
-        if (!(await this.mail.sendTemplate(d.email, what === 'started' ? 'premium-payment-failed' : 'premium-payment-ended', { name: d.name?.trim() || 'there', url: '', validFor: '', detail }))) this.logger.warn(`Payment email for account ${accountId} not sent`);
-      }
+      await this.tell(accountId, async (tx) => {
+        const due = await tx.$queryRaw<{ id: bigint; email: string; name: string | null; amount: bigint; currency: string; until: Date }[]>`
+          WITH claimed AS (
+            UPDATE billing_subscriptions SET ${what === 'started' ? Prisma.sql`grace_email_at = now()` : Prisma.sql`grace_ended_email_at = now()`}
+            WHERE account_id = ${accountId} AND grace_started_at IS NOT NULL AND ${what === 'started'
+              ? Prisma.sql`access_phase = 'grace' AND grace_until > now() AND grace_email_at IS NULL`
+              : Prisma.sql`(access_phase IS NULL OR grace_until <= now()) AND grace_ended_email_at IS NULL`}
+            RETURNING id, account_id, price_id, grace_until)
+          SELECT c.id, a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS name, p.unit_amount AS amount, p.currency, c.grace_until AS until
+          FROM claimed c JOIN accounts a ON a.id = c.account_id JOIN billing_prices p ON p.id = c.price_id WHERE a.status IS DISTINCT FROM ${STATUS_DELETED}`;
+        const keyOf = (d: { id: bigint; until: Date }) => `${what === 'started' ? 'payment_problem' : 'payment_ended'}:${d.id}:${d.until.toISOString()}`;
+        // In the app too. The end itself is told by PremiumGrantsService, when no other Premium counts.
+        if (what === 'started') await this.notifications.add(tx, due.map((d) => ({ accountId, kind: 'payment_problem', key: keyOf(d), data: { until: d.until.toISOString() } })));
+        return due.map((d) => {
+          const amount = `${amountText(Number(d.amount), d.currency)} ${d.currency.toUpperCase()}`;
+          const on = d.until.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+          return {
+            key: keyOf(d), email: d.email, name: d.name, template: what === 'started' ? ('premium-payment-failed' as const) : ('premium-payment-ended' as const),
+            detail: what === 'started' ? `The renewal payment of ${amount} did not go through. Your paid Premium stays open until ${on}.` : `The renewal payment of ${amount} did not go through, and your paid Premium has ended.`,
+          };
+        });
+      });
     }
   }
 
-  /** "Premium is open", once per subscription. An email that fails is logged and never undoes a purchase. */
-  private async sendActivationEmails(accountId: bigint): Promise<void> {
-    const due = await this.prisma.$queryRaw<{ email: string; name: string | null; amount: bigint; currency: string; interval: string; interval_count: number; ends: Date; cancel_at: Date | null }[]>`
-      WITH claimed AS (
-        UPDATE billing_subscriptions SET activation_email_at = now() WHERE account_id = ${accountId} AND activated_at IS NOT NULL AND activation_email_at IS NULL RETURNING account_id, price_id, current_period_end, cancel_at)
-      SELECT a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS name, p.unit_amount AS amount, p.currency, p.recurring_interval AS interval, p.interval_count, c.current_period_end AS ends, c.cancel_at
-      FROM claimed c JOIN accounts a ON a.id = c.account_id JOIN billing_prices p ON p.id = c.price_id`;
-    for (const d of due) {
-      const every = d.interval_count === 1 ? `per ${d.interval}` : `every ${d.interval_count} ${d.interval}s`;
-      const on = d.ends.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
-      const detail = `${amountText(Number(d.amount), d.currency)} ${d.currency.toUpperCase()} ${every}. ${d.cancel_at ? `It ends on ${on}.` : `It renews on ${on}, until you turn renewal off.`}`;
-      if (!(await this.mail.sendTemplate(d.email, 'premium-active', { name: d.name?.trim() || 'there', url: '', validFor: '', detail }))) this.logger.warn(`Premium email for account ${accountId} not sent`);
-    }
+  /** "Premium is open", once per subscription. */
+  private sendActivationEmails(accountId: bigint): Promise<void> {
+    return this.tell(accountId, async (tx) => {
+      const due = await tx.$queryRaw<{ id: bigint; email: string; name: string | null; amount: bigint; currency: string; interval: string; interval_count: number; ends: Date; cancel_at: Date | null }[]>`
+        WITH claimed AS (
+          UPDATE billing_subscriptions SET activation_email_at = now() WHERE account_id = ${accountId} AND activated_at IS NOT NULL AND activation_email_at IS NULL RETURNING id, account_id, price_id, current_period_end, cancel_at)
+        SELECT c.id, a.email, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS name, p.unit_amount AS amount, p.currency, p.recurring_interval AS interval, p.interval_count, c.current_period_end AS ends, c.cancel_at
+        FROM claimed c JOIN accounts a ON a.id = c.account_id JOIN billing_prices p ON p.id = c.price_id`;
+      const paid = (d: (typeof due)[number]) => `${amountText(Number(d.amount), d.currency)} ${d.currency.toUpperCase()}`;
+      await this.notifications.add(tx, due.map((d) => ({ accountId, kind: 'premium_active', key: `premium_active:${d.id}`, data: { gift: false, until: null, amount: paid(d) } })));
+      return due.map((d) => {
+        const every = d.interval_count === 1 ? `per ${d.interval}` : `every ${d.interval_count} ${d.interval}s`;
+        const on = d.ends.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+        return { key: `premium_active:${d.id}`, template: 'premium-active' as const, email: d.email, name: d.name, detail: `${paid(d)} ${every}. ${d.cancel_at ? `It ends on ${on}.` : `It renews on ${on}, until you turn renewal off.`}` };
+      });
+    });
   }
 
   /**

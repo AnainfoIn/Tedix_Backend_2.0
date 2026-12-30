@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
 import { safeHtml } from '../info/safe-html';
@@ -38,6 +39,7 @@ export class ShadowRewardService {
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly xp: XpService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   /**
@@ -58,7 +60,19 @@ export class ShadowRewardService {
     await tx.$executeRaw`
       INSERT INTO account_shadows (account_id, shadow_id, unlocked_at, active, created_at, updated_at)
       VALUES (${accountId}, ${shadow.id}, ${NOW}, false, ${NOW}, ${NOW})`;
+    await this.tellShieldComplete(tx, accountId, BigInt(shadow.shadow_category_id));
     return { reward: 'shadow', xpAwarded: 0, totalXp: null, shadow };
+  }
+
+  /** It was the last Shadow of its Shield, and the Shield is not claimed. */
+  private async tellShieldComplete(tx: Tx, accountId: bigint, categoryId: bigint) {
+    if (!(await this.notifications?.ready())) return;
+    const [shield] = await tx.$queryRaw<{ id: bigint; name: string }[]>`
+      SELECT sh.id, sh.name FROM shields sh JOIN shadow_categories c ON c.shield_id = sh.id
+      WHERE c.id = ${categoryId} AND NOT EXISTS (SELECT 1 FROM account_shields o WHERE o.account_id = ${accountId} AND o.shield_id = sh.id)
+        AND NOT EXISTS (SELECT 1 FROM shadows s JOIN shadow_categories k ON k.id = s.shadow_category_id WHERE k.shield_id = sh.id
+                        AND NOT EXISTS (SELECT 1 FROM account_shadows a WHERE a.account_id = ${accountId} AND a.shadow_id = s.id))`;
+    if (shield) await this.notifications!.add(tx, [{ accountId, kind: 'shield_complete', key: `shield_complete:${shield.id}:${accountId}`, data: { shieldId: Number(shield.id), shield: shield.name } }]);
   }
 
   /** Whether a claim would still give a Shadow (false: every Shadow is unlocked, a claim gives XP). */

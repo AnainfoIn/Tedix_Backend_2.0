@@ -1,4 +1,5 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService, UploadedFile } from '../../storage/storage.service';
 import { baseError, FieldErrors, throwIfErrors } from '../../common/validation-error';
@@ -49,6 +50,7 @@ export class RecordsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /** Column name → Postgres type name (udt_name, e.g. int8, varchar, jsonb, _int8). */
@@ -254,8 +256,8 @@ export class RecordsService {
 
   // ---------------------------------------------------------------------------------------
 
-  private context(): HookContext {
-    return { prisma: this.prisma };
+  private context(): HookContext & { notifications: NotificationsService } {
+    return { prisma: this.prisma, notifications: this.notifications };
   }
 
   private selectList(fields: FieldDef[], positioned = false): string {

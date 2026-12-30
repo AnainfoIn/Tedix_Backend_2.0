@@ -3,7 +3,7 @@ import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import { useCallback, useEffect, useState } from 'react';
 import { useNotify } from 'react-admin';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError, apiFetch } from '../../api';
 import { ClaimItem, GiftClaimsSection, WinnersList, plural } from './rewardClaims';
 import { Facts, Muted, Rec, Section } from './shared';
@@ -49,7 +49,12 @@ const prizeText = (p: { prizeType: 'gift' | 'xp'; rewardGiftName: string | null;
  */
 export function MonthlyWinnersPanel({ configId }: { configId?: unknown }) {
   const notify = useNotify();
-  const [period, setPeriod] = useState<{ month: number; year: number } | null>(null);
+  // A notification opens the month it is about: ?month=11&year=2026.
+  const [params] = useSearchParams();
+  const [month, year] = [Number(params.get('month')), Number(params.get('year'))];
+  const asked = Number.isInteger(month) && month >= 1 && month <= 12 && Number.isInteger(year) && year > 2000 && year < 2100 ? { month, year } : null;
+  const [period, setPeriod] = useState<{ month: number; year: number } | null>(asked);
+  useEffect(() => { if (asked) setPeriod(asked); }, [month, year]); // eslint-disable-line react-hooks/exhaustive-deps
   const [metric, setMetric] = useState<number | 'all'>('all');
   const [data, setData] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);

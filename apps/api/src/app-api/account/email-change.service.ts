@@ -6,6 +6,7 @@ import { hasDbChange } from '../../common/db-changes';
 import { AppEnv } from '../../config/env';
 import { APP_ENV } from '../../config/env.module';
 import { MailService } from '../../mail/mail.service';
+import { NotificationEmailsService } from '../../notifications/notification-emails.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccountRow, AccountsRepository } from '../accounts/accounts.repository';
 import { maskEmail } from '../auth/password-reset.service';
@@ -36,6 +37,7 @@ export class EmailChangeService {
     private readonly accounts: AccountsRepository,
     private readonly tokens: AuthTokensService,
     private readonly mail: MailService,
+    private readonly emails: NotificationEmailsService,
     private readonly rate: RateLimiterService,
     private readonly stripe: StripeCustomerService,
     @Inject(APP_ENV) private readonly env: AppEnv,
@@ -133,12 +135,7 @@ export class EmailChangeService {
     });
 
     const name = await this.userName(result.accountId);
-    const noticeSent = await this.mail.sendTemplate(result.oldEmail, 'email-changed', {
-      name,
-      url: this.env.app.webUrl,
-      validFor: '',
-      detail: maskEmail(result.newEmail),
-    });
+    const noticeSent = await this.emails.deliver({ template: 'email-changed', to: result.oldEmail, accountId: result.accountId, values: { name, detail: maskEmail(result.newEmail) } });
     if (!noticeSent) this.logger.warn(`Email change notice to the old address of account ${result.accountId} not sent`);
     this.stripe.syncLater(result.accountId);
     return { email: result.newEmail, message: 'Your email was changed. Sign in again with your new email address.' };

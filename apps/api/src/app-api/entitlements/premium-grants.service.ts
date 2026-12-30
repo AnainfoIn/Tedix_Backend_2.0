@@ -1,9 +1,10 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { hasDbChange } from '../../common/db-changes';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuditActor, recordAudit } from './billing-audit';
-import { GrantSource } from './entitlements.rules';
+import { GrantSource, LEARNING_PREMIUM_XP } from './entitlements.rules';
 import { GRANT_COUNTS, OLD_SUBSCRIPTION } from './entitlements.service';
 
 type Tx = Prisma.TransactionClient;
@@ -56,7 +57,10 @@ export class PremiumGrantsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger('PremiumGrants');
   private sweeper?: NodeJS.Timeout;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   onModuleInit() {
     this.sweeper = setInterval(() => void this.syncDue().catch((e) => this.logger.warn(`Premium summary: ${(e as Error).message}`)), SWEEP_MS);
@@ -149,10 +153,20 @@ export class PremiumGrantsService implements OnModuleInit, OnModuleDestroy {
 
   /** payment_premium = a grant counts now, or a subscription of the previous app runs. The caller holds the account's row. */
   private async sync(tx: Tx, accountId: bigint): Promise<number> {
-    return tx.$executeRaw`
+    const [changed] = await tx.$queryRaw<{ premium: boolean; xp: number }[]>`
       UPDATE accounts a SET payment_premium = (c.counts OR ${OLD_SUBSCRIPTION}), updated_at = (now() AT TIME ZONE 'UTC')
       FROM (SELECT bool_or(${GRANT_COUNTS}) AS counts FROM premium_grants g WHERE g.account_id = ${accountId}) c
-      WHERE a.id = ${accountId} AND c.counts IS NOT NULL AND a.payment_premium IS DISTINCT FROM (c.counts OR ${OLD_SUBSCRIPTION})`;
+      WHERE a.id = ${accountId} AND c.counts IS NOT NULL AND a.payment_premium IS DISTINCT FROM (c.counts OR ${OLD_SUBSCRIPTION})
+      RETURNING a.payment_premium AS premium, COALESCE(a.total_xp, 0)::int AS xp`;
+    if (changed && !changed.premium) await this.tellEnded(tx, accountId, changed.xp);
+    return changed ? 1 : 0;
+  }
+
+  /** The last thing that gave Paid Premium is over. Why (a refused or returned payment) has its own email. */
+  private async tellEnded(tx: Tx, accountId: bigint, xp: number): Promise<void> {
+    if (!(await this.notifications.ready())) return;
+    const [last] = await tx.$queryRaw<{ at: string }[]>`SELECT EXTRACT(EPOCH FROM MAX(COALESCE(ended_at, ends_at)))::bigint::text AS at FROM premium_grants WHERE account_id = ${accountId}`;
+    await this.notifications.add(tx, [{ accountId, kind: 'premium_ended', key: `premium_ended:${accountId}:${last.at}`, data: { learning: xp >= LEARNING_PREMIUM_XP } }]);
   }
 
   /** The account's row, locked until the transaction ends; answers payment_premium. */

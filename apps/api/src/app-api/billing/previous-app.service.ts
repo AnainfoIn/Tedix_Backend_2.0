@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
-import { MailService } from '../../mail/mail.service';
+import { NotificationEmailsService } from '../../notifications/notification-emails.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../common/app-error';
 import { recordAudit } from '../entitlements/billing-audit';
@@ -35,7 +35,7 @@ export class PreviousAppService {
     private readonly stripe: StripeReader,
     private readonly writer: StripeWriter,
     private readonly sync: SubscriptionSyncService,
-    private readonly mail: MailService,
+    private readonly emails: NotificationEmailsService,
   ) {}
 
   /** The running one of this account, when it has no open subscription of this app. */
@@ -132,7 +132,7 @@ export class PreviousAppService {
         FROM accounts a JOIN bx_block_stripe_integration_subscriptions s ON s.account_id = a.id WHERE a.id = ${accountId} ORDER BY s.id DESC LIMIT 1`;
       const until = a.end_date?.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
       const detail = on ? `It renews${until ? ` on ${until}` : ''}. Nothing was charged today.` : `What you paid for stays yours${until ? ` until ${until}` : ''}. Nothing more will be charged.`;
-      await this.mail.sendTemplate(a.email, on ? 'premium-renewal-on' : 'premium-renewal-off', { name: a.name?.trim() || 'there', url: '', validFor: '', detail });
+      await this.emails.deliver({ template: on ? 'premium-renewal-on' : 'premium-renewal-off', accountId, to: a.email, values: { name: a.name?.trim() || 'there', detail } });
     } catch (e) {
       this.logger.error(`Renewal email for account ${accountId}: ${(e as Error).message}`);
     }

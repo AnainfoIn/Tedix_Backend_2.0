@@ -427,7 +427,11 @@ describeDb('generic admin resources (e2e)', () => {
     expect((await api().put(`/campaign_reward_claims/${claim.id}`, { status: 2 })).body.errors.base).toEqual(['Rewards can only be allocated once the campaign is closed']);
     await prisma.$executeRawUnsafe(`UPDATE campaigns SET status = 2 WHERE id = ${campaignId}`);
     const shipped = await api().put(`/campaign_reward_claims/${claim.id}`, { status: 2, trackingNumber: 'TRK1', fullName: 'Hacked' });
-    expect(shipped.body.data).toMatchObject({ status: 2, trackingNumber: 'TRK1', fullName: 'Ana Pop' });
+    // A gift is shipped on the winners' page of its campaign, where the parent's consent is checked.
+    expect([shipped.status, shipped.body.errors.status[0]]).toEqual([422, expect.stringMatching(/a parent must have agreed first$/)]);
+    const tracked = await api().put(`/campaign_reward_claims/${claim.id}`, { trackingNumber: 'TRK1', fullName: 'Hacked' });
+    expect(tracked.body.data).toMatchObject({ status: 1, trackingNumber: 'TRK1', fullName: 'Ana Pop' });
+    await prisma.$executeRawUnsafe(`UPDATE campaign_reward_allocations SET status = 2 WHERE id = ${claim.id}`);
     expect((await api().put(`/campaign_reward_claims/${claim.id}`, { status: 3 })).body.errors.base).toEqual(['Reward has already been finalized and cannot be edited']);
     expect((await api().post('/campaign_reward_claims', { status: 1 })).status).toBe(405);
     expect((await api().del(`/campaign_reward_claims/${claim.id}`)).status).toBe(405);
@@ -765,44 +769,19 @@ describeDb('generic admin resources (e2e)', () => {
     expect((await api('sub').post('/exercises', { name: 'x' })).status).toBe(403);
   });
 
-  it('creates notifications with their channels, schedule and targeting', async () => {
-    const empty = await api().post('/notifications', {});
-    expect(empty.body.errors).toEqual({ base: ['At least one notification type must be selected'], targetCountry: ["Targeting settings can't be blank"] });
-    const missing = await api().post('/notifications', { inapp: true, sms: true, smsSponsorMessage: true, targetCountry: ['Romania'] });
-    expect(missing.body.errors).toMatchObject({
-      inappSubject: ["Admin inapp notification subject can't be blank"],
-      smsName: ["Admin sms notification name can't be blank"],
-      smsSponsorBody: ["Admin sms notification sponsor body can't be blank"],
-    });
-    const created = await api().post('/notifications', {
-      inapp: true, inappSubject: 'Hello', inappContent: 'Line 1\nLine <2>', inappIsButton: true,
-      push: true, pushSubject: 'Ping', pushContent: 'Open the app',
-      scheduleType: 'weekly', scheduleTime: '2026-12-01T09:30:00Z', recurrenceWeekday: [1, 3],
-      targetCountry: ['Romania'], targetCity: ['Nowhere'], targetAccountType: ['student'],
-    });
-    expect(created.status).toBe(201);
-    const n = created.body.data;
-    expect(n).toMatchObject({
-      types: 'In-App, Push', status: 'draft', scheduleText: 'Weekly on Monday, Wednesday at 09:30', recurrenceWeekday: [1, 3],
-      targetingSummary: 'Countries: Romania | Cities: Nowhere | Account Types: student',
-      inappSubject: 'Hello', inappContent: 'Line 1\nLine <2>', inappIsButton: true, pushSubject: 'Ping', pushContent: 'Open the app',
-    });
-    expect(n.targetedAccountsCount).toBeGreaterThanOrEqual(0);
-    const [{ body }] = await prisma.$queryRawUnsafe<{ body: string }[]>(`SELECT body FROM action_text_rich_texts WHERE record_type = 'BxBlockNotifications::AdminInappNotification'`);
-    expect(body).toBe('<div>Line 1<br>Line &lt;2&gt;</div>');
-
-    const [{ id: kid }] = await prisma.$queryRawUnsafe<{ id: bigint }[]>(`SELECT account_id AS id FROM bx_block_profile_profiles WHERE user_name = 'kiddo'`);
-    await prisma.$executeRawUnsafe(`UPDATE bx_block_profile_profiles SET city = 'Iasi', school = 'School 1', grade = '5' WHERE account_id = ${kid}`);
-    const options = await api().get('/notifications/targeting-options?type=cities&country=Romania');
-    expect(options.body.data).toEqual(['Iasi']);
-    const updated = await api().put(`/notifications/${n.id}`, { push: false, targetCity: ['Iasi'], accountIds: [Number(kid)] });
-    expect(updated.body.data).toMatchObject({ types: 'In-App', targetedAccountsCount: 1, manualAccountsCount: 1, totalAccountsCount: 1, inappSubject: 'Hello' });
-    expect(updated.body.data.pushSubject).toBeUndefined();
-    expect(await prisma.$queryRawUnsafe('SELECT id FROM admin_push_notifications')).toEqual([]);
-    expect((await api().get('/notifications?inapp=true')).body.total).toBe(1);
-    expect((await api('viewer').get(`/notifications/${n.id}`)).status).toBe(200);
-    expect((await api('viewer').del(`/notifications/${n.id}`)).status).toBe(403);
-    expect((await api().del(`/notifications/${n.id}`)).status).toBe(200);
+  it('announcements: who may read and write them (notifications.e2e-spec.ts has the rest)', async () => {
+    const body = { type: 'news', title: 'Hello', text: 'Line 1\nLine <2>', countries: ['Romania'], cities: ['Nowhere'] };
+    expect((await api('viewer').post('/notifications', body)).status).toBe(403);
+    expect((await api('sub').get('/notifications')).status).toBe(403);
+    const created = await api().post('/notifications', body);
+    if (!process.env.TEST_DB_CHANGES) return void expect([created.status, created.body.code]).toEqual([409, 'NEEDS_DB_CHANGE']);
+    expect([created.status, created.body.data.status, created.body.data.text]).toEqual([201, 'draft', 'Line 1\nLine <2>']);
+    const [{ body: html }] = await prisma.$queryRawUnsafe<{ body: string }[]>(`SELECT body FROM action_text_rich_texts WHERE record_type = 'BxBlockNotifications::AdminInappNotification'`);
+    expect(html).toBe('<div>Line 1<br>Line &lt;2&gt;</div>');
+    const id = created.body.data.id;
+    expect((await api('viewer').get(`/notifications/${id}`)).status).toBe(200);
+    expect((await api('viewer').del(`/notifications/${id}`)).status).toBe(403);
+    expect((await api().del(`/notifications/${id}`)).status).toBe(200);
     expect(await prisma.$queryRawUnsafe('SELECT id FROM action_text_rich_texts')).toEqual([]);
   });
 

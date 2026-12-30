@@ -1,0 +1,6 @@
+Hello!
+{{headline}}
+
+{{detail}}
+
+You get this email because you can manage subscriptions in Tedix Admin.
