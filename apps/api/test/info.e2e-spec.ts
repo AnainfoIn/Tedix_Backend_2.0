@@ -1,5 +1,5 @@
 /**
- * End-to-end tests of the info pages (/api/v1/pages/about-us, /pages/terms) and Contact Us (/api/v1/contact, and the
+ * End-to-end tests of the info pages (/api/v1/pages/about-us, /pages/authors-and-contributors, /pages/terms) and Contact Us (/api/v1/contact, and the
  * admin's read-only Contact Messages) against a real Postgres. Needs TEST_DATABASE_URL pointing at a throwaway database.
  */
 import { INestApplication } from '@nestjs/common';
@@ -150,6 +150,80 @@ describeDb('Info pages and Contact Us (e2e)', () => {
     // Published new Romanian text: the English one is outdated until re-translated.
     await x(`UPDATE bx_block_terms_and_conditions_terms_and_conditions SET description = '<p>Termeni noi</p>' WHERE id = ${id}`);
     expect((await page('terms', ids.en).expect(200)).body.data).toMatchObject({ fallback: true, content: '<p>Termeni noi</p>' });
+  });
+
+  it('About Us: an old page that is a copy of the Romanian text is no translation, for students and in Admin; the translation saved in Admin is shown', async () => {
+    const admin = (method: 'get' | 'put', path: string) => http()[method](`/admin/api/workspace/pages/about_us${path}`).set('Authorization', `Bearer ${adminToken}`);
+    await x(`DELETE FROM admin_content_translations WHERE item_type = 'about_us'`);
+    await x(`UPDATE about_uses SET content = '<p>Voi fi <strong>direct</strong></p><ul><li>Unu<br></li></ul>' WHERE language_id = ${ids.ro}`);
+    await x(`UPDATE about_uses SET content = '<p>Voi fi&nbsp;<strong>direct</strong></p><ul><li>Unu</li><li><br></li></ul>' WHERE language_id = ${ids.de}`); // the same words, other formatting
+    expect((await page('about-us', ids.de).expect(200)).body.data).toMatchObject({ language: { id: ids.ro }, requestedLanguageId: ids.de, fallback: true });
+    const inAdmin = async () => (await admin('get', '').expect(200)).body.data.translations.map((t: any) => t.languageId);
+    expect(await inAdmin()).toEqual([]); // missing, so "Translate missing" includes it
+
+    await admin('put', '/translations').send({ languageId: ids.de, content: '<p>Ich bin ganz direkt</p>' }).expect(200);
+    expect((await page('about-us', ids.de).expect(200)).body.data).toMatchObject({ language: { id: ids.de }, fallback: false, content: '<p>Ich bin ganz direkt</p>' });
+    expect(await inAdmin()).toEqual([ids.de]);
+
+    // A real old page still counts as the translation.
+    await x(`DELETE FROM admin_content_translations WHERE item_type = 'about_us'`);
+    await x(`UPDATE about_uses SET content = '<p>Über Tedix</p>' WHERE language_id = ${ids.de}`);
+    expect((await page('about-us', ids.de).expect(200)).body.data).toMatchObject({ language: { id: ids.de }, fallback: false });
+    expect(await inAdmin()).toEqual([ids.de]);
+  });
+
+  it('Authors & Contributors: 404 before it is written; translations, fallback when missing or outdated', async () => {
+    expect((await page('authors-and-contributors').expect(404)).body.code).toBe('NOT_FOUND');
+    const ro = '<p>Autori</p><script>alert(1)</script>';
+    const id = Number((await q(`INSERT INTO authors_and_contributors (content, created_at, updated_at) VALUES ('${ro}', now(), now()) RETURNING id`))[0].id);
+    expect((await page('authors-and-contributors').expect(200)).body.data).toMatchObject({ page: 'authors', language: { id: ids.ro }, fallback: false, content: '<p>Autori</p>' });
+    expect((await page('authors-and-contributors', ids.de).expect(200)).body.data).toMatchObject({ language: { id: ids.ro }, requestedLanguageId: ids.de, fallback: true });
+    await translate('authors', id, 'content', ids.de, '<p>Autoren</p>', 'auto', ro);
+    expect((await page('authors-and-contributors', ids.de).expect(200)).body.data).toMatchObject({ language: { id: ids.de }, fallback: false, content: '<p>Autoren</p>' });
+    await x(`UPDATE authors_and_contributors SET content = '<p>Autori noi</p>' WHERE id = ${id}`);
+    expect((await page('authors-and-contributors', ids.de).expect(200)).body.data).toMatchObject({ language: { id: ids.ro }, fallback: true, content: '<p>Autori noi</p>' });
+    expect((await page('authors-and-contributors', 999).expect(422)).body.errors.languageId).toBeDefined();
+  });
+
+  it('without languageId, every page is in the app language of the signed-in account; public without a valid token', async () => {
+    const [about] = await q(`SELECT id, content FROM about_uses WHERE language_id = ${ids.ro}`);
+    const [authors] = await q('SELECT id, content FROM authors_and_contributors');
+    const [terms] = await q('SELECT id, description FROM bx_block_terms_and_conditions_terms_and_conditions');
+    for (const [lang, word] of [[ids.de, 'Deutsch'], [ids.en, 'English']] as const) {
+      await translate('about_us', Number(about.id), 'content', lang, `<p>${word}</p>`, 'edited', about.content);
+      await translate('authors', Number(authors.id), 'content', lang, `<p>${word}</p>`, 'edited', authors.content);
+      await translate('terms', Number(terms.id), 'description', lang, `<p>${word}</p>`, 'reviewed', terms.description);
+    }
+    const token = (await http().post('/api/v1/auth/login').send({ email: 'ana@tedix.test', password: 'secret123' })).body.data.accessToken;
+    const as = (path: string, bearer: string, languageId?: number) => page(path, languageId).set('Authorization', `Bearer ${bearer}`).expect(200);
+    const language = (id: number) => http().patch('/api/v1/me').set('Authorization', `Bearer ${token}`).send({ appLanguageId: id }).expect(200);
+
+    for (const path of ['about-us', 'authors-and-contributors', 'terms']) {
+      await language(ids.de);
+      const de = await as(path, token);
+      expect(de.body.data).toMatchObject({ content: '<p>Deutsch</p>', language: { id: ids.de }, requestedLanguageId: ids.de, fallback: false });
+      expect(de.headers['cache-control']).toBe('private, no-cache');
+      expect(de.headers.vary).toContain('Authorization');
+      await language(ids.en); // changed in Settings: shown at once
+      expect((await as(path, token)).body.data).toMatchObject({ content: '<p>English</p>', requestedLanguageId: ids.en });
+      const chosen = await as(path, token, ids.de); // a languageId that is sent wins
+      expect(chosen.body.data.language.id).toBe(ids.de);
+      expect(chosen.headers['cache-control']).toBe('public, max-age=300');
+      await language(ids.hu); // no Hungarian text
+      expect((await as(path, token)).body.data).toMatchObject({ language: { id: ids.ro }, requestedLanguageId: ids.hu, fallback: true });
+
+      expect((await as(path, 'not-a-token')).body.data).toMatchObject({ requestedLanguageId: ids.ro, fallback: false });
+      const anonymous = await page(path).expect(200);
+      expect(anonymous.body.data).toMatchObject({ requestedLanguageId: ids.ro, fallback: false });
+      expect(anonymous.headers['cache-control']).toBe('public, max-age=300');
+    }
+    // A machine translation of the Terms is not shown to the account either.
+    await language(ids.de);
+    await x(`UPDATE admin_content_translations SET status = 'auto' WHERE item_type = 'terms'`);
+    expect((await as('terms', token)).body.data).toMatchObject({ language: { id: ids.ro }, requestedLanguageId: ids.de, fallback: true });
+    // A session that ended no longer counts.
+    await x(`UPDATE app_auth_tokens SET revoked_at = now() WHERE account_id = ${ids.ana}`);
+    expect((await as('about-us', token)).body.data).toMatchObject({ requestedLanguageId: ids.ro });
   });
 
   it('Contact Us: signed in only; the reply goes to the account email; validation, duplicates and limits', async () => {

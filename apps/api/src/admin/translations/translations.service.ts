@@ -110,6 +110,12 @@ export const SCHEMA_SQL = [
 
 export const hashOf = (value: unknown) => createHash('md5').update(String(value ?? '')).digest('hex');
 
+/** The words of a page, without its formatting. */
+export const plainText = (html: unknown) => String(html ?? '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** An old About Us page of another language that still holds the words of the Romanian one: a copy, not a translation. */
+export const isCopy = (page: unknown, original: unknown) => plainText(page) !== '' && plainText(page) === plainText(original);
+
 type Row = Record<string, any>;
 
 export interface Language {

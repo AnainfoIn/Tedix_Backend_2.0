@@ -1,10 +1,14 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { createHash } from 'crypto';
-import { hashOf } from '../../admin/translations/translations.service';
+import { hashOf, isCopy } from '../../admin/translations/translations.service';
 import { AppEnv } from '../../config/env';
 import { APP_ENV } from '../../config/env.module';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AccountsRepository } from '../accounts/accounts.repository';
 import { AppError } from '../common/app-error';
+import { AccessTokenService } from '../tokens/access-token.service';
+import { AuthTokensService } from '../tokens/auth-tokens.service';
+import { passwordVersion } from '../tokens/token-policy';
 import { safeHtml } from './safe-html';
 
 type Row = Record<string, any>;
@@ -29,15 +33,32 @@ const TERMS_STATUSES = new Set(['edited', 'reviewed']);
  * every other language is its translation (admin_content_translations). A translation is shown when it exists and is
  * not outdated (written for the current original); otherwise the Romanian original is shown with `fallback: true`.
  * About Us: pages saved per language in the old admin count as that language's translation until a new one is saved
- * (as the admin shows them). Terms: only the published version (never the draft), and only translations an admin
- * wrote or checked.
+ * (as the admin shows them), unless they are a copy of the Romanian text. Terms: only the published version (never the
+ * draft), and only translations an admin wrote or checked. Authors & Contributors: as About Us, without old pages.
  */
 @Injectable()
 export class PagesService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(APP_ENV) private readonly env: AppEnv,
+    private readonly access: AccessTokenService,
+    private readonly tokens: AuthTokensService,
+    private readonly accounts: AccountsRepository,
   ) {}
+
+  /**
+   * The app language of the account that is signed in, for a call that names no language. The pages are public, so a token
+   * that is missing, expired or ended is no error: undefined (then Romanian).
+   */
+  async accountLanguage(authorization?: string): Promise<number | undefined> {
+    if (!authorization?.startsWith('Bearer ') || !this.env.app.jwtSecret) return undefined;
+    const claims = this.access.verify(authorization.slice(7).trim());
+    if (!claims) return undefined;
+    const account = await this.accounts.findById(this.prisma, BigInt(claims.sub));
+    if (!account?.app_language_id || passwordVersion(account.password_digest) !== claims.pv || !(await this.tokens.sessionActive(claims.sid))) return undefined;
+    const [language] = await this.prisma.$queryRaw<{ id: bigint }[]>`SELECT id FROM bx_block_language_options_languages WHERE id = ${account.app_language_id}`;
+    return language && Number(language.id);
+  }
 
   async aboutUs(languageId?: number) {
     const { requested, original: ro } = await this.languages(languageId);
@@ -53,8 +74,18 @@ export class PagesService {
     if (requested.id === ro.id) return this.answer('about_us', original.content, ro, requested, false, original.updated_at);
     const t = await this.translation('about_us', Number(original.id), 'content', requested.id);
     if (t && !outdated(t, original.content)) return this.answer('about_us', t.value, requested, requested, false, t.updatedAt);
-    if (!t && legacy?.content?.trim()) return this.answer('about_us', legacy.content, requested, requested, false, legacy.updated_at);
+    if (!t && legacy?.content?.trim() && !isCopy(legacy.content, original.content)) return this.answer('about_us', legacy.content, requested, requested, false, legacy.updated_at);
     return this.answer('about_us', original.content, ro, requested, true, original.updated_at);
+  }
+
+  async authors(languageId?: number) {
+    const { requested, original: ro } = await this.languages(languageId);
+    const [row] = await this.prisma.$queryRaw<Row[]>`SELECT id, content, updated_at FROM authors_and_contributors ORDER BY id LIMIT 1`;
+    if (!row?.content?.trim()) throw notFound('The Authors & Contributors');
+    if (requested.id === ro.id) return this.answer('authors', row.content, ro, requested, false, row.updated_at);
+    const t = await this.translation('authors', Number(row.id), 'content', requested.id);
+    if (t && !outdated(t, row.content)) return this.answer('authors', t.value, requested, requested, false, t.updatedAt);
+    return this.answer('authors', row.content, ro, requested, true, row.updated_at);
   }
 
   async terms(languageId?: number) {
@@ -73,7 +104,7 @@ export class PagesService {
     return { ...this.answer('terms', live, ro, requested, false, row.updated_at), ...extra };
   }
 
-  private answer(page: 'about_us' | 'terms', html: string, shown: Language, requested: Language, fallback: boolean, updatedAt: unknown) {
+  private answer(page: 'about_us' | 'authors' | 'terms', html: string, shown: Language, requested: Language, fallback: boolean, updatedAt: unknown) {
     return { page, content: safeHtml(html), language: shown, requestedLanguageId: requested.id, fallback, updatedAt: iso(updatedAt) };
   }
 
@@ -104,7 +135,7 @@ export class PagesService {
     return this.translationsReady;
   }
 
-  private async translation(itemType: 'about_us' | 'terms', itemId: number, field: string, languageId: number): Promise<Translation | null> {
+  private async translation(itemType: 'about_us' | 'authors' | 'terms', itemId: number, field: string, languageId: number): Promise<Translation | null> {
     if (!(await this.hasTranslations())) return null;
     const [t] = await this.prisma.$queryRaw<{ value: string | null; status: string | null; source_hash: string | null; updated_at: Date | null }[]>`
       SELECT value, status, source_hash, updated_at FROM admin_content_translations

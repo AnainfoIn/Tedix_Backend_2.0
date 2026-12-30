@@ -195,7 +195,7 @@ function PublishBar({ id, data, setData }: { id: unknown; data: PageLangs; setDa
             ))}
           </Box>
           {missing.length > 0 && <Alert severity="info" sx={{ mb: 1 }}>No translation in {missing.map((l) => l.name).join(', ')}.</Alert>}
-          {unapproved.length > 0 && <Alert severity="warning" sx={{ mb: 1 }}>Not approved yet: {unapproved.map((l) => `${l.name}${draftTr(l.id)!.outdated ? ' (outdated)' : ''}`).join(', ')}. They are published as they are.</Alert>}
+          {unapproved.length > 0 && <Alert severity="warning" sx={{ mb: 1 }}>Not approved yet: {unapproved.map((l) => `${l.name}${draftTr(l.id)!.outdated ? ' (outdated)' : ''}`).join(', ')}. Students see the Romanian text in these languages until you approve them and publish again.</Alert>}
           <Typography variant="caption" color="text.secondary">The publish time is shown as “Published on”. No notification is sent to students.</Typography>
         </DialogContent>
         <DialogActions>

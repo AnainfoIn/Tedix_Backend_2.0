@@ -2,16 +2,16 @@ import { z } from 'zod';
 import { idField, optional } from '../common/fields';
 
 export const pageQuery = z.object({
-  languageId: optional(idField('language')).meta({ description: "The language to show: the student's appLanguage.id from GET /api/v1/me (Romanian when missing)" }),
+  languageId: optional(idField('language')).meta({ description: "The language to show: an id of GET /api/v1/languages. Missing: the app language of the signed-in account, or Romanian" }),
 });
 
 const language = z.object({ id: z.number().int(), name: z.string(), code: z.string() });
 
 export const pageSchema = z.object({
-  page: z.enum(['about_us', 'terms']),
+  page: z.enum(['about_us', 'authors', 'terms']),
   content: z.string().meta({ description: 'HTML (cleaned: formatting and http/https/mailto/tel links only). Show it as rich text' }),
   language: language.meta({ description: 'The language of `content`' }),
-  requestedLanguageId: z.number().int().meta({ description: 'The language asked for (or Romanian when none was given)' }),
+  requestedLanguageId: z.number().int().meta({ description: "The language asked for; when none was given, the account's app language (signed in) or Romanian" }),
   fallback: z.boolean().meta({
     description: 'true: no usable translation in the requested language, so the Romanian original is shown (the app may say "Not available in your language yet")',
   }),
