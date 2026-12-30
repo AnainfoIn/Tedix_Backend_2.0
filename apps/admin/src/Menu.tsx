@@ -11,6 +11,8 @@ import TuneIcon from '@mui/icons-material/Tune';
 import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
 import MenuBookOutlinedIcon from '@mui/icons-material/MenuBookOutlined';
 import SchoolOutlinedIcon from '@mui/icons-material/SchoolOutlined';
+import CampaignOutlinedIcon from '@mui/icons-material/CampaignOutlined';
+import NotificationsNoneIcon from '@mui/icons-material/NotificationsNone';
 import { Typography } from '@mui/material';
 import ExpandLess from '@mui/icons-material/ExpandLess';
 import ExpandMore from '@mui/icons-material/ExpandMore';
@@ -131,11 +133,22 @@ function Group({ name, entries, open, onToggle }: { name: string; entries: Entry
 }
 
 /** A section with one page: a link styled like the section names, so it doesn't read as part of the section above. */
-function SingleLink({ resource, label }: { resource: string; label: string }) {
+const SingleLink = ({ resource, label }: { resource: string; label: string }) => <MoreLink to={`/${resource}`} label={label} />;
+
+/** The work that waits is for every role (an empty list for most); announcements only for who may read them. */
+function AnnouncementsLink() {
+  const { canAccess } = useCanAccess({ resource: 'notifications', action: 'list' });
+  return canAccess ? <MoreLink to="/notifications" label="Announcements" icon={<CampaignOutlinedIcon />} /> : null;
+}
+
+/** `icon`: shown when the menu is folded, where names have no room. */
+function MoreLink({ to, label, icon }: { to: string; label: string; icon?: ReactNode }) {
   const location = useLocation();
-  const active = location.pathname === `/${resource}` || location.pathname.startsWith(`/${resource}/`);
+  const [sidebarOpen] = useSidebarState();
+  const active = location.pathname === to || location.pathname.startsWith(`${to}/`);
+  if (!sidebarOpen) return icon ? <Menu.Item to={to} primaryText={label} leftIcon={icon} /> : null;
   return (
-    <ListItemButton component={RouterLink} to={`/${resource}`} dense selected={active} sx={{ mx: 1.25, px: 1.5, borderRadius: 2, color: 'text.primary' }}>
+    <ListItemButton component={RouterLink} to={to} dense selected={active} sx={{ mx: 1.25, px: 1.5, borderRadius: 2, color: 'text.primary' }}>
       <ListItemText primary={label} primaryTypographyProps={{ fontSize: 14, fontWeight: active ? 600 : 400 }} />
     </ListItemButton>
   );
@@ -169,6 +182,8 @@ export function AppMenu() {
       </PinnedSection>
       {MORE_ENTRIES.length > 0 && (
         <PinnedSection title="More">
+          <MoreLink to="/alerts" label="Notifications" icon={<NotificationsNoneIcon />} />
+          <AnnouncementsLink />
           {MORE_ENTRIES.map(([name, entries]) => (
             <Group key={name} name={name} entries={entries} open={open[name] ?? name === activeGroup} onToggle={() => toggle(name)} />
           ))}

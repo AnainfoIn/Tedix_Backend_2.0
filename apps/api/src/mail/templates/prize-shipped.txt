@@ -1,0 +1,9 @@
+Hello, {{name}}!
+Your prize is on its way
+
+{{headline}}
+{{detail}}
+
+See your prize: {{buttonUrl}}
+
+If it does not arrive, write to us from Contact us in the app.

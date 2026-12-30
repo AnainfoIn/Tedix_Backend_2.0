@@ -1,7 +1,12 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { dayOf } from '../../common/time-zone';
 import { baseError, FieldErrors, throwIfErrors } from '../../common/validation-error';
+import { AppEnv } from '../../config/env';
+import { APP_ENV } from '../../config/env.module';
+import { appPages } from '../../notifications/email-links';
+import { NotificationEmailsService } from '../../notifications/notification-emails.service';
+import { dayText } from '../../notifications/notification-types';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccountDeletionService } from '../../app-api/account/account-deletion.service';
 import { Place, placeChanges, TextField, textChanges } from '../../app-api/account/account.rules';
@@ -10,7 +15,7 @@ import { STRIPE_FIELDS, StripeCustomerService } from '../../app-api/account/stri
 import { AccountsRepository } from '../../app-api/accounts/accounts.repository';
 import { CheckoutService } from '../../app-api/billing/checkout.service';
 import { SubscriptionManageService } from '../../app-api/billing/subscription-manage.service';
-import { PasswordResetService } from '../../app-api/auth/password-reset.service';
+import { maskEmail, PasswordResetService } from '../../app-api/auth/password-reset.service';
 import { ClientInfo } from '../../app-api/common/client-info';
 import { emailField } from '../../app-api/common/fields';
 import { GuestAccountsRepository } from '../../app-api/guest/guest-accounts.repository';
@@ -104,6 +109,8 @@ export class AppUsersService {
     private readonly guests: GuestAccountsRepository,
     private readonly subscriptions: SubscriptionManageService,
     private readonly checkout: CheckoutService,
+    private readonly emails: NotificationEmailsService,
+    @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
   // ------------------------------------------------------------------ details
@@ -206,6 +213,7 @@ export class AppUsersService {
     }
     throwIfErrors(errors);
 
+    let old: { email: string; name: string } | null = null;
     const changed = await this.prisma.$transaction(async (tx) => {
       const current = await this.row(tx, id, true);
       if (!current) throw new NotFoundException('App user not found');
@@ -220,6 +228,7 @@ export class AppUsersService {
         if (clash) add('email', 'Another account already uses this email address');
         else {
           accountSets.push(Prisma.sql`email = ${email}`);
+          old = { email: current.email, name: current.user_name?.trim() || 'there' };
           fields.add('email');
         }
       }
@@ -301,9 +310,18 @@ export class AppUsersService {
       }
       return fields;
     });
+    await this.tellOldAddress(id, old, email);
     if ([...changed].some((f) => STRIPE_FIELDS.has(f))) this.stripe.syncLater(id);
     if (changed.size) this.logger.log(`App user ${id} edited by an admin: ${[...changed].join(', ')}`);
     return { ...(await this.get(id)), changed: [...changed] };
+  }
+
+  /** The old address hears that it no longer signs in, as when the student changes it. An address that was never verified gets nothing.
+   * New with db change 038. */
+  private async tellOldAddress(id: bigint, old: { email: string; name: string } | null, email: string | undefined) {
+    if (!old || !email || !(await this.emails.ready())) return;
+    const [a] = await this.prisma.$queryRaw<{ activated: boolean | null }[]>`SELECT activated FROM accounts WHERE id = ${id}`;
+    if (a?.activated) await this.emails.deliver({ template: 'email-changed', accountId: id, to: old.email, values: { name: old.name, detail: maskEmail(email) } });
   }
 
   // ------------------------------------------------------------------ suspend / reactivate
@@ -319,7 +337,7 @@ export class AppUsersService {
     const choice = (body as { renewal?: unknown } | null)?.renewal;
     throwIfErrors({ ...input.errors, ...(renews && choice !== 'off' && choice !== 'keep' ? { renewal: ['This user has a subscription that renews: choose what happens to it'] } : {}) });
     const off = !!renews && choice === 'off';
-    await this.prisma.$transaction(async (tx) => {
+    const emailIds = await this.prisma.$transaction(async (tx) => {
       // The subscription before the account: the order in which news from Stripe takes them, so that the two never wait for each other.
       if (off) await this.subscriptions.requestOff(tx, id, adminId, 'account_blocked');
       const current = await this.row(tx, id, true);
@@ -332,7 +350,11 @@ export class AppUsersService {
         await tx.$executeRaw`UPDATE accounts SET status = ${ACCOUNT_STATUS.suspended}, suspend_until = NULL, updated_at = now() WHERE id = ${id}`;
       }
       await this.endSessions(tx, id, 'suspended_by_admin');
+      if (!current.activated) return [];
+      const detail = input.until ? `You can’t sign in until ${dayText(`${input.until}T00:00:00Z`)}. The day after, your account opens again by itself.` : 'You can’t sign in until the Tedix team opens your account again.';
+      return this.emails.enqueue(tx, [{ template: 'account-suspended', accountId: id, values: { detail } }]);
     });
+    await this.emails.sendNow(emailIds);
     this.logger.log(`App user ${id} suspended by an admin ${input.until ? `until ${input.until}` : 'until reactivated'}`);
     await this.checkout.closePage(id).catch((e: unknown) => this.logger.warn(`Payment page of ${id} closes by itself: ${(e as Error).message}`));
     const done = !off || (await this.subscriptions.performRequested(id));
@@ -341,7 +363,7 @@ export class AppUsersService {
 
   /** Lifts every kind of suspension (the status, the end day and the old admin's blacklist). A renewal that was switched off stays off. */
   async reactivate(id: bigint) {
-    await this.prisma.$transaction(async (tx) => {
+    const emailIds = await this.prisma.$transaction(async (tx) => {
       await this.subscriptions.withdrawRequest(tx, id);
       const current = await this.row(tx, id, true);
       if (!current) throw new NotFoundException('App user not found');
@@ -354,7 +376,12 @@ export class AppUsersService {
       await tx.$executeRaw`UPDATE accounts SET status = ${ACCOUNT_STATUS.regular}, suspend_until = NULL, is_blacklisted = false, updated_at = now() WHERE id = ${id}`;
       // Rails keeps a black_list_users row while is_blacklisted is on (Account#set_black_listed_user).
       if (current.is_blacklisted) await tx.$executeRaw`DELETE FROM black_list_users WHERE account_id = ${id}`;
+      // A suspension email that still waits is no longer true.
+      if (!(await this.emails.ready())) return [];
+      await tx.$executeRaw`UPDATE notification_emails SET status = 'cancelled', updated_at = now() WHERE account_id = ${id} AND template = 'account-suspended' AND status = 'pending'`;
+      return current.activated ? this.emails.enqueue(tx, [{ template: 'account-reactivated', accountId: id, values: { url: appPages(this.env.app.webUrl).home } }]) : [];
     });
+    await this.emails.sendNow(emailIds);
     this.logger.log(`App user ${id} reactivated by an admin`);
     return this.get(id);
   }

@@ -1,0 +1,8 @@
+Hello, {{name}}!
+Your Tedix account is active again
+
+You can sign in as before. Your XP, Shadows and prizes are still there.
+
+Open Tedix: {{buttonUrl}}
+
+If you have a question, contact us at {{websiteLabel}}.

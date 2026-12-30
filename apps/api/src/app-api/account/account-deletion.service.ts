@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { z } from 'zod';
 import { hashPassword } from '../../admin/auth/password';
-import { MailService } from '../../mail/mail.service';
+import { NotificationEmailsService } from '../../notifications/notification-emails.service';
 import { baseError } from '../../common/validation-error';
 import { hasDbChange } from '../../common/db-changes';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -38,7 +38,7 @@ const PRIZE_TABLES = ['tip_competition_reward_allocations', 'campaign_reward_all
  * prize records (without name, address or contact), subscriptions (billing history), the country and grade (statistics).
  * Removed: shared images and their links, email (replaced by deleted-<id>@deleted.invalid, so the address can sign up again), password, names, phones,
  * parent and teacher emails, date of birth, city, school, photo and social links, the Google link, saved cards, delivery
- * addresses, contact-form details, the texts of feedback and problem reports, every session and link. The Rails status becomes "deleted".
+ * addresses, contact-form details, notifications and their emails, the texts of feedback and problem reports, every session and link. The Rails status becomes "deleted".
  *
  * Refused while a subscription still renews or a payment page can still be paid (in either system), and while a physical prize is claimed but not
  * delivered yet (its address is needed to ship it).
@@ -52,7 +52,7 @@ export class AccountDeletionService {
     private readonly accounts: AccountsRepository,
     private readonly tokens: AuthTokensService,
     private readonly google: GoogleIdTokenService,
-    private readonly mail: MailService,
+    private readonly emails: NotificationEmailsService,
     private readonly rate: RateLimiterService,
     private readonly stripe: StripeCustomerService,
     private readonly subscriptions: SubscriptionManageService,
@@ -87,7 +87,7 @@ export class AccountDeletionService {
     // Not waited for: a file the storage does not delete now stays on the list, and is tried again.
     void this.shareImages.files.remove(done.files);
     this.logger.log(`Account ${accountId} deleted (anonymised) at the student's request`);
-    const sent = await this.mail.sendTemplate(done.email, 'account-deleted', { name: done.name, url: '', validFor: '' });
+    const sent = await this.emails.deliver({ template: 'account-deleted', to: done.email, values: { name: done.name, detail: 'As you asked, your account and its personal details were removed and you were signed out everywhere. We’re sorry to see you go!' } });
     if (!sent) this.logger.warn(`Account deletion notice for account ${accountId} not sent`);
     this.stripe.anonymise(done.stripeId, accountId).catch(() => undefined);
     return { deleted: true as const, message: 'Your account was deleted. We are sorry to see you go.' };
@@ -95,22 +95,26 @@ export class AccountDeletionService {
 
   /**
    * Delete by an admin (App Users › Delete): the same anonymisation, with the same refusals (an active subscription, a
-   * physical prize on its way). No password check, and no email: the notice says the user asked for it.
+   * physical prize on its way). No password check; the email says that Tedix deleted the account.
    */
   async deleteByAdmin(accountId: bigint): Promise<void> {
     await this.tokens.ensureReady();
     const tables = await this.existingTables();
     const randomDigest = await hashPassword(randomBytes(32).toString('base64url'));
-    const { stripeId, files } = await this.prisma.$transaction(async (tx) => {
+    const { stripeId, files, email, name } = await this.prisma.$transaction(async (tx) => {
       const locked = await this.accounts.findById(tx, accountId, true);
       if (!locked) throw new AppError(404, 'NOT_FOUND', 'App user not found');
       if (locked.status === STATUS_DELETED) baseError('This account is already deleted.');
       await this.ensureDeletable(tx, accountId, tables, 'admin');
-      const [before] = await tx.$queryRaw<{ stripe_id: string | null }[]>`SELECT stripe_id FROM accounts WHERE id = ${accountId}`;
-      return { files: await this.anonymise(tx, accountId, randomDigest, tables), stripeId: before.stripe_id };
+      const [before] = await tx.$queryRaw<{ stripe_id: string | null; user_name: string | null }[]>`
+        SELECT stripe_id, (SELECT user_name FROM bx_block_profile_profiles WHERE account_id = a.id ORDER BY id LIMIT 1) AS user_name FROM accounts a WHERE id = ${accountId}`;
+      return { files: await this.anonymise(tx, accountId, randomDigest, tables), stripeId: before.stripe_id, email: locked.email, name: before.user_name?.trim() || 'there' };
     });
     void this.shareImages.files.remove(files);
     this.logger.log(`Account ${accountId} deleted (anonymised) by an admin`);
+    // New with db change 038: before it an admin's deletion sent nothing.
+    const sent = !(await this.emails.ready()) || await this.emails.deliver({ template: 'account-deleted', to: email, values: { name, detail: 'The Tedix team deleted your account. Its personal details were removed and you were signed out everywhere.' } });
+    if (!sent) this.logger.warn(`Account deletion notice for account ${accountId} not sent`);
     this.stripe.anonymise(stripeId, accountId).catch(() => undefined);
   }
 
@@ -214,6 +218,12 @@ export class AccountDeletionService {
         : Prisma.sql`'[removed: account deleted]'`;
       await tx.$executeRaw`UPDATE bx_block_request_management_report_problems SET problem = ${text}, updated_at = now() WHERE user_id = ${accountId} AND problem IS NOT NULL`;
     }
+    // Notifications and emails about the student that wait or were sent, and what the admins' list says about them (db change 038).
+    if (tables.has('notification_emails')) {
+      await tx.$executeRaw`DELETE FROM notifications WHERE account_id = ${accountId} AND kind IS NOT NULL`;
+      await tx.$executeRaw`DELETE FROM notification_emails WHERE account_id = ${accountId}`;
+      await tx.$executeRaw`DELETE FROM admin_alerts WHERE data->>'accountId' = ${accountId.toString()}`;
+    }
     // The parent's email and phone of a prize consent (db change 022). TIP votes stay: they name no one.
     if (tables.has('parent_consents')) await tx.$executeRaw`DELETE FROM parent_consents WHERE account_id = ${accountId}`;
     // Sessions and links: the hashes are of no use any more.
@@ -224,7 +234,7 @@ export class AccountDeletionService {
 
   /** The optional Rails tables this touches (all exist where Rails ran its migrations; checked to be safe). */
   private async existingTables(): Promise<Set<string>> {
-    const names = [...PRIZE_TABLES, 'bx_block_stripe_integration_subscriptions', 'delivery_addresses', 'contacts', 'bx_block_stripe_integration_payment_cards', 'social_identities', 'parent_consents', 'billing_subscriptions', 'billing_checkouts', 'feedback_records', 'bx_block_request_management_report_problems', 'share_records', 'active_storage_attachments'];
+    const names = [...PRIZE_TABLES, 'bx_block_stripe_integration_subscriptions', 'delivery_addresses', 'contacts', 'bx_block_stripe_integration_payment_cards', 'social_identities', 'parent_consents', 'notification_emails', 'billing_subscriptions', 'billing_checkouts', 'feedback_records', 'bx_block_request_management_report_problems', 'share_records', 'active_storage_attachments'];
     const rows = await this.prisma.$queryRaw<{ name: string }[]>`
       SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name IN (${Prisma.join(names)})`;
     return new Set(rows.map((r) => r.name));

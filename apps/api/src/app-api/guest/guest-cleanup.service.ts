@@ -57,6 +57,7 @@ export const GUEST_OWNED_TABLES: OwnedTable[] = [
   // Rails' admin notifications can reach any account (a guest too): their email rows hang on the notification.
   child('email_notifications', 'notifications', 'notification_id'),
   own('notifications'),
+  own('notification_emails'),
   own('app_auth_tokens'),
   own('bx_block_profile_profiles'),
   own('app_guest_accounts'),

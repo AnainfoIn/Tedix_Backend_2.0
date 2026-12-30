@@ -1,0 +1,10 @@
+Hello, {{name}}!
+Your Premium renews soon
+
+{{detail}}
+
+To stop it, turn renewal off before that day. What you paid for stays yours until then.
+
+See your subscription: {{buttonUrl}}
+
+If you have a question, contact us at {{websiteLabel}}.

@@ -17,6 +17,8 @@ import { PremiumGrantsService } from '../src/app-api/entitlements/premium-grants
 import { XpService } from '../src/app-api/xp/xp.service';
 import { CampaignResultsService } from '../src/app-api/campaign-arena/campaign-results.service';
 import { AppModule } from '../src/app.module';
+import { APP_ENV } from '../src/config/env.module';
+import { NotificationsService } from '../src/notifications/notifications.service';
 import { setupApp } from '../src/setup-app';
 
 const DB = process.env.TEST_DATABASE_URL;
@@ -703,7 +705,7 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     await endNow(id);
     expect(await item('periodic', 'eva', id)).toMatchObject({ state: 'ended', resultStatus: 'CALCULATING', result: null, league: { official: false }, attempts: { left: 0 }, canStart: false });
     // Two servers at once, then once more: built once.
-    const other = new CampaignResultsService(prisma as any, app.get(XpService));
+    const other = new CampaignResultsService(prisma as any, app.get(XpService), app.get(NotificationsService), app.get(APP_ENV));
     const built = await Promise.all([results().build(BigInt(id)), other.build(BigInt(id))]);
     expect(built.filter(Boolean)).toHaveLength(1);
     expect(await results().build(BigInt(id))).toBe(false);
@@ -758,6 +760,10 @@ describeDb('Periodic and Special Arena (e2e)', () => {
     expect((await appApi('eva').post(`/special-arena/campaigns/${id}/prize/claim`, address)).status).toBe(404);
     const [gift] = await q(`SELECT id FROM campaign_reward_allocations WHERE campaign_id = ${id} AND reward_type = 0`);
     expect((await q(`SELECT blob_id FROM active_storage_attachments WHERE record_type = 'BxBlockEducationalGamification::CampaignRewardAllocation' AND record_id = ${gift.id}`))).toEqual([{ blob_id: 901n }]);
+    // A physical prize waits for a parent.
+    const early = await admin.post(`/campaigns/${id}/rewards/${gift.id}/ship`, { trackingNumber: 'RO123' });
+    expect([early.status, early.body.message]).toEqual([422, 'The student has not asked a parent to confirm yet.']);
+    await x(`INSERT INTO parent_consents (account_id, parent_email, status, requested_at, decided_at, created_at, updated_at) SELECT account_id, 'mum@tedix.test', 'accepted', now(), now(), now(), now() FROM campaign_reward_allocations WHERE id = ${gift.id}`);
     const ship = await admin.post(`/campaigns/${id}/rewards/${gift.id}/ship`, { trackingNumber: 'RO123' });
     expect([200, 201]).toContain(ship.status);
     expect((await item('periodic', 'eva', id)).result.prize).toMatchObject({ status: 'shipped', trackingNumber: 'RO123' });

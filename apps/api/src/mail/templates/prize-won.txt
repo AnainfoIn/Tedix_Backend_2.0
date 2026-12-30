@@ -1,0 +1,8 @@
+Hello, {{name}}!
+{{headline}}
+
+Your prize: {{detail}}. Tell us where to send it, and ask a parent to confirm.
+
+Claim your prize: {{buttonUrl}}
+
+Your prize waits for you in Tedix, under Profile, Achievements.

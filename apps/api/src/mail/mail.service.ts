@@ -59,21 +59,26 @@ export class MailService implements OnModuleInit {
 
   /** Sends one email. Returns false (and logs why) instead of throwing, so a mail outage never loses an account. */
   async send(original: MailMessage): Promise<boolean> {
+    return (await this.attempt(original)).sent;
+  }
+
+  /** One try, with why it failed and whether another try makes sense (NotificationEmailsService tries again). */
+  async attempt(original: MailMessage): Promise<{ sent: true } | { sent: false; reason: string; final: boolean }> {
     // Guest accounts (app-api/guest) have a reserved address that can never receive mail.
     if (/@guest\.invalid$/i.test(original.to)) {
       this.logger.warn('Email to a guest account address not sent');
-      return false;
+      return { sent: false, reason: 'A guest has no email address', final: true };
     }
     const message = this.redirect(original);
     const transport = this.env.mail.transport;
     try {
       if (transport === 'memory') {
         this.sent.push(message);
-        return true;
+        return { sent: true };
       }
       if (transport === 'log') {
         this.logger.log(`Email to ${message.to}: "${message.subject}"\n${message.text}`);
-        return true;
+        return { sent: true };
       }
       await this.smtpTransport().sendMail({
         from: this.env.mail.from,
@@ -84,10 +89,10 @@ export class MailService implements OnModuleInit {
         attachments: message.attachments,
       });
       this.logger.log(`Email "${message.subject}" sent to ${message.to}`);
-      return true;
+      return { sent: true };
     } catch (e) {
       this.logger.error(`Email "${message.subject}" to ${message.to} failed: ${(e as Error).message}`);
-      return false;
+      return { sent: false, ...failureOf(e) };
     }
   }
 
@@ -124,4 +129,18 @@ export class MailService implements OnModuleInit {
     this.smtp = nodemailer.createTransport({ host, port, secure, auth: user ? { user, pass: password } : undefined });
     return this.smtp;
   }
+}
+
+/**
+ * Why an email was not sent, in words for Admin. `final`: the address itself was refused, so trying again cannot help. Everything else can pass:
+ * a full mailbox, a server that does not answer, a wrong mail setting.
+ */
+export function failureOf(error: unknown): { reason: string; final: boolean } {
+  const e = (error ?? {}) as { code?: string; responseCode?: number; response?: string };
+  const code = Number(e.responseCode) || null;
+  if (code === 452 || code === 552 || /mailbox (is )?full|quota/i.test(e.response ?? '')) return { reason: 'The mailbox is full', final: false };
+  if (e.code === 'EENVELOPE' && code !== null && [550, 551, 553, 556].includes(code)) return { reason: 'The mail server says that this address does not exist or takes no email', final: true };
+  if (e.code === 'EAUTH' || code === 535) return { reason: 'The mail server refused the sign-in of Tedix', final: false };
+  if (['ETIMEDOUT', 'ECONNECTION', 'ESOCKET', 'EDNS', 'ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND'].includes(e.code ?? '')) return { reason: 'The mail server did not answer', final: false };
+  return { reason: code ? `The mail server refused the email (${code})` : 'The email could not be sent', final: false };
 }

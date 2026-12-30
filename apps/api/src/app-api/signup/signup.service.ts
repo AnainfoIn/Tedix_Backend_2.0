@@ -6,6 +6,7 @@ import { hashPassword } from '../../admin/auth/password';
 import { AppEnv } from '../../config/env';
 import { APP_ENV } from '../../config/env.module';
 import { MailService } from '../../mail/mail.service';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccountRow, AccountsRepository } from '../accounts/accounts.repository';
 import { DefaultUnitService } from '../accounts/default-unit.service';
@@ -64,6 +65,7 @@ export class SignupService {
     private readonly rate: RateLimiterService,
     private readonly guests: GuestAccountsRepository,
     @Inject(APP_ENV) private readonly env: AppEnv,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async start(input: StartInput, client: ClientInfo) {
@@ -159,6 +161,7 @@ export class SignupService {
       await this.tokens.revokeOpen(tx, account.id, 'email_verification', 'verified');
       // A guest that signed up: now a real account, never deleted by the guest cleanup.
       if (guest) await this.guests.markConverted(tx, account.id, 'email');
+      await this.welcome(tx, account.id);
       await this.loginEffects.apply(tx, account);
       const fresh = (await this.accounts.findById(tx, account.id))!;
       return this.sessions.start(tx, fresh, input.rememberMe, client);
@@ -218,6 +221,7 @@ export class SignupService {
       await this.accounts.linkGoogle(tx, accountId, googleId);
       // Verified by Google: a guest (this one, or one whose email sign-up was pending) is now a real account.
       await this.guests.markConverted(tx, accountId, 'google');
+      await this.welcome(tx, accountId);
       const account = (await this.accounts.findById(tx, accountId, true))!;
       await this.loginEffects.apply(tx, account);
       const fresh = (await this.accounts.findById(tx, accountId))!;
@@ -260,6 +264,11 @@ export class SignupService {
   }
 
   // ------------------------------------------------------------------ helpers
+
+  /** Once for an account, when it can be used. */
+  private welcome(tx: Prisma.TransactionClient, accountId: bigint) {
+    return this.notifications.add(tx, [{ accountId, kind: 'welcome', key: `welcome:${accountId}`, data: {} }]);
+  }
 
   private async sendVerification(email: string, name: string | null, token: string): Promise<boolean> {
     const sent = await this.mail.sendTemplate(email, 'verify-email', {

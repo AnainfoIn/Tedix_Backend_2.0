@@ -5,8 +5,7 @@ import ListAltIcon from '@mui/icons-material/ListAlt';
 import PublicIcon from '@mui/icons-material/Public';
 import { Navigate, Route } from 'react-router-dom';
 import { ContentDashboard } from './dashboard/ContentDashboard';
-import NotificationsIcon from '@mui/icons-material/Notifications';
-import { NotificationCreate, NotificationEdit, NotificationList, NotificationShow } from './resources/notifications';
+import CampaignIcon from '@mui/icons-material/Campaign';
 import { Admin, CustomRoutes, Layout, LayoutProps, Resource } from 'react-admin';
 import { lazyPage } from './lazyPage';
 import { authProvider } from './authProvider';
@@ -55,6 +54,11 @@ const BillingHistoryPage = lazyPage(() => import('./billing/HistoryPage').then((
 const PreviousAppPage = lazyPage(() => import('./billing/PreviousAppPage').then((m) => m.PreviousAppPage));
 const PriceChangesPage = lazyPage(() => import('./billing/PriceChangesPage').then((m) => m.PriceChangesPage));
 const BillingSettingsPage = lazyPage(() => import('./billing/BillingSettingsPage').then((m) => m.BillingSettingsPage));
+const AlertsPage = lazyPage(() => import('./notifications/AlertsPage').then((m) => m.AlertsPage));
+const AnnouncementList = lazyPage(() => import('./resources/notifications').then((m) => m.AnnouncementList));
+const AnnouncementShow = lazyPage(() => import('./resources/notifications').then((m) => m.AnnouncementShow));
+const AnnouncementCreate = lazyPage(() => import('./notifications/AnnouncementForm').then((m) => m.AnnouncementCreate));
+const AnnouncementEdit = lazyPage(() => import('./notifications/AnnouncementForm').then((m) => m.AnnouncementEdit));
 const AccountPage = lazyPage(() => import('./resources/account').then((m) => m.AccountPage));
 const CampaignCreate = lazyPage(() => import('./resources/leadership/campaigns').then((m) => m.CampaignCreate));
 const CampaignEdit = lazyPage(() => import('./resources/leadership/campaigns').then((m) => m.CampaignEdit));
@@ -146,6 +150,7 @@ export function App() {
         <Route path="/billing/previous-app" element={<PreviousAppPage />} />
         <Route path="/billing/price-changes" element={<PriceChangesPage />} />
         <Route path="/billing/settings" element={<BillingSettingsPage />} />
+        <Route path="/alerts" element={<AlertsPage />} />
         <Route path="/account" element={<AccountPage />} />
       </CustomRoutes>
       {LEVEL_ORDER.map((key) => (
@@ -177,11 +182,12 @@ export function App() {
       />
       <Resource
         name="notifications"
-        icon={NotificationsIcon}
-        list={NotificationList}
-        show={NotificationShow}
-        create={NotificationCreate}
-        edit={NotificationEdit}
+        options={{ label: 'Announcements' }}
+        icon={CampaignIcon}
+        list={AnnouncementList}
+        show={AnnouncementShow}
+        create={AnnouncementCreate}
+        edit={AnnouncementEdit}
       />
       {RESOURCES.map((def) => (
         <Resource

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import ManageAccountsOutlinedIcon from '@mui/icons-material/ManageAccountsOutlined';
 import { AppBar, Logout, UserMenu, useDataProvider, useUserMenu } from 'react-admin';
 import { useNavigate } from 'react-router-dom';
+import { Bell } from '../notifications/Bell';
 import { C } from '../theme';
 import { loadCurriculum, Named, setCountry, useCountry } from './api';
 
@@ -134,7 +135,7 @@ function MyAccountItem() {
 
 export function TopBar() {
   return (
-    <AppBar color="inherit" toolbar={<CountryButton />} userMenu={<AccountMenu />} sx={{ '& .RaAppBar-toolbar': { gap: 1.5, minHeight: 56 } }}>
+    <AppBar color="inherit" toolbar={<><CountryButton /><Bell /></>} userMenu={<AccountMenu />} sx={{ '& .RaAppBar-toolbar': { gap: 1.5, minHeight: 56 } }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, fontWeight: 700, fontSize: 17, whiteSpace: 'nowrap' }}>
         <Box component="span" sx={{ width: 28, height: 28, borderRadius: 2, bgcolor: C.blue, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 14 }}>T</Box>
         <Typography component="span" sx={{ fontWeight: 700, fontSize: 17, display: { xs: 'none', sm: 'inline' } }}>Tedix Admin</Typography>

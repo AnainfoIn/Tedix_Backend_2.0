@@ -1,10 +1,8 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
 import { hashPassword, verifyPassword } from '../../admin/auth/password';
 import { hasDbChange } from '../../common/db-changes';
-import { AppEnv } from '../../config/env';
-import { APP_ENV } from '../../config/env.module';
-import { MailService } from '../../mail/mail.service';
+import { NotificationEmailsService } from '../../notifications/notification-emails.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AccountsRepository } from '../accounts/accounts.repository';
 import { SessionService } from '../accounts/session.service';
@@ -32,9 +30,8 @@ export class PasswordChangeService {
     private readonly accounts: AccountsRepository,
     private readonly tokens: AuthTokensService,
     private readonly sessions: SessionService,
-    private readonly mail: MailService,
+    private readonly emails: NotificationEmailsService,
     private readonly rate: RateLimiterService,
-    @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
   async change(principal: AppPrincipal, input: z.output<typeof changePasswordSchema>, client: ClientInfo) {
@@ -65,7 +62,7 @@ export class PasswordChangeService {
     });
 
     const [p] = await this.prisma.$queryRaw<{ user_name: string | null }[]>`SELECT user_name FROM bx_block_profile_profiles WHERE account_id = ${account.id} ORDER BY id LIMIT 1`;
-    const sent = await this.mail.sendTemplate(account.email, 'password-changed', { name: p?.user_name?.trim() || 'there', url: this.env.app.webUrl, validFor: '' });
+    const sent = await this.emails.deliver({ template: 'password-changed', to: account.email, accountId: account.id, values: { name: p?.user_name?.trim() || 'there' } });
     if (!sent) this.logger.warn(`Password change notice for account ${account.id} not sent`);
     return session;
   }

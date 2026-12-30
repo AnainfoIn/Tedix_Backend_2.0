@@ -8,7 +8,8 @@ import { MailMessage } from './mail.service';
  * the password email uses the same layout. To add an email: add <name>.html and <name>.txt (the
  * part between the logo and the footer), then an entry in EMAILS.
  *
- * `link` emails have a button (the link) that expires; `notice` emails only tell the user something happened.
+ * `link` emails have a button (the link) that expires; `notice` emails only tell the user something happened;
+ * `page` emails also have a button to a page of the app (no private link, nothing expires).
  *
  * Placeholders: {{name}} is HTML-escaped, {{{name}}} is inserted as is (only for our own HTML).
  * A placeholder without a value is an error, so a typo can't send "{{name}}" to a user.
@@ -130,6 +131,60 @@ export const EMAILS = {
     preheader: 'Your Tedix account and its personal details were removed.',
     buttonLabel: '',
   },
+  'prize-won': {
+    kind: 'page',
+    subject: 'You won a prize on Tedix',
+    preheader: 'Tell us where to send it.',
+    buttonLabel: 'Claim your prize',
+  },
+  'prize-reminder': {
+    kind: 'page',
+    subject: 'Your Tedix prize is waiting',
+    preheader: 'One thing is missing before we can send it.',
+    buttonLabel: 'Open Tedix',
+  },
+  'prize-shipped': {
+    kind: 'page',
+    subject: 'Your Tedix prize is on its way',
+    preheader: 'We have sent your prize.',
+    buttonLabel: 'See your prize',
+  },
+  'premium-renews-soon': {
+    kind: 'page',
+    subject: 'Your Tedix Premium renews soon',
+    preheader: 'When we charge, how much, and how to stop it.',
+    buttonLabel: 'See your subscription',
+  },
+  'account-suspended': {
+    kind: 'notice',
+    subject: 'Your Tedix account is suspended',
+    preheader: 'You cannot sign in for now.',
+    buttonLabel: '',
+  },
+  'account-reactivated': {
+    kind: 'page',
+    subject: 'Your Tedix account is active again',
+    preheader: 'You can sign in as before.',
+    buttonLabel: 'Open Tedix',
+  },
+  'admin-security': {
+    kind: 'notice',
+    subject: 'Your Tedix Admin sign-in was changed',
+    preheader: 'Another admin changed how you sign in.',
+    buttonLabel: '',
+  },
+  'admin-dispute': {
+    kind: 'notice',
+    subject: 'A bank dispute needs an answer',
+    preheader: 'The bank waits for an answer in Stripe.',
+    buttonLabel: '',
+  },
+  'announcement': {
+    kind: 'notice',
+    subject: 'A message from Tedix',
+    preheader: 'A service message about your Tedix account.',
+    buttonLabel: '',
+  },
 } as const;
 
 export type EmailName = keyof typeof EMAILS;
@@ -151,6 +206,10 @@ export interface EmailValues {
   validFor: string;
   /** Extra text some emails show, e.g. the new address (partly hidden) in "email-changed". */
   detail?: string;
+  /** The line under the greeting, for the emails whose first line depends on what happened. */
+  headline?: string;
+  /** Instead of the subject of EMAILS (announcements). */
+  subject?: string;
 }
 
 const cache = new Map<string, string>();
@@ -205,13 +264,16 @@ function socialIcons(social: EmailBrand['social']): string {
 /** Renders one email: subject, HTML, plain text and the inline images the HTML uses. */
 export function renderEmail(name: EmailName, values: EmailValues, brand: EmailBrand): Omit<MailMessage, 'to'> {
   const meta = EMAILS[name];
+  const subject = values.subject ?? meta.subject;
   const website = brand.websiteUrl.replace(/\/+$/, '');
   const shared: Record<string, string> = {
-    subject: meta.subject,
+    subject,
     preheader: meta.preheader,
     name: values.name,
     validFor: values.validFor,
     detail: values.detail ?? '',
+    detailLines: escapeHtml(values.detail ?? '').replace(/\r?\n/g, '<br>'),
+    headline: values.headline ?? '',
     buttonUrl: values.url,
     buttonLabel: meta.buttonLabel,
     footerAddress: brand.footerAddress,
@@ -229,5 +291,5 @@ export function renderEmail(name: EmailName, values: EmailValues, brand: EmailBr
     if (!filename) throw new Error(`Email image not found: ${cid}`);
     return { cid, filename, contentType: 'image/png', content: image(filename) };
   });
-  return { subject: meta.subject, html, text, attachments };
+  return { subject, html, text, attachments };
 }

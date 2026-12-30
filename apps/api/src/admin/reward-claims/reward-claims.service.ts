@@ -1,4 +1,11 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ConsentStatus, shipBlockedByConsent } from '../../app-api/parent-consent/parent-consent.rules';
+import { ParentConsentService } from '../../app-api/parent-consent/parent-consent.service';
+import { hasDbChange } from '../../common/db-changes';
+import { AppEnv } from '../../config/env';
+import { APP_ENV } from '../../config/env.module';
+import { NotificationsService } from '../../notifications/notifications.service';
+import { deliveredMessage, shippedMessage } from '../../notifications/prize-messages';
 import { baseError, throwIfErrors } from '../../common/validation-error';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
@@ -60,6 +67,9 @@ export class RewardClaimsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
+    private readonly consent: ParentConsentService,
+    private readonly notifications: NotificationsService,
+    @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
   // ------------------------------------------------------------------ campaigns
@@ -165,13 +175,14 @@ export class RewardClaimsService {
     if (error) throwIfErrors({ trackingNumber: [error] });
     const { table, state } = KIND[kind];
     await this.prisma.$transaction(async (tx) => {
-      const [row] = await tx.$queryRawUnsafe<Array<ClaimRow & { campaignId?: bigint; trackingNumber: string | null; campaignStatus?: number }>>(
+      const [row] = await tx.$queryRawUnsafe<Array<ClaimRow & { campaignId?: bigint; trackingNumber: string | null; campaignStatus?: number; accountId: bigint; gift: string | null; email: string | null; arenaType?: string }>>(
         kind === 'campaign'
           ? `SELECT t.prize_type AS "prizeType", t.status, t.claimed_at AS "claimedAt", t.shipped_at AS "shippedAt", t.delivered_at AS "deliveredAt",
-                    t.tracking_number AS "trackingNumber", t.campaign_id AS "campaignId", c.status AS "campaignStatus"
+                    t.tracking_number AS "trackingNumber", t.campaign_id AS "campaignId", c.status AS "campaignStatus",
+                    t.account_id AS "accountId", t.reward_gift_name AS gift, t.email, c.arena_type AS "arenaType"
                FROM campaign_reward_allocations t JOIN campaigns c ON c.id = t.campaign_id WHERE t.id = $1 FOR UPDATE OF t`
           : `SELECT prize_type AS "prizeType", status, claimed_at AS "claimedAt", shipped_at AS "shippedAt", delivered_at AS "deliveredAt",
-                    tracking_number AS "trackingNumber"
+                    tracking_number AS "trackingNumber", account_id AS "accountId", reward_gift_name AS gift, email
                FROM monthly_reward_allocations WHERE id = $1 FOR UPDATE`,
         allocationId,
       );
@@ -179,17 +190,23 @@ export class RewardClaimsService {
       if (kind === 'campaign' && Number(row.campaignStatus) !== 2) baseError('Rewards can only be handled once the campaign is closed.');
       const reason = claimStepBlockedReason(step, row.prizeType, state(row));
       if (reason) baseError(reason);
+      const key = kind === 'monthly' ? (`monthly-${Number(allocationId)}` as const) : (`${row.arenaType === 'special' ? 'special' : 'periodic'}-${Number(allocationId)}` as const);
 
       if (step === 'ship') {
+        // A physical prize is sent only after a parent agreed (since db change 022: before it, no parent can be asked).
+        const consent = (await hasDbChange(this.prisma, 'tipVoting')) ? shipBlockedByConsent(await this.consent.statusOf(tx, row.accountId)) : null;
+        if (consent) baseError(consent);
         const status = kind === 'campaign' ? String(CAMPAIGN_STATUS.shipped) : `COALESCE(status, ${MONTHLY_STATUS.claimed})`;
         await tx.$executeRawUnsafe(
           `UPDATE ${table} SET status = ${status}, tracking_number = $1, shipped_at = now(), updated_at = now() WHERE id = $2`,
           tracking || row.trackingNumber || null,
           allocationId,
         );
+        await this.notifications.add(tx, [shippedMessage({ key, accountId: row.accountId, gift: row.gift, tracking: tracking || row.trackingNumber || null, email: row.email }, this.env.app.webUrl)]);
       } else {
         const status = kind === 'campaign' ? String(CAMPAIGN_STATUS.delivered) : `COALESCE(status, ${MONTHLY_STATUS.claimed})`;
         await tx.$executeRawUnsafe(`UPDATE ${table} SET status = ${status}, delivered_at = now(), updated_at = now() WHERE id = $1`, allocationId);
+        await this.notifications.add(tx, [deliveredMessage({ key, accountId: row.accountId, gift: row.gift })]);
       }
     });
   }
@@ -210,6 +227,8 @@ export class RewardClaimsService {
     const giftIds = [...new Set(rows.filter((r) => r.rewardGiftId != null && !images.get(r.id.toString())?.reward_gift_image).map((r) => r.rewardGiftId as bigint))];
     const giftImages = giftIds.length ? await this.storage.filesForMany(GIFT_CLASS, giftIds, ['image']).catch(() => new Map<string, Record<string, unknown>>()) : new Map();
     const open = handled();
+    const consents = (await hasDbChange(this.prisma, 'tipVoting')) ? await this.consent.statusesOf(this.prisma, rows.filter((r) => r.prizeType === PRIZE.gift).map((r) => r.accountId)) : null;
+    const consentOf = (r: AllocationRow): ConsentStatus | null => consents && (consents.get(r.accountId.toString()) ?? 'not_requested');
     const winners = rows.map((r) => {
       const s: ClaimState = state(r);
       const gift = r.prizeType === PRIZE.gift;
@@ -232,7 +251,8 @@ export class RewardClaimsService {
             fullName: r.fullName, email: r.claimEmail, phone: r.phone, addressLine1: r.addressLine1, addressLine2: r.addressLine2,
             city: r.city, country: r.country, postalCode: r.postalCode, trackingNumber: r.trackingNumber,
             claimedAt: r.claimedAt ?? null, shippedAt: r.shippedAt ?? null, deliveredAt: r.deliveredAt ?? null,
-            shipBlockedReason: open ? claimStepBlockedReason('ship', r.prizeType, s) : 'Rewards can only be handled once the campaign is closed.',
+            parentConsent: consentOf(r),
+            shipBlockedReason: open ? (claimStepBlockedReason('ship', r.prizeType, s) ?? (consents ? shipBlockedByConsent(consentOf(r)!) : null)) : 'Rewards can only be handled once the campaign is closed.',
             deliverBlockedReason: open ? claimStepBlockedReason('deliver', r.prizeType, s) : 'Rewards can only be handled once the campaign is closed.',
           }
           : null,

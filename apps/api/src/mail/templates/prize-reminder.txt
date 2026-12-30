@@ -1,0 +1,8 @@
+Hello, {{name}}!
+{{headline}}
+
+{{detail}}
+
+Open Tedix: {{buttonUrl}}
+
+You find it in Tedix, under Profile, Achievements. This is the only reminder we send.

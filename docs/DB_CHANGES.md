@@ -53,6 +53,7 @@ Always take a backup first (`pg_dump --format=custom --file=before-<nnn>.dump "$
 | 035 | Price increases for subscribers: what each one was told, and the answer (needs 034) | not applied yet | not applied yet |
 | 036 | Every price on sale is for every student, free ones too: the list of test accounts and its rules are removed (needs 032) | not applied yet | not applied yet |
 | 037 | Student feedback in all six flows: flow and session of reports, ratings and feedback; exercise and status of reports (+ 5 unique indexes) | not applied yet | not applied yet |
+| 038 | Notifications: students' notifications, their emails with retries, the admins' waiting work, announcements (4 new tables, empty columns on `notifications` and `unified_notifications`) | not applied yet | not applied yet |
 
 016 (Shield activations) is independent: 017 and 018 do not need it, and it needs no other change.
 
@@ -1967,3 +1968,56 @@ status), then restart the API.
 `check-before`, `up`, `verify`, a second `up` (refused), `up` as a user without the rights (refused), `down`, `up` again, on a throwaway database with the
 Rails schema and rows of the previous app. `test/student-feedback.e2e-spec.ts` runs the API without 037, then with it. Not yet run on a copy of the Dev or
 prod data.
+
+## 038 Notifications (students, admins, emails, announcements)
+
+Notifications in the app, the bell of Admin, the queue of emails, and Admin › Announcements (`docs/APP_API.md`, Notifications). **Needs no other change**:
+what a feature needs that is not applied (TIP voting, Stripe) is left out by itself. No Rails column or row is changed or removed.
+
+| Table | What is new |
+| --- | --- |
+| `notifications` (Rails) | `kind`, `data`, `dedupe_key`, `announcement_id`. Empty on the rows already there: those are not shown |
+| `unified_notifications` (Rails) | `message_type` (`news`, `service`), who made it, when it was sent, stopped and withdrawn, how many students, how far the sending came, the final numbers. Empty `message_type`: saved in the old page; never sent |
+| `notification_emails` | One row per email: to whom, which template, its key, state, tries, reason of failure |
+| `admin_alerts`, `admin_alert_reads` | The work that waits for admins, and who read it |
+| `notification_settings` | One row, written by the API at its first run: since when notifications run. Nothing older is told |
+
+The unique indexes on `dedupe_key` are what makes a second notification or email about the same thing impossible, also with two servers.
+
+**Order: any.** Before it the app's bell is empty, emails go out at once as today, and Admin › Announcements says that the change is missing (the old
+page only saved messages; it never sent one). **Within half a minute after it notifications run, without a restart.** From then on students get
+messages and emails: apply it when that is wanted. In Stripe "Send emails about upcoming renewals" stays off (Test and Live), or students get two.
+
+```sh
+cd ~/Desktop/Tedix_Backend_2.0
+C=db/changes/038-notifications
+export DATABASE_URL="$(sed -n 's/^DATABASE_URL=//p' apps/api/.env)"
+DB=$(psql "$DATABASE_URL" -Atc 'SELECT current_database()'); PORT=$(psql "$DATABASE_URL" -Atc 'SHOW port'); echo "database=$DB port=$PORT"
+# 1. Backup, and check that it can be read (a number above 0)
+BACKUP=~/before-038-$DB-$(date +%Y%m%d-%H%M).dump
+sudo -u postgres pg_dump -p "$PORT" --format=custom "$DB" > "$BACKUP" && pg_restore -l "$BACKUP" | grep -c 'TABLE DATA'
+# 2. Check (read-only): two rows, every yes/no column t; then t | t; then the messages of the old page. Note the rows
+psql "$DATABASE_URL" -f $C/check-before.sql
+# 3. Apply (as the owner of the two tables)
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f $C/up.sql
+# 4. Verify (read-only): 13 | 4 | 3 | 0 | t; then the same rows as in step 2
+psql "$DATABASE_URL" -f $C/verify.sql
+```
+
+Only when the owner of the tables is not the API's user (`table_owner` and `run_as` of step 2 differ), before step 4, as the owner:
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON notifications, unified_notifications, notification_emails, admin_alerts, admin_alert_reads, notification_settings TO <api user>;
+GRANT USAGE ON SEQUENCE notifications_id_seq, unified_notifications_id_seq, notification_emails_id_seq, admin_alerts_id_seq TO <api user>;
+```
+
+Without these rights the API behaves as before the change; nothing fails.
+
+Undo: stop the API, `down.sql`, start the API. It deletes the notifications, emails and waiting work of 2.0; the rows from before 038 stay as they were.
+It refuses while an email waits or an announcement is being sent.
+
+### How it was tested
+
+`check-before`, `up`, `verify`, a second `up` (refused), `down`, `up` again, `down` while an email waits (refused), with rows of the previous app, on
+throwaway databases: `test/notifications.e2e-spec.ts` (it also runs the API without 038 first) and `test/notifications-premium.e2e-spec.ts`. The other
+end-to-end suites run with 038 applied. Not yet run on a copy of the Dev or prod data.

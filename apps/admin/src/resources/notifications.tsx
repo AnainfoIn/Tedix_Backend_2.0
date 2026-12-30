@@ -1,384 +1,198 @@
-import { Alert, Box, Card, CardContent, Chip, Stack, Typography } from '@mui/material';
-import { useEffect, useState } from 'react';
-import { useWatch } from 'react-hook-form';
-import {
-  AutocompleteArrayInput,
-  BooleanField,
-  BooleanInput,
-  CheckboxGroupInput,
-  Create,
-  Datagrid,
-  DateField,
-  DateInput,
-  DateTimeInput,
-  DeleteWithConfirmButton,
-  Edit,
-  EditButton,
-  FilterButton,
-  FunctionField,
-  ImageField,
-  ImageInput,
-  Labeled,
-  List,
-  NullableBooleanInput,
-  NumberField,
-  NumberInput,
-  ReferenceArrayInput,
-  SaveButton,
-  SelectInput,
-  Show,
-  SimpleForm,
-  SimpleShowLayout,
-  TextField,
-  TextInput,
-  Toolbar,
-  TopToolbar,
-  CreateButton,
-  ExportButton,
-  required,
-  useGetList,
-  useRecordContext,
-} from 'react-admin';
-import { apiFetch } from '../api';
-import { istDateTime } from '../time';
+import { Alert, AlertTitle, Box, Button, Card, Chip, Link as MuiLink, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { ReactNode, useCallback, useEffect, useState } from 'react';
+import { Title, useNotify } from 'react-admin';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Pager } from '../billing/shared';
+import { ConfirmDialog } from './leadership/rewardClaims';
+import { fmtDateTime, Muted, Section, StateBadge, TIME_ZONE } from './leadership/shared';
+import { C } from '../theme';
+import { Announcement, api, canManage, count, kindText, needsDbChange, plural, reasonOf, SCREENS, stateOf } from '../notifications/announcements';
 
-/**
- * Notifications (old ActiveAdmin "Notifications" page): one notification can go out as in-app,
- * push, email and SMS, on a schedule, to students picked by country and optional criteria.
- */
-type Rec = Record<string, any>;
+export const Problem = ({ error, onRetry }: { error: unknown; onRetry?: () => void }) =>
+  needsDbChange(error) ? <Alert severity="info"><AlertTitle>Database change 038 is not applied</AlertTitle>Announcements need it (docs/DB_CHANGES.md). Nothing is sent until then.</Alert>
+    : <Alert severity="error" action={onRetry && <Button color="inherit" size="small" onClick={onRetry}>Try again</Button>}>{reasonOf(error)}</Alert>;
 
-const SCHEDULE_CHOICES = [
-  { id: 'now', name: 'Run Now' },
-  { id: 'once', name: 'Schedule Once' },
-  { id: 'daily', name: 'Daily' },
-  { id: 'weekly', name: 'Weekly' },
-  { id: 'monthly', name: 'Monthly' },
-];
-const WEEKDAYS = [
-  { id: 1, name: 'Monday' },
-  { id: 2, name: 'Tuesday' },
-  { id: 3, name: 'Wednesday' },
-  { id: 4, name: 'Thursday' },
-  { id: 5, name: 'Friday' },
-  { id: 6, name: 'Saturday' },
-  { id: 0, name: 'Sunday' },
-];
-const plain = (values: string[]) => values.map((v) => ({ id: v, name: v.charAt(0).toUpperCase() + v.slice(1) }));
-const ACCOUNT_TYPES = plain(['student', 'parent', 'teacher', 'admin']);
-const AVATAR_HEALTH = plain(['healthy', 'unhealthy', 'neutral']);
-const PREMIUM = plain(['premium', 'free']);
-
-const filters = [
-  <NullableBooleanInput key="inapp" source="inapp" label="In-App" />,
-  <NullableBooleanInput key="push" source="push" label="Push" />,
-  <NullableBooleanInput key="email" source="email" label="Email" />,
-  <NullableBooleanInput key="sms" source="sms" label="SMS" />,
-  <TextInput key="status" source="status" />,
-  <SelectInput key="scheduleType" source="scheduleType" label="Schedule type" choices={SCHEDULE_CHOICES} />,
-  <DateInput key="st_gte" source="scheduleTime_gte" label="Schedule time from" />,
-  <DateInput key="st_lte" source="scheduleTime_lte" label="Schedule time to" />,
-  <DateInput key="ca_gte" source="createdAt_gte" label="Created from" />,
-  <DateInput key="ca_lte" source="createdAt_lte" label="Created to" />,
-];
-
-export const NotificationList = () => (
-  <List
-    filters={filters}
-    sort={{ field: 'id', order: 'DESC' }}
-    actions={
-      <TopToolbar>
-        <FilterButton />
-        <CreateButton />
-        <ExportButton />
-      </TopToolbar>
-    }
-  >
-    <Datagrid rowClick="show" bulkActionButtons={false}>
-      <TextField source="id" label="ID" />
-      <TextField source="types" label="Notification Types" sortable={false} />
-      <TextField source="targetingSummary" label="Targeting Summary" sortable={false} />
-      <TextField source="status" />
-      <TextField source="scheduleText" label="Schedule" sortable={false} />
-      <NumberField source="targetedAccountsCount" label="Targeted" sortable={false} />
-      <NumberField source="manualAccountsCount" label="Manual" sortable={false} />
-      <NumberField source="totalAccountsCount" label="Total" sortable={false} />
-      <DateField source="createdAt" showTime />
-      <EditButton />
-    </Datagrid>
-  </List>
-);
-
-function ChannelCard({ title, show, children }: { title: string; show: boolean; children: React.ReactNode }) {
-  if (!show) return null;
+export function PageHead({ title, sub, children }: { title: string; sub: ReactNode; children?: ReactNode }) {
   return (
-    <Card variant="outlined" sx={{ mt: 2 }}>
-      <CardContent>
-        <Typography variant="subtitle1" sx={{ mb: 1 }}>{title}</Typography>
-        <Stack spacing={1}>{children}</Stack>
-      </CardContent>
-    </Card>
-  );
-}
-
-function TargetingChips() {
-  const record = useRecordContext<Rec>();
-  if (!record) return null;
-  const rows: Array<[string, string]> = [
-    ['targetCountry', 'Countries'], ['targetCity', 'Cities'], ['targetSchool', 'Schools'], ['targetGrade', 'Grades'],
-    ['targetAccountType', 'Account Types'], ['targetAvatarHealth', 'Avatar Health'], ['targetPremiumStatus', 'Premium Status'],
-    ['targetSponsor', 'Sponsors'], ['targetCampaign', 'Campaigns'],
-  ];
-  const set = rows.filter(([key]) => record[key]?.length);
-  if (!set.length) return <Typography variant="body2">No targeting set</Typography>;
-  return (
-    <Stack spacing={0.5}>
-      {set.map(([key, label]) => (
-        <Box key={key}>
-          <Typography variant="caption" color="text.secondary">{label}: </Typography>
-          {record[key].map((v: string) => <Chip key={v} label={v} size="small" sx={{ mr: 0.5 }} />)}
-        </Box>
-      ))}
+    <Stack direction={{ xs: 'column', md: 'row' }} alignItems={{ md: 'flex-start' }} spacing={2} sx={{ mb: 2 }}>
+      <Title title={title} />
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography component="h1" variant="h5" sx={{ overflowWrap: 'anywhere' }}>{title}</Typography>
+        <Typography component="div" variant="body2" color="text.secondary">{sub}</Typography>
+      </Box>
+      <Stack direction="row" flexWrap="wrap" sx={{ gap: 1, flex: 'none' }}>{children}</Stack>
     </Stack>
   );
 }
 
-const Multiline = ({ source }: { source: string }) => (
-  <FunctionField source={source} render={(r: Rec) => <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>{r[source] || '—'}</Typography>} />
-);
+const VIEWS = [
+  { key: '', label: 'All' }, { key: 'draft', label: 'Drafts' }, { key: 'scheduled', label: 'Scheduled' }, { key: 'sent', label: 'Sent' }, { key: 'withdrawn', label: 'Withdrawn' }, { key: 'problems', label: 'With problems' },
+];
+const PER_PAGE = 25;
+const whenOf = (a: Announcement) => (a.status === 'scheduled' ? fmtDateTime(a.scheduledAt) : a.sentAt ? fmtDateTime(a.sentAt) : a.status === 'sending' ? 'Now' : 'Not set');
 
-function ChannelDetails() {
-  const r = useRecordContext<Rec>();
-  if (!r) return null;
-  return (
-    <>
-      <ChannelCard title="In-App Notification" show={r.inapp}>
-        <Labeled label="Subject"><TextField source="inappSubject" /></Labeled>
-        <Labeled label="Content"><Multiline source="inappContent" /></Labeled>
-        <Labeled label="Only Informative"><BooleanField source="inappOnlyInformative" /></Labeled>
-        <Labeled label="Has Button"><BooleanField source="inappIsButton" /></Labeled>
-        <Labeled label="Button URL"><TextField source="inappButtonUrl" emptyText="—" /></Labeled>
-        <Labeled label="Button Content"><TextField source="inappButtonContent" emptyText="—" /></Labeled>
-        {r.inappImage?.url && <Labeled label="Notification Image"><ImageField source="inappImage.url" /></Labeled>}
-      </ChannelCard>
-      <ChannelCard title="Push Notification" show={r.push}>
-        <Labeled label="Subject"><TextField source="pushSubject" /></Labeled>
-        <Labeled label="Content"><Multiline source="pushContent" /></Labeled>
-      </ChannelCard>
-      <ChannelCard title="Email Notification" show={r.email}>
-        <Labeled label="Subject"><TextField source="emailSubject" /></Labeled>
-        <Labeled label="Content"><Multiline source="emailContent" /></Labeled>
-      </ChannelCard>
-      <ChannelCard title="SMS Notification" show={r.sms}>
-        <Labeled label="Name"><TextField source="smsName" /></Labeled>
-        <Labeled label="Body"><Multiline source="smsMainBody" /></Labeled>
-        <Labeled label="Median Grade"><BooleanField source="smsMedianGrade" /></Labeled>
-        <Labeled label="Sponsor Message"><BooleanField source="smsSponsorMessage" /></Labeled>
-        {r.smsSponsorMessage && <Labeled label="Sponsor Body"><Multiline source="smsSponsorBody" /></Labeled>}
-        <Labeled label="Footer"><TextField source="smsFooter" /></Labeled>
-      </ChannelCard>
-    </>
-  );
-}
-
-const ShowActions = () => (
-  <TopToolbar>
-    <EditButton />
-    <DeleteWithConfirmButton confirmTitle="Delete this notification?" />
-  </TopToolbar>
-);
-
-export const NotificationShow = () => (
-  <Show actions={<ShowActions />} title={<NotificationTitle />}>
-    <SimpleShowLayout>
-      <TextField source="id" label="ID" />
-      <TextField source="types" label="Notification Types" />
-      <FunctionField label="Targeting Settings" render={() => <TargetingChips />} />
-      <TextField source="status" />
-      <TextField source="scheduleText" label="Schedule" />
-      <DateField source="endTime" label="End Time" showTime emptyText="—" />
-      <NumberField source="targetedAccountsCount" label="Targeted accounts" />
-      <NumberField source="manualAccountsCount" label="Manually added accounts" />
-      <NumberField source="totalAccountsCount" label="Total accounts" />
-      <DateField source="createdAt" showTime />
-      <DateField source="updatedAt" showTime />
-    </SimpleShowLayout>
-    <Box sx={{ px: 2, pb: 2 }}>
-      <ChannelDetails />
-    </Box>
-  </Show>
-);
-
-function NotificationTitle() {
-  const r = useRecordContext<Rec>();
-  return <span>Notification {r ? `#${r.id}` : ''}</span>;
-}
-
-/** Cities, schools or grades of students in the chosen countries (and cities/schools above). */
-function useTargetingOptions(type: 'cities' | 'schools' | 'grades') {
-  const [country, city, school] = useWatch({ name: ['targetCountry', 'targetCity', 'targetSchool'] }) as (string[] | undefined)[];
-  const [options, setOptions] = useState<{ id: string; name: string }[]>([]);
-  const key = JSON.stringify([type, country, type !== 'cities' ? city : null, type === 'grades' ? school : null]);
+/** Announcements: what admins wrote to students, and how each one was delivered. */
+export function AnnouncementList() {
+  const navigate = useNavigate();
+  const [query, setQuery] = useState({ view: '', page: 1, q: '' });
+  const [typed, setTyped] = useState('');
+  const [data, setData] = useState<{ data: Announcement[]; total: number } | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [tries, setTries] = useState(0);
+  const manage = canManage();
   useEffect(() => {
-    if (!country?.length) {
-      setOptions([]);
-      return;
-    }
-    const params = new URLSearchParams({ type, country: country.join(',') });
-    if (type !== 'cities' && city?.length) params.set('city', city.join(','));
-    if (type === 'grades' && school?.length) params.set('school', school.join(','));
-    let live = true;
-    apiFetch<{ data: string[] }>(`/notifications/targeting-options?${params}`)
-      .then((res) => live && setOptions(res.data.map((v) => ({ id: v, name: v }))))
-      .catch(() => live && setOptions([]));
-    return () => {
-      live = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
-  return { options, ready: !!country?.length };
-}
-
-function DependentTargeting({ source, label, type, hint }: { source: string; label: string; type: 'cities' | 'schools' | 'grades'; hint: string }) {
-  const { options, ready } = useTargetingOptions(type);
-  const current = (useWatch({ name: source }) as string[] | undefined) ?? [];
-  // Keep already saved values selectable even when no student has them any more.
-  const choices = [...options, ...current.filter((v) => !options.some((o) => o.id === v)).map((v) => ({ id: v, name: v }))];
-  return <AutocompleteArrayInput source={source} label={label} choices={choices} disabled={!ready} helperText={ready ? hint : 'Pick the countries first'} fullWidth />;
-}
-
-/** Choices from another list by name (countries, sponsors, campaigns), as the Rails form stores names. */
-function NameChoices({ source, label, resource, hint, validate }: { source: string; label: string; resource: string; hint: string; validate?: any }) {
-  const { data } = useGetList(resource, { pagination: { page: 1, perPage: 500 }, sort: { field: 'name', order: 'ASC' } });
-  const choices = (data ?? []).map((r) => ({ id: r.name, name: r.name }));
-  return <AutocompleteArrayInput source={source} label={label} choices={choices} helperText={hint} validate={validate} fullWidth />;
-}
-
-function ScheduleInputs() {
-  const type = useWatch({ name: 'scheduleType' }) as string | undefined;
-  const recurring = ['daily', 'weekly', 'monthly'].includes(type ?? '');
+    let current = true;
+    setError(null);
+    api.list({ page: query.page, perPage: PER_PAGE, q: query.q, ...(query.view === 'problems' ? { problems: true } : { status: query.view }) })
+      .then((r) => { if (current) setData(r); }).catch((e: unknown) => { if (current) { setData(null); setError(e); } });
+    return () => { current = false; };
+  }, [query, tries]);
   return (
-    <>
-      <SelectInput source="scheduleType" label="Schedule type" choices={SCHEDULE_CHOICES} validate={required()} helperText="Choose when and how often this notification should be sent" />
-      {type === 'once' && <DateTimeInput {...istDateTime} source="scheduleTime" label="Schedule Time" helperText="When to send the notification" />}
-      {recurring && <DateTimeInput {...istDateTime} source="scheduleTime" label="Time of Day" helperText="The time of day to send (the date part is ignored)" />}
-      {(type === 'daily' || type === 'monthly') && (
-        <NumberInput source="recurrenceInterval" label="Recurrence Interval" min={1} helperText="How often to repeat (1 = every day/month, 2 = every 2 days/months)" />
+    <Box sx={{ py: 2 }}>
+      <PageHead title="Announcements" sub="Messages you write to students, and how each one was delivered.">
+        {manage && !error && <Button variant="contained" component={Link} to="/notifications/create">New announcement</Button>}
+      </PageHead>
+      {error ? <Problem error={error} onRetry={() => setTries((t) => t + 1)} /> : (
+        <>
+          <Stack direction="row" flexWrap="wrap" alignItems="center" sx={{ gap: 1, mb: 1.75 }}>
+            {VIEWS.map((v) => <Chip key={v.key} label={v.label} clickable aria-pressed={query.view === v.key} color={query.view === v.key ? 'primary' : 'default'} variant={query.view === v.key ? 'filled' : 'outlined'} onClick={() => setQuery({ ...query, view: v.key, page: 1 })} />)}
+            <Box sx={{ flex: 1 }} />
+            <Box component="form" onSubmit={(e) => { e.preventDefault(); setQuery({ ...query, q: typed.trim(), page: 1 }); }}><TextField size="small" label="Search titles" value={typed} onChange={(e) => { setTyped(e.target.value); if (!e.target.value && query.q) setQuery({ ...query, q: '', page: 1 }); }} /></Box>
+          </Stack>
+          <Card>
+            {!data ? <Box sx={{ p: 2 }}><Muted>Loading…</Muted></Box> : !data.data.length ? (
+              <Box sx={{ px: 4, py: 6, textAlign: 'center' }}>
+                <Typography sx={{ fontWeight: 700 }}>{query.view || query.q ? 'Nothing found' : 'No announcements yet'}</Typography>
+                <Muted>{query.view || query.q ? 'No announcement matches.' : 'Write one to tell students about maintenance or something new.'}</Muted>
+              </Box>
+            ) : (
+              <TableContainer><Table size="small" sx={{ '& td': { verticalAlign: 'top', py: 1.25 } }}>
+                <TableHead><TableRow><TableCell>Announcement</TableCell><TableCell>Status</TableCell><TableCell>When</TableCell><TableCell>Who gets it</TableCell><TableCell align="right">Students</TableCell><TableCell align="right">Delivered in app</TableCell><TableCell align="right">Read</TableCell><TableCell /></TableRow></TableHead>
+                <TableBody>{data.data.map((a) => {
+                  const edit = manage && (a.status === 'draft' || a.status === 'scheduled');
+                  return (
+                    <TableRow key={a.id} hover>
+                      <TableCell sx={{ minWidth: 220, maxWidth: 380, overflowWrap: 'anywhere' }}><b>{a.title || 'Without a title'}</b><Typography variant="body2" color="text.secondary">{kindText(a)}</Typography></TableCell>
+                      <TableCell><StateBadge state={stateOf(a)} /></TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>{whenOf(a)}</TableCell>
+                      <TableCell sx={{ maxWidth: 260, overflowWrap: 'anywhere' }}>{a.audienceText}</TableCell>
+                      <TableCell align="right">{count(a.students)}</TableCell>
+                      <TableCell align="right">{count(a.delivery?.delivered)}</TableCell>
+                      <TableCell align="right">{count(a.delivery?.read)}</TableCell>
+                      <TableCell align="right"><Button size="small" variant="outlined" aria-label={`${edit ? 'Edit' : 'Open'} ${a.title}`} onClick={() => navigate(edit ? `/notifications/${a.id}` : `/notifications/${a.id}/show`)}>{edit ? 'Edit' : 'Open'}</Button></TableCell>
+                    </TableRow>
+                  );
+                })}</TableBody>
+              </Table></TableContainer>
+            )}
+          </Card>
+          {data && <Pager page={query.page} total={data.total} perPage={PER_PAGE} onPage={(page) => setQuery({ ...query, page })} />}
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>Times are {TIME_ZONE}, as everywhere in Admin.</Typography>
+        </>
       )}
-      {type === 'weekly' && <CheckboxGroupInput source="recurrenceWeekday" label="Days of Week" choices={WEEKDAYS} helperText="Select which days of the week to send" />}
-      {type === 'monthly' && <NumberInput source="recurrenceDayOfMonth" label="Day of Month" min={1} max={31} helperText="Which day of the month to send (1-31)" />}
-      {recurring && <DateTimeInput {...istDateTime} source="endTime" label="End Time (Optional)" helperText="When to stop sending recurring notifications (leave blank for indefinite)" />}
-    </>
-  );
-}
-
-function ChannelInputs() {
-  const [inapp, push, email, sms, sponsor] = useWatch({ name: ['inapp', 'push', 'email', 'sms', 'smsSponsorMessage'] }) as boolean[];
-  return (
-    <>
-      <ChannelCard title="In-App Notification Details" show={!!inapp}>
-        <TextInput source="inappSubject" label="Subject" validate={required()} fullWidth />
-        <TextInput source="inappContent" label="Content" multiline minRows={5} helperText="Enter your in-app notification content here" fullWidth />
-        <Stack direction="row" spacing={3}>
-          <BooleanInput source="inappOnlyInformative" label="Only Informative" />
-          <BooleanInput source="inappIsButton" label="Has Button" />
-        </Stack>
-        <TextInput source="inappButtonUrl" label="Button URL" fullWidth />
-        <TextInput source="inappButtonContent" label="Button Content" fullWidth />
-        <ImageInput source="inappImage" label="Notification Image" accept={{ 'image/png': [], 'image/jpeg': [], 'image/svg+xml': [], 'image/webp': [] }}>
-          <ImageField source="src" title="title" />
-        </ImageInput>
-      </ChannelCard>
-      <ChannelCard title="Push Notification Details" show={!!push}>
-        <TextInput source="pushSubject" label="Subject" validate={required()} fullWidth />
-        <TextInput source="pushContent" label="Content" multiline minRows={5} helperText="Enter your push notification content here" fullWidth />
-      </ChannelCard>
-      <ChannelCard title="Email Notification Details" show={!!email}>
-        <TextInput source="emailSubject" label="Subject" validate={required()} fullWidth />
-        <TextInput source="emailContent" label="Content" multiline minRows={5} helperText="Enter your email notification content here" fullWidth />
-      </ChannelCard>
-      <ChannelCard title="SMS Notification Details" show={!!sms}>
-        <TextInput source="smsName" label="Name" validate={required()} fullWidth />
-        <TextInput source="smsMainBody" label="Body" multiline minRows={3} validate={required()} fullWidth />
-        <Stack direction="row" spacing={3}>
-          <BooleanInput source="smsMedianGrade" label="Median Grade" />
-          <BooleanInput source="smsSponsorMessage" label="Sponsor Message" />
-        </Stack>
-        {sponsor && <TextInput source="smsSponsorBody" label="Sponsor Body" multiline minRows={2} validate={required()} fullWidth />}
-        <TextInput source="smsFooter" label="Footer" validate={required()} fullWidth />
-      </ChannelCard>
-    </>
-  );
-}
-
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <Box sx={{ mt: 3, width: '100%' }}>
-      <Typography variant="h6" sx={{ mb: 1 }}>{title}</Typography>
-      {children}
     </Box>
   );
 }
 
-function NotificationForm() {
+/** As a student sees it in the app. */
+export function Preview({ title, text, button }: { title: string; text: string; button: string | null }) {
   return (
-    <Box sx={{ width: '100%', maxWidth: 760 }}>
-      <Section title="Notification Types">
-        <Stack direction="row" spacing={2} flexWrap="wrap">
-          <BooleanInput source="inapp" label="In-App Notification" />
-          <BooleanInput source="push" label="Push Notification" />
-          <BooleanInput source="email" label="Email Notification" />
-          <BooleanInput source="sms" label="SMS Notification" />
-        </Stack>
-        <ChannelInputs />
-      </Section>
-      <Section title="Schedule Settings">
-        <ScheduleInputs />
-      </Section>
-      <Section title="Targeting Settings">
-        <NameChoices source="targetCountry" label="Countries" resource="countries" validate={required()} hint="Country selection is mandatory for targeting. You can select multiple countries." />
-        <DependentTargeting source="targetCity" label="Cities" type="cities" hint="Optional: Select specific cities within the selected countries." />
-        <DependentTargeting source="targetSchool" label="Schools" type="schools" hint="Optional: Select specific schools within the selected cities." />
-        <DependentTargeting source="targetGrade" label="Grades" type="grades" hint="Optional: Select specific grades within the selected schools." />
-        <AutocompleteArrayInput source="targetAccountType" label="Account Types" choices={ACCOUNT_TYPES} helperText="Optional: Filter by account types." fullWidth />
-        <AutocompleteArrayInput source="targetAvatarHealth" label="Avatar Health" choices={AVATAR_HEALTH} helperText="Optional: Filter by avatar health status." fullWidth />
-        <AutocompleteArrayInput source="targetPremiumStatus" label="Premium Status" choices={PREMIUM} helperText="Optional: Filter by premium subscription status." fullWidth />
-        <NameChoices source="targetSponsor" label="Sponsors" resource="sponsors" hint="Optional: Filter by sponsors (saved, not yet used for targeting, as in the old admin)." />
-        <NameChoices source="targetCampaign" label="Campaigns" resource="campaigns" hint="Optional: Filter by campaigns (saved, not yet used for targeting, as in the old admin)." />
-        <ReferenceArrayInput source="accountIds" reference="app_users" perPage={50}>
-          <AutocompleteArrayInput label="Additional accounts" optionText="email" filterToQuery={(q: string) => ({ q })} helperText="Optional: Add specific accounts or exceptions to the targeting criteria." fullWidth />
-        </ReferenceArrayInput>
-      </Section>
+    <Box sx={{ bgcolor: '#EEF6FE', borderRadius: 3.5, p: 1.75, overflowWrap: 'anywhere' }}>
+      <Typography sx={{ fontSize: 15, fontWeight: 700, lineHeight: 1.3, color: '#2C2C2A' }}>{title || 'Title'}</Typography>
+      <Typography sx={{ fontSize: 13.5, lineHeight: 1.4, color: '#5F5E5A', whiteSpace: 'pre-wrap', mt: 0.5 }}>{text || 'Text'}</Typography>
+      {button && <Box sx={{ display: 'inline-block', mt: 1.25, bgcolor: '#2B76BF', color: '#fff', fontWeight: 700, fontSize: 13.5, px: 1.75, py: 1, borderRadius: 2.5 }}>{button}</Box>}
     </Box>
   );
 }
 
-const FormToolbar = () => (
-  <Toolbar>
-    <SaveButton />
-  </Toolbar>
+const Tile = ({ label, value, warn }: { label: string; value: number | null | undefined; warn?: boolean }) => (
+  <Card sx={{ px: 2, py: 1.5, ...(warn ? { borderColor: C.warnLine, bgcolor: C.warnBg } : {}) }}><Typography variant="body2" color="text.secondary">{label}</Typography><Typography sx={{ fontSize: 22, fontWeight: 700 }}>{count(value)}</Typography></Card>
 );
+type Step = 'cancel' | 'stop' | 'withdraw' | 'delete';
+const STEPS: Record<Step, { title: string; text: string; label: string; done: string; danger?: boolean }> = {
+  cancel: { title: 'Cancel this announcement?', text: 'It is not sent. It stays here as a draft.', label: 'Cancel sending', done: 'Not sent. It is a draft again.' },
+  stop: { title: 'Stop sending?', text: 'Nobody more gets it, and emails that wait are not sent. Students who have it keep it, until you withdraw it. It can’t be continued.', label: 'Stop sending', done: 'Stopped', danger: true },
+  withdraw: { title: 'Withdraw it from the app?', text: 'It disappears from every student’s list. Emails that were sent can’t be taken back. This can’t be undone.', label: 'Withdraw', done: 'Withdrawn', danger: true },
+  delete: { title: 'Delete this draft?', text: 'It was never sent. This can’t be undone.', label: 'Delete', done: 'Deleted', danger: true },
+};
 
-const SendingNote = () => (
-  <Alert severity="info" sx={{ mb: 2 }}>
-    This saves the notification with its schedule and targeting. Sending (in-app, push, email, SMS) has not been
-    moved to the new backend yet, so nothing is sent from here for now.
-  </Alert>
-);
+/** One announcement: the message, who got it, and the emails that failed. */
+export function AnnouncementShow() {
+  const { id = '' } = useParams();
+  const navigate = useNavigate();
+  const notify = useNotify();
+  const [a, setA] = useState<Announcement | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [asked, setAsked] = useState<Step | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => api.get(id).then((r) => { setA(r); setError(null); }).catch((e: unknown) => setError(e)), [id]);
+  useEffect(() => { setA(null); void load(); }, [load]);
+  // While it is sent, and while emails wait, the numbers move.
+  const moving = !!a && (a.status === 'sending' || (a.status === 'scheduled' && !!a.scheduledAt && new Date(a.scheduledAt).getTime() < Date.now() + 60_000) || !!a.delivery?.emailsWaiting);
+  useEffect(() => {
+    if (!moving) return undefined;
+    const t = setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 5000);
+    return () => clearInterval(t);
+  }, [moving, load]);
 
-export const NotificationCreate = () => (
-  <Create redirect="show" title="New Notification">
-    <SimpleForm toolbar={<FormToolbar />} defaultValues={{ scheduleType: 'now', recurrenceInterval: 1, inapp: false, push: false, email: false, sms: false }}>
-      <SendingNote />
-      <NotificationForm />
-    </SimpleForm>
-  </Create>
-);
-
-export const NotificationEdit = () => (
-  <Edit redirect="show" mutationMode="pessimistic" title={<NotificationTitle />}>
-    <SimpleForm toolbar={<FormToolbar />}>
-      <NotificationForm />
-    </SimpleForm>
-  </Edit>
-);
+  const act = async (work: () => Promise<Announcement | void>, done: string) => {
+    setBusy(true);
+    try {
+      const r = await work();
+      if (r) setA((old) => ({ ...r, failedEmails: r.failedEmails ?? old?.failedEmails }));
+      notify(done, { type: 'success' });
+    } catch (e) {
+      notify(reasonOf(e), { type: 'error' });
+      void load();
+    } finally {
+      setBusy(false);
+      setAsked(null);
+    }
+  };
+  if (error && !a) return <Box sx={{ py: 2 }}><PageHead title="Announcement" sub={<MuiLink component={Link} to="/notifications">Announcements</MuiLink>} /><Problem error={error} onRetry={() => void load()} /></Box>;
+  if (!a) return <Box sx={{ py: 2 }}><Muted>Loading…</Muted></Box>;
+  const manage = canManage();
+  const d = a.delivery;
+  const failed = a.failedEmails ?? [];
+  const over = a.status === 'sent' || a.status === 'withdrawn';
+  const when = a.status === 'scheduled' ? `goes out ${fmtDateTime(a.scheduledAt)}` : a.status === 'withdrawn' ? `withdrawn ${fmtDateTime(a.withdrawnAt)}` : a.sentAt ? `sent ${fmtDateTime(a.sentAt)}` : a.status === 'sending' ? 'being sent now' : 'not sent';
+  return (
+    <Box sx={{ py: 2, maxWidth: 1100 }}>
+      <Typography variant="body2" sx={{ mb: 0.5 }}><MuiLink component={Link} to="/notifications">Announcements</MuiLink></Typography>
+      <PageHead title={a.title || 'Without a title'} sub={<Stack direction="row" flexWrap="wrap" alignItems="center" sx={{ gap: 1, mt: 0.5 }}><StateBadge state={stateOf(a)} /><span>{a.type ? kindText(a) : 'From the old page'} · {a.audienceText} · {when}{a.createdBy ? ` · by ${a.createdBy}` : ''}</span></Stack>}>
+        {manage && (a.status === 'draft' || a.status === 'scheduled') && <Button variant="contained" component={Link} to={`/notifications/${a.id}`}>Edit</Button>}
+        {manage && a.status === 'scheduled' && <Button variant="outlined" disabled={busy} onClick={() => setAsked('cancel')}>Cancel sending</Button>}
+        {manage && a.status === 'draft' && <Button variant="outlined" color="error" disabled={busy} onClick={() => setAsked('delete')}>Delete</Button>}
+        {manage && a.status === 'sending' && <Button variant="outlined" color="error" disabled={busy} onClick={() => setAsked('stop')}>Stop the rest</Button>}
+        {manage && over && <Button variant="outlined" disabled={busy} onClick={() => { void act(async () => { const copy = await api.step(a.id, 'duplicate'); navigate(`/notifications/${copy.id}`); }, 'A new draft with the same message'); }}>Duplicate</Button>}
+        {manage && (a.status === 'sent' || a.status === 'sending') && <Button variant="outlined" color="error" disabled={busy} onClick={() => setAsked('withdraw')}>Withdraw from the app</Button>}
+      </PageHead>
+      {d && (
+        <>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, 1fr)', md: `repeat(${a.email ? 6 : 3}, 1fr)` }, gap: 1.5, mb: 2 }}>
+            <Tile label="Students" value={a.students} /><Tile label="Delivered in app" value={d.delivered} /><Tile label="Read in app" value={d.read} />
+            {a.email && <><Tile label="Emails accepted" value={d.emailsSent} /><Tile label="Emails waiting" value={d.emailsWaiting} /><Tile label="Emails failed" value={d.emailsFailed} warn={d.emailsFailed > 0} /></>}
+          </Box>
+          {over && a.students !== null && d.delivered < a.students && !a.stopped && <Alert severity="info" sx={{ mb: 2 }}>{plural(a.students - d.delivered, 'student')} did not get it: suspended, deleted, or notifications switched off after it was planned.</Alert>}
+        </>
+      )}
+      {failed.length > 0 && (
+        <Section title="Emails that failed" subtitle="These students have the message in the app." action={manage && a.status === 'sent' ? <Button variant="outlined" disabled={busy} onClick={() => act(() => api.step(a.id, 'retry-emails'), 'Trying again')}>{d?.emailsFailed === 1 ? 'Try it again' : `Try the ${count(d?.emailsFailed)} again`}</Button> : undefined}>
+          <TableContainer><Table size="small">
+            <TableHead><TableRow><TableCell>Student</TableCell><TableCell>Why</TableCell><TableCell align="right">Tries</TableCell><TableCell>Last try</TableCell></TableRow></TableHead>
+            <TableBody>{failed.map((f) => (
+              <TableRow key={f.id}><TableCell sx={{ overflowWrap: 'anywhere' }}><b>{f.student ?? '—'}</b><Typography variant="body2" color="text.secondary">{f.email}</Typography></TableCell><TableCell>{f.reason ?? '—'}</TableCell><TableCell align="right">{f.tries}</TableCell><TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDateTime(f.lastTryAt)}</TableCell></TableRow>
+            ))}</TableBody>
+          </Table></TableContainer>
+          {(d?.emailsFailed ?? 0) > failed.length && <Muted>The last {failed.length} of {count(d?.emailsFailed)}.</Muted>}
+        </Section>
+      )}
+      <Section title="Message" subtitle="As students see it in the app"><Box sx={{ maxWidth: 420 }}><Preview title={a.title} text={a.text} button={a.buttonText} /></Box>{a.buttonScreen && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>The button opens {SCREENS[a.buttonScreen] ?? a.buttonScreen}.</Typography>}</Section>
+      {a.email && d && <Typography variant="body2" color="text.secondary">“Accepted” means that the mail server took the email. Tedix can’t see if it was opened. An email that can’t be sent is tried 6 times in about 15 hours.</Typography>}
+      <ConfirmDialog
+        open={!!asked} title={asked ? STEPS[asked].title : ''} confirmLabel={asked ? STEPS[asked].label : ''} danger={asked ? STEPS[asked].danger : false} busy={busy} onClose={() => setAsked(null)}
+        onConfirm={() => act(async () => { if (asked === 'delete') { await api.remove(a.id); navigate('/notifications'); return undefined; } return api.step(a.id, asked!); }, STEPS[asked!].done)}
+      >{asked ? STEPS[asked].text : ''}</ConfirmDialog>
+    </Box>
+  );
+}

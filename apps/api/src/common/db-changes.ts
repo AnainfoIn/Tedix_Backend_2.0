@@ -77,6 +77,13 @@ const CHECKS: Record<string, string> = {
   // 037: report_problems / ratings / feedback_records .flow, .session_id (+ exercise_id and status of reports): reports, ratings and feedback of every flow
   studentFeedback: `SELECT (SELECT COUNT(*) = 3 FROM information_schema.columns WHERE table_schema = current_schema() AND column_name = 'flow'
     AND table_name IN ('bx_block_request_management_report_problems', 'ratings', 'feedback_records')) AS ok`,
+  // 038: notifications.kind..., notification_emails, admin_alerts, admin_alert_reads, notification_settings and unified_notifications.message_type.
+  // The API's user must also be allowed to write the new tables: many flows add a notification in their own transaction, and none may fail for it.
+  notifications: `SELECT CASE WHEN to_regclass('notification_emails') IS NULL OR to_regclass('admin_alerts') IS NULL OR to_regclass('admin_alert_reads') IS NULL OR to_regclass('notification_settings') IS NULL THEN false
+    ELSE (SELECT COUNT(*) = 2 FROM information_schema.columns WHERE table_schema = current_schema() AND (table_name, column_name) IN (('notifications', 'dedupe_key'), ('unified_notifications', 'message_type')))
+      AND (SELECT bool_and(has_table_privilege(t, 'SELECT') AND has_table_privilege(t, 'INSERT') AND has_table_privilege(t, 'UPDATE') AND has_table_privilege(t, 'DELETE'))
+             FROM unnest(ARRAY['notifications', 'unified_notifications', 'notification_emails', 'admin_alerts', 'admin_alert_reads', 'notification_settings']) t)
+      AND has_sequence_privilege(pg_get_serial_sequence('notifications', 'id'), 'USAGE') AND has_sequence_privilege('notification_emails_id_seq', 'USAGE') AND has_sequence_privilege('admin_alerts_id_seq', 'USAGE') END AS ok`,
   // 028: shadows.display_pattern / display_line and session_shadow_displays: the Shadow a session shows (display only)
   shadowDisplay: `SELECT to_regclass('session_shadow_displays') IS NOT NULL AS ok`,
 };

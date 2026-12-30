@@ -1,6 +1,11 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { hasDbChange } from '../../common/db-changes';
+import { AppEnv } from '../../config/env';
+import { APP_ENV } from '../../config/env.module';
+import { placeText } from '../../notifications/notification-types';
+import { NewNotification, NotificationsService } from '../../notifications/notifications.service';
+import { wonEmail, wonOf } from '../../notifications/prize-messages';
 import { PrismaService } from '../../prisma/prisma.service';
 import { competitionXpPending } from '../prizes/prize-claims.service';
 import { REWARD_XP_KEYS, XpService } from '../xp/xp.service';
@@ -74,6 +79,8 @@ export class CampaignResultsService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly prisma: PrismaService,
     private readonly xp: XpService,
+    private readonly notifications: NotificationsService,
+    @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
   /** Tests call run() themselves. */
@@ -134,11 +141,31 @@ export class CampaignResultsService implements OnModuleInit, OnModuleDestroy {
         const candidates = await this.saveLeaderboard(tx, campaign);
         const prizes = await this.givePrizes(tx, campaignId, candidates);
         await tx.$executeRaw`UPDATE campaigns SET leaderboard_finalized = true, updated_at = ${NOW} WHERE id = ${campaignId}`;
+        await this.tellResults(tx, campaign);
         this.logger.log(`Results of campaign ${campaignId} built: ${candidates.length} students, ${prizes} prizes`);
         return true;
       },
       { timeout: 120_000, maxWait: 10_000 },
     );
+  }
+
+  /** Everybody in the ranking, once: the place, the league and what was won. */
+  private async tellResults(tx: Tx, campaign: Row) {
+    if (!(await this.notifications.ready())) return;
+    const arenaType: 'periodic' | 'special' = campaign.arena_type;
+    const rows = await tx.$queryRaw<Row[]>`SELECT account_id, ranking, league FROM campaign_leaderboards WHERE campaign_id = ${campaign.id} ORDER BY account_id`;
+    const prizes = await tx.$queryRaw<Row[]>`SELECT id, account_id, prize_type, reward_gift_name, xp_amount FROM campaign_reward_allocations WHERE campaign_id = ${campaign.id} ORDER BY id`;
+    const byAccount = new Map<string, Row[]>();
+    for (const p of prizes) byAccount.set(String(p.account_id), [...(byAccount.get(String(p.account_id)) ?? []), p]);
+    await this.notifications.add(tx, rows.map((r): NewNotification => {
+      const mine = byAccount.get(String(r.account_id));
+      const won = mine && wonOf(mine.map((p) => ({ key: `${arenaType}-${Number(p.id)}` as const, gift: Number(p.prize_type) === PRIZE_TYPE.xp ? null : (p.reward_gift_name ?? ''), xp: p.xp_amount })));
+      return {
+        accountId: BigInt(r.account_id), kind: 'arena_results', key: `arena_results:${campaign.id}:${r.account_id}`,
+        data: { arenaId: Number(campaign.id), arena: campaign.name, arenaType, place: Number(r.ranking), league: r.league, ...won },
+        email: wonEmail(won, placeText(Number(r.ranking), campaign.name), this.env.app.webUrl),
+      };
+    }));
   }
 
   /** Attempts still open (the app closed, the campaign ended first) end now, by the challenge clock. */

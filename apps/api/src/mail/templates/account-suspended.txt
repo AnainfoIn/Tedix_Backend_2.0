@@ -1,0 +1,6 @@
+Hello, {{name}}!
+Your Tedix account is suspended
+
+{{detail}}
+
+If you think this is a mistake, contact us at {{websiteLabel}}.

@@ -1,10 +1,15 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { hasDbChange } from '../../common/db-changes';
 import { baseError, throwIfErrors } from '../../common/validation-error';
 import { ConsentStatus, consentStatusOf, shipBlockedByConsent } from '../../app-api/parent-consent/parent-consent.rules';
 import { rankByVotes } from '../../app-api/tip-competitions/tip-competitions.rules';
 import { REWARD_XP_KEYS, XpService } from '../../app-api/xp/xp.service';
+import { AppEnv } from '../../config/env';
+import { APP_ENV } from '../../config/env.module';
+import { placeText } from '../../notifications/notification-types';
+import { NewNotification, NotificationsService } from '../../notifications/notifications.service';
+import { deliveredMessage, shippedMessage, wonEmail, wonOf } from '../../notifications/prize-messages';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StorageService } from '../../storage/storage.service';
 import {
@@ -58,7 +63,7 @@ const REWARD_COLUMNS = `id, tip_submission_id AS "tipSubmissionId", account_id A
  * rewards, finalize (credits XP), then ship and deliver claimed gifts. Each write locks the competition
  * row first, so double clicks and two admins at once cannot assign twice, finalize twice or break ranks.
  * Voting competitions (db change 022): the same flow once voting ends, the entries ranked by votes (equal votes: the
- * earlier entry first; the suggested order of the prizes); a gift is shipped only after a parent's consent.
+ * earlier entry first; the suggested order of the prizes); a gift, of any competition, is shipped only after a parent's consent.
  */
 @Injectable()
 export class TipRewardsService {
@@ -66,6 +71,8 @@ export class TipRewardsService {
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly xp: XpService,
+    private readonly notifications: NotificationsService,
+    @Inject(APP_ENV) private readonly env: AppEnv,
   ) {}
 
   // ------------------------------------------------------------------ read
@@ -122,8 +129,8 @@ export class TipRewardsService {
           fullName: r.fullName, email: r.email, phone: r.phone, addressLine1: r.addressLine1, addressLine2: r.addressLine2,
           city: r.city, country: r.country, postalCode: r.postalCode, trackingNumber: r.trackingNumber,
           claimedAt: r.claimedAt, shippedAt: r.shippedAt, deliveredAt: r.deliveredAt,
-          parentConsent: voting ? consents.get(r.accountId.toString()) ?? 'not_requested' : null,
-          shipBlockedReason: claimStepBlockedReason('ship', r, stage === 'finalized') ?? (voting ? shipBlockedByConsent(consents.get(r.accountId.toString()) ?? 'not_requested') : null),
+          parentConsent: v ? consents.get(r.accountId.toString()) ?? 'not_requested' : null,
+          shipBlockedReason: claimStepBlockedReason('ship', r, stage === 'finalized') ?? (v ? shipBlockedByConsent(consents.get(r.accountId.toString()) ?? 'not_requested') : null),
           deliverBlockedReason: claimStepBlockedReason('deliver', r, stage === 'finalized'),
         }
         : null,
@@ -183,7 +190,7 @@ export class TipRewardsService {
           xpToCredit: xpTotal,
           votes: submissions.reduce((sum, s) => sum + s.votes, 0),
           voters,
-          giftsWaitingForParent: voting ? rewards.filter((r) => r.prizeType === PRIZE.gift && consents.get(r.accountId.toString()) !== 'accepted').length : 0,
+          giftsWaitingForParent: v ? rewards.filter((r) => r.prizeType === PRIZE.gift && consents.get(r.accountId.toString()) !== 'accepted').length : 0,
         },
       },
     };
@@ -306,10 +313,37 @@ export class TipRewardsService {
         xp += r.xpAmount;
       }
       await tx.$executeRawUnsafe('UPDATE tip_competitions SET rewards_finalized = true, updated_at = now() WHERE id = $1', competitionId);
+      await this.tellResults(tx, competition, rewards);
       return { credited, xp, gifts: rewards.filter((r) => r.prizeType === PRIZE.gift).length, waitingForClaim };
     });
     const overview = await this.overview(competitionId);
     return { ...overview, result };
+  }
+
+  /** Everybody who sent an entry, once: the place (by votes, else the rank of the prize) and what was won. */
+  private async tellResults(tx: Tx, competition: CompetitionRow, rewards: RewardRow[]) {
+    if (!(await this.notifications.ready())) return;
+    const voting = isVotingCompetition(competition);
+    const entries = await tx.$queryRawUnsafe<Array<{ id: bigint; accountId: bigint; submittedAt: Date; votes: number }>>(
+      `SELECT s.id, s.account_id AS "accountId", COALESCE(s.submitted_at, s.created_at) AS "submittedAt", ${voting ? '(SELECT COUNT(*)::int FROM tip_votes tv WHERE tv.tip_submission_id = s.id)' : '0'} AS votes
+         FROM tip_submissions s WHERE s.tip_competition_id = $1 ORDER BY s.id`,
+      competition.id,
+    );
+    const places = voting ? new Map(rankByVotes(entries).map((r) => [r.id.toString(), r.place])) : null;
+    const seen = new Set<string>();
+    const items: NewNotification[] = [];
+    for (const e of entries) {
+      if (seen.has(e.accountId.toString())) continue;
+      seen.add(e.accountId.toString());
+      const mine = rewards.filter((r) => r.accountId === e.accountId);
+      const won = mine.length ? wonOf(mine.map((r) => ({ key: `tip-${Number(r.id)}` as const, gift: r.prizeType === PRIZE.gift ? (r.rewardGiftName ?? '') : null, xp: r.xpAmount }))) : undefined;
+      const place = places?.get(e.id.toString()) ?? mine[0]?.rank ?? null;
+      items.push({
+        accountId: e.accountId, kind: 'tip_results', key: `tip_results:${competition.id}:${e.accountId}`, data: { tipId: Number(competition.id), tip: competition.title, place, ...won },
+        email: wonEmail(won, place ? placeText(place, competition.title) : `You won a prize in ${competition.title}`, this.env.app.webUrl),
+      });
+    }
+    await this.notifications.add(tx, items);
   }
 
   /**
@@ -350,8 +384,8 @@ export class TipRewardsService {
       if (!reward) throw new NotFoundException('Reward not found in this competition');
       const reason = claimStepBlockedReason(step, reward, !!competition.rewardsFinalized && Number(competition.status) === 2);
       if (reason) baseError(reason);
-      // A physical prize of a voting competition is sent only after a parent agreed (old competitions: as before).
-      if (step === 'ship' && isVotingCompetition(competition)) {
+      // A physical prize is sent only after a parent agreed (since db change 022: before it, no parent can be asked).
+      if (step === 'ship' && (await hasDbChange(this.prisma, 'tipVoting'))) {
         const consent = shipBlockedByConsent((await this.consents([reward.accountId], tx)).get(reward.accountId.toString()) ?? 'not_requested');
         if (consent) baseError(consent);
       }
@@ -361,8 +395,10 @@ export class TipRewardsService {
           tracking || reward.trackingNumber || null,
           reward.id,
         );
+        await this.notifications.add(tx, [shippedMessage({ key: `tip-${Number(reward.id)}`, accountId: reward.accountId, gift: reward.rewardGiftName, tracking: tracking || reward.trackingNumber || null, email: reward.email }, this.env.app.webUrl)]);
       } else {
         await tx.$executeRawUnsafe(`UPDATE tip_competition_reward_allocations SET status = ${REWARD.delivered}, delivered_at = now(), updated_at = now() WHERE id = $1`, reward.id);
+        await this.notifications.add(tx, [deliveredMessage({ key: `tip-${Number(reward.id)}`, accountId: reward.accountId, gift: reward.rewardGiftName })]);
       }
     });
     return this.overview(competitionId);

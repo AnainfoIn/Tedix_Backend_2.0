@@ -34,7 +34,7 @@ const profileFields = {
   teacherEmail: optional(emailField('teacher email')),
   appLanguageId: optional(idField('language')).meta({ description: 'The language chosen in the app; the default language (Romanian) when missing' }),
   notificationsAllowed: z.boolean({ error: 'notificationsAllowed must be true or false' }).default(false).meta({
-    description: 'The Allow / Block choice on the sign-up screen, stored for later (notifications are not sent yet)',
+    description: 'The Allow / Block choice on the sign-up screen: the Notifications switch of Settings. Off stops new competitions, reminders and news',
   }),
 };
 const schoolNeedsCity = (d: { schoolId?: number; cityId?: number }, ctx: z.RefinementCtx) => {
