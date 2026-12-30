@@ -1399,24 +1399,9 @@ describeDb('Buying Premium (e2e)', () => {
     expect([await paidFlag('rails'), (await premium('rails')).tier]).toEqual([true, 'paid']);
   });
 
-  it('Admin compares them with Stripe: it shows what is different and corrects nothing', async () => {
-    const rows = await q('SELECT * FROM bx_block_stripe_integration_subscriptions ORDER BY id');
-    const writes = stripe.writes.length;
-    const r = (await admin('post', 'previous-app/compare')).body.data;
-    const of = (who: string) => r.items.find((i: any) => i.userName === who);
-    expect(of('rgift')).toMatchObject({ premium: true, problems: [], stripe: { status: 'active', amount: '19.00' } });
-    expect(of('rails').problems[0]).toMatch(/Stripe says "canceled"/);
-    expect(of('rfake').problems[0]).toMatch(/Not found in this Stripe account/);
-    expect(r.mode).toBe('test');
-    expect([stripe.writes.length, await q('SELECT * FROM bx_block_stripe_integration_subscriptions ORDER BY id')]).toEqual([writes, rows]);
-    expect((await admin('get', 'previous-app')).body.data.items.length).toBe(r.items.length);
-    // Premium from before only: a purchase or a gift here also sets payment_premium.
-    const [{ n }] = await q<{ n: bigint }>(`SELECT COUNT(*) AS n FROM accounts a WHERE payment_premium AND status IS DISTINCT FROM 2 AND EXISTS (SELECT 1 FROM premium_grants g WHERE g.account_id = a.id AND g.source = 'subscription' AND g.ended_at IS NULL)
-      AND NOT EXISTS (SELECT 1 FROM premium_grants g WHERE g.account_id = a.id AND g.source = 'legacy')`);
-    const [{ all }] = await q<{ all: bigint }>('SELECT COUNT(*) AS all FROM accounts WHERE payment_premium AND status IS DISTINCT FROM 2');
-    expect(Number(n)).toBeGreaterThan(0);
-    expect(r.legacyPremium).toBeLessThanOrEqual(Number(all) - Number(n));
-    for (const url of ['previous-app', 'premium', 'history']) expect((await admin('get', url, {}, 'viewer')).status).toBe(403);
+  it('Premium access and History are for the Admin role only; the page of the old subscriptions is gone', async () => {
+    for (const url of ['premium', 'history']) expect((await admin('get', url, {}, 'viewer')).status).toBe(403);
+    expect([(await admin('get', 'previous-app')).status, (await admin('post', 'previous-app/compare')).status]).toEqual([404, 404]);
   });
 
   // ------------------------------------------------------------------ the rest of Admin

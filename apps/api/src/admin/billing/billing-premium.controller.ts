@@ -10,7 +10,7 @@ import { BillingPremiumService } from './billing-premium.service';
 
 const pageOf = (page?: string) => Math.max(1, Math.min(100_000, Number.parseInt(page ?? '1', 10) || 1));
 
-/** Admin > Subscriptions > Premium access, History, Previous app. The Admin role only. */
+/** Admin > Subscriptions > Premium access, History. The Admin role only. */
 @AdminController('billing')
 export class BillingPremiumController {
   constructor(private readonly service: BillingPremiumService) {}
@@ -50,20 +50,5 @@ export class BillingPremiumController {
   @ApiOperation({ summary: 'Every change to Premium, prices and subscriptions: who, when, before and after. Read only, and the database refuses to change it' })
   async history(@Query('page') page?: string, @Query('search') search?: string, @Query('action') action?: string) {
     return { data: await this.service.history({ page: pageOf(page), search, action }) };
-  }
-
-  @Get('previous-app')
-  @RequirePermission('read', 'billing')
-  @ApiOperation({ summary: 'The subscriptions that the previous app still calls running (at most 200), from the database only' })
-  async previousApp() {
-    return { data: await this.service.previousApp() };
-  }
-
-  @Post('previous-app/compare')
-  @HttpCode(200)
-  @RequirePermission('read', 'billing')
-  @ApiOperation({ summary: 'The same, each one compared with Stripe. Read only: differences are shown, nothing is corrected' })
-  async compare() {
-    return { data: await this.service.compare() };
   }
 }

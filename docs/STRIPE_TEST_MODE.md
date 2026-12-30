@@ -50,7 +50,6 @@ periods at once). It works on a subscription bought from the app. Finishing the 
 | 16 | Suspend a paying test student with "Turn renewal off" | Stripe shows it; the paid time stays |
 | 17 | Admin: "New amount" for Premium | A new price in Stripe, not on sale; the old one unchanged |
 | 18 | Stop the API, buy nothing, change something in Stripe (cancel at period end), start the API | Stripe sends the message again, or the regular check finds it: Tedix shows the change |
-| 19 | Admin > Previous app > Compare with Stripe | Every subscription of the old app that belongs to this Test account, with its differences. Nothing changes |
 
 **The price increase** needs a renewal 30 to 37 real days away, which a simulation cannot give (it moves Stripe's time, not Tedix's). Check the one thing
 that depends on Stripe on a simulated subscription, with the Stripe CLI in Test Mode:

@@ -64,7 +64,7 @@ export function SubscribersPage() {
       )}
       <Section
         title="Subscribers"
-        subtitle="Subscriptions bought in the new app. The old app's are under “Previous app”."
+        subtitle="Subscriptions bought in the new app."
         action={
           <ToggleButtonGroup size="small" exclusive value={view} onChange={(_, v) => { if (v) { setView(v); setPage(1); } }} aria-label="Which subscriptions">
             <ToggleButton value="all">All</ToggleButton>
