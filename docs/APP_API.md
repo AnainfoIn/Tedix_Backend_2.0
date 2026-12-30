@@ -1511,25 +1511,29 @@ title's `earned` / `highlight`.
 - **Errors**: `404 NOT_FOUND` (not the student's, not public yet, or a `prizeId` of another arena), `409 ALREADY_CLAIMED`,
   `409 REWARD_NOT_CLAIMABLE` (`not_claimable`), `503 NEEDS_DB_CHANGE` (claiming XP without DB change 026 for competitions or 024 for
   monthly prizes: nothing is credited).
-## About Us, Terms & Conditions and Contact Us
+## About Us, Authors & Contributors, Terms & Conditions and Contact Us
 
 Settings > About. Sponsors are listed by `GET /sponsors` (above). No DB change.
 
 | Call | What it does |
 |---|---|
 | `GET /pages/about-us?languageId=` | The About Us page in a language (no sign-in needed) |
+| `GET /pages/authors-and-contributors?languageId=` | The Authors & Contributors page in a language (no sign-in needed) |
 | `GET /pages/terms?languageId=` | The published Terms & Conditions in a language (no sign-in needed) |
 | `POST /contact` `{message, name?}` | A signed-in student writes to Tedix (201) |
 
 Rules:
 
-- **Language**: send the student's `appLanguage.id` from `GET /me` (before sign-in, the language chosen in the app);
-  without it, Romanian. An unknown id answers 422. The Romanian page is the original; every other language is its
+- **Language**: `languageId` when sent (the student's `appLanguage.id` from `GET /me`; before sign-in, the language chosen
+  in the app). Without it, the app language of the account whose access token is sent; without a valid token, Romanian
+  (the pages are public, so a wrong or expired token is no error). An unknown id answers 422. The Romanian page is the original; every other language is its
   translation, managed in Admin > Legal & About. A translation is shown when it exists and was written for the current
   original; otherwise the Romanian original is shown with `fallback: true` (the app may say the page is not available in
   the student's language yet). `language` is the language of `content`.
 - **About Us**: machine translations are shown too. A page saved per language in the old admin counts as that language's
-  translation until a new one is saved (as the admin shows it).
+  translation until a new one is saved (as the admin shows it). An old page that only holds a copy of the Romanian text is
+  not a translation: the answer has `fallback: true`, and Admin shows the language as missing, so "Translate" fills it.
+- **Authors & Contributors**: machine translations are shown too; saved changes are live at once.
 - **Terms & Conditions**: a legal text, so only translations an admin wrote or checked (`edited`, `reviewed`) are shown,
   never machine translations; and only the published version, never the admin's draft. `publishedAt` is when it was
   published; `version` changes when the text students can see changes, in any language (a hidden machine translation
@@ -1537,7 +1541,8 @@ Rules:
 - **Content** is HTML from the admin's editor, cleaned on the way out: paragraphs, bold, italic, underline, strike-through,
   lists, quotes, headings, Quill alignment classes, and links to http, https, mailto and tel (they open in a new tab).
   Everything else (scripts, styles, images, iframes, event handlers, other link types) is removed. Show it as rich text.
-  Answers may be cached for 5 minutes (`Cache-Control`). `404 NOT_FOUND` when the page has not been written yet.
+  Answers may be cached for 5 minutes (`Cache-Control`), but not when the language comes from the account.
+  `404 NOT_FOUND` when the page has not been written yet.
 - **Contact Us**: signed in only. The form (as the prototype) has Name, Email and Message. **Email** is the account's own
   (verified) email from `GET /me`, shown read-only: the answer goes there (`replyTo`), and the API takes no email (an
   `email` field from an older app is ignored), so nobody can write in someone else's name; to get answers elsewhere, the

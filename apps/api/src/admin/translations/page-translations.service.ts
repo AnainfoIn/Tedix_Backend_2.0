@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { throwIfErrors } from '../../common/validation-error';
 import { PrismaService } from '../../prisma/prisma.service';
 import { claudeConfigured } from '../latex/claude';
-import { ITEM_FIELDS, Language, PAGE_TYPES, PageType, Status, TranslationsService, hashOf } from './translations.service';
+import { ITEM_FIELDS, Language, PAGE_TYPES, PageType, Status, TranslationsService, hashOf, isCopy, plainText as plain } from './translations.service';
 
 /**
  * Language tabs of the app pages, the workflow of micro lessons and exercises: the Romanian record
@@ -19,7 +19,6 @@ import { ITEM_FIELDS, Language, PAGE_TYPES, PageType, Status, TranslationsServic
 type Row = Record<string, any>;
 const STATUSES: Status[] = ['auto', 'edited', 'reviewed'];
 const TERMS_TABLE = 'bx_block_terms_and_conditions_terms_and_conditions';
-const plain = (html: unknown) => String(html ?? '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
 
 export interface PageTranslation {
   itemType: string;
@@ -256,7 +255,7 @@ export class PageTranslationsService {
 
   // ------------------------------------------------------------------ About Us
 
-  /** The Romanian About Us record is the original; older pages of other languages show as their translation until one is saved. */
+  /** The Romanian About Us record is the original; older pages of other languages show as their translation until one is saved, except copies of the Romanian text (missing). */
   private async aboutUs(ro: Language, languages: Language[]) {
     const rows = await this.prisma.$queryRawUnsafe<Row[]>('SELECT id, language_id, title, content, created_at, updated_at FROM about_uses WHERE language_id IS NOT NULL ORDER BY id');
     const original = rows.find((r) => Number(r.language_id) === ro.id);
@@ -269,7 +268,7 @@ export class PageTranslationsService {
     const translations: PageTranslation[] = (await this.translations.translationsOf([{ type: 'about_us', id, fields }])).filter((t) => t.languageId !== ro.id && t.field === 'content');
     for (const r of rows) {
       const l = Number(r.language_id);
-      if (l === ro.id || translations.some((t) => t.languageId === l) || !languages.some((x) => x.id === l)) continue;
+      if (l === ro.id || translations.some((t) => t.languageId === l) || !languages.some((x) => x.id === l) || isCopy(r.content, original.content)) continue;
       for (const field of ITEM_FIELDS.about_us) {
         translations.push({ itemType: 'about_us', itemId: id, field, languageId: l, value: r[field] ?? '', status: 'edited', outdated: false, updatedBy: null, updatedAt: r.updated_at, legacy: true });
       }

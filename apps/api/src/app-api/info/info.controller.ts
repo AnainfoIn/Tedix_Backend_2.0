@@ -1,5 +1,6 @@
-import { Body, Get, Header, HttpCode, Post, Query } from '@nestjs/common';
+import { Body, Get, Header, Headers, HttpCode, Post, Query, Res } from '@nestjs/common';
 import { ApiOperation, ApiQuery } from '@nestjs/swagger';
+import { Response } from 'express';
 import { z } from 'zod';
 import { AppApiController, AppAuth, APP_TAGS } from '../common/app-api.decorators';
 import { AppPrincipal, CurrentPrincipal } from '../common/app-auth.guard';
@@ -8,11 +9,12 @@ import { ContactService } from './contact.service';
 import { contactResponse, contactSchema, pageQuery, pageSchema } from './info.schemas';
 import { PagesService } from './pages.service';
 
-const LANGUAGE_QUERY = { name: 'languageId', required: false, description: "The student's appLanguage.id (GET /api/v1/me); Romanian when missing", example: 2 };
+const LANGUAGE_QUERY = { name: 'languageId', required: false, description: 'An id of GET /api/v1/languages. Missing: the app language of the signed-in account (send its token), or Romanian', example: 2 };
 
 /**
- * Settings > About: the About Us and Terms & Conditions pages, in the student's language. No sign-in needed (also
- * shown before signing in, e.g. from the sign-up screen).
+ * Settings > About: the About Us, Authors & Contributors and Terms & Conditions pages. The language: `languageId`, else the
+ * app language of the signed-in account, else Romanian. No sign-in needed (also shown before signing in, e.g. from the
+ * sign-up screen).
  */
 @AppApiController('pages', APP_TAGS.info)
 export class PagesController {
@@ -30,8 +32,23 @@ export class PagesController {
   @ApiQuery(LANGUAGE_QUERY)
   @ApiData(200, 'The page', pageSchema)
   @ApiErrors([[404, 'NOT_FOUND', 'No About Us page has been written yet']])
-  async aboutUs(@Query() query: Record<string, string>) {
-    return { data: await this.pages.aboutUs(parseOrThrow(pageQuery, query).languageId) };
+  async aboutUs(@Query() query: Record<string, string>, @Headers('authorization') authorization: string | undefined, @Res({ passthrough: true }) res: Response) {
+    return { data: await this.pages.aboutUs(await this.language(query, authorization, res)) };
+  }
+
+  @Get('authors-and-contributors')
+  @Header('Cache-Control', 'public, max-age=300')
+  @ApiOperation({
+    summary: 'Authors & Contributors',
+    description:
+      'The Authors & Contributors page in the requested language: its translation (Admin > Legal & About), or, when there is ' +
+      'none or it is outdated, the Romanian original with `fallback: true`. `content` is cleaned HTML.',
+  })
+  @ApiQuery(LANGUAGE_QUERY)
+  @ApiData(200, 'The page', pageSchema)
+  @ApiErrors([[404, 'NOT_FOUND', 'No Authors & Contributors page has been written yet']])
+  async authors(@Query() query: Record<string, string>, @Headers('authorization') authorization: string | undefined, @Res({ passthrough: true }) res: Response) {
+    return { data: await this.pages.authors(await this.language(query, authorization, res)) };
   }
 
   @Get('terms')
@@ -46,8 +63,17 @@ export class PagesController {
   @ApiQuery(LANGUAGE_QUERY)
   @ApiData(200, 'The terms', pageSchema)
   @ApiErrors([[404, 'NOT_FOUND', 'No Terms & Conditions have been published yet']])
-  async terms(@Query() query: Record<string, string>) {
-    return { data: await this.pages.terms(parseOrThrow(pageQuery, query).languageId) };
+  async terms(@Query() query: Record<string, string>, @Headers('authorization') authorization: string | undefined, @Res({ passthrough: true }) res: Response) {
+    return { data: await this.pages.terms(await this.language(query, authorization, res)) };
+  }
+
+  /** The language to show. One read from the account is that student's alone: such an answer is not kept in shared caches. */
+  private async language(query: Record<string, string>, authorization: string | undefined, res: Response): Promise<number | undefined> {
+    const { languageId } = parseOrThrow(pageQuery, query);
+    if (languageId !== undefined) return languageId;
+    res.vary('Authorization');
+    if (authorization) res.setHeader('Cache-Control', 'private, no-cache');
+    return this.pages.accountLanguage(authorization);
   }
 }
 
